@@ -676,7 +676,7 @@ the feed where there is one.
 Horae keeps its own syslog ingest for a site with no Helios. Where both run, sources
 send to Helios and Horae reads Helios.
 
-### 13.3 Cases and Horae's groups (open)
+### 13.3 Cases and Horae's groups
 
 Helios and Horae each gather small things into one large thing, by different rules,
 and the things overlap.
@@ -712,7 +712,7 @@ Five things that could happen, and what each would make of them:
    switch of the first example. The two share an entity and a window and are
    unrelated.
 
-Options:
+The options considered:
 
 | | How it works | For | Against |
 |---|---|---|---|
@@ -721,12 +721,37 @@ Options:
 | **C. Two queues, one link, a fixed rule for who leads** | Each keeps its own grouping. A case and a group that overlap in systems and time are linked and shown as one from either side. A stated rule picks the lead: Horae's group leads when it is strongly under one part and the case holds only departures, silences and rate rules; the case leads when it holds any signal that names an actor's action (a technique rule, a graph pattern) | Each does what it is good at. Gets all five examples right, if "coincidence" is left linked and not merged | The rule is a judgement about classes of signal and will be wrong sometimes. Two interfaces. Needs feeds both ways |
 | **D. A third record both attach to** | An *incident* owned by neither, perhaps in Nomos, which already reads both | Neither depends on the other | Nomos is an inventory and says it is not for watching events. A third queue |
 
-The lean is **C**, with Helios's queue as the place security work is done. It fits
-what Horae is for (9.3): Horae speaks only when it finds something across causes,
-and when it does, a fixed rule in Helios says what that changes. In the five
-examples: the first folds into Horae's group, the second and third stay Helios's
-with Horae's findings attached, the fourth is marked explained with Horae's cause
-and left for a person to confirm, the fifth stays two things with a link.
+The decision is **C**, with Helios's queue as the place security work is done. It
+fits what Horae is for (9.3): Horae speaks only when it finds something across
+causes, and when it does, a fixed rule in Helios says what that changes.
+
+- **Each keeps its own grouping.** Neither merges or splits the other's.
+- **Link.** A case and a group are linked when they name the same Nomos systems or
+  entities and their intervals overlap. A link is a fact with its reason, shown from
+  both sides. It asserts nothing about cause.
+- **Who leads.** Every detection declares whether its signals name an *actor's
+  action* (a technique rule, a graph pattern, an indicator match) or only a
+  *condition* (a departure, a silence, a rate). Then:
+  - A case holding any actor signal leads. Horae's group is attached as what was
+    affected.
+  - A case holding only condition signals, linked to a group that Horae places
+    under one part, is folded into the group: it stays on record, is not put in
+    front of anyone, and reopens if an actor signal joins it.
+  - Where Horae names a cause for something in a case and that cause is an event
+    Helios sent it, the case is marked *explained* with the cause, for a person to
+    confirm. Horae's word closes nothing.
+  - Otherwise the two stay separate, with the link.
+- **The rule is Helios's to apply** to its own cases, from what Horae publishes.
+  Horae applies nothing to Helios.
+
+In the five examples: the first folds into Horae's group, the second and third stay
+Helios's with Horae's findings attached, the fourth is marked explained and left
+for a person to confirm, the fifth stays two things with a link.
+
+It will sometimes be wrong, most likely by folding the opening of an attack that so
+far shows only as conditions. A folded case therefore still counts toward its
+entities' accumulated signals (9.5), and how often a folded case later reopened is
+reported.
 
 ### 13.4 Response
 
@@ -745,7 +770,8 @@ deviation from a norm, and an approval path short enough for them (20).
   detail for the anti-join in 9.2; the form of a path question agreed (9.2);
   containment actions (13.4); to read `usage` from Helios where it runs.
 - **Horae:** a `horae-helios` connector in its kit; not to detect again on series
-  Helios has already judged; its groups published as a feed.
+  Helios has already judged; its groups published as a feed, each with the part it
+  sits under and how unlikely it was; to show a linked case beside a group.
 
 ## 14. Access and personal data
 
@@ -850,6 +876,7 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Tenancy | One organization | 2026-12-30 |
 | Usage | Helios is Nomos's source for it where both run | 2026-12-30 |
 | Response | Nomos owns every change to the estate. Helios requests | 2026-12-30 |
+| Cases and Horae's groups | Two queues, linked where they overlap, with a fixed rule in Helios for which leads (13.3) | 2026-12-30 |
 | Simple deviations | Helios detects them itself. Horae is for correlations across many causes | 2026-12-30 |
 | Entities outside the estate | Helios's own, until a connection to Nomos is built | 2026-12-30 |
 | Threat intelligence | Matched on arrival, at query, and backwards over history | 2026-12-30 |
@@ -888,7 +915,9 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 
 ## 20. Open questions
 
-1. **Cases and Horae's groups** (13.3). Options A to D; the lean is C.
+1. **The lead rule's edges** (13.3). How strongly a group must sit under one part
+   before a case folds into it, and which detections count as naming an actor's
+   action. Both want real cases to set them.
 2. **How a derivation may be written.** The closed set of kinds with VRL expressions
    is the start. Is SQL over a window also wanted, or an escape into code?
 3. **Names for derived events.** An OCSF extension, governed where? Horae has kinds
