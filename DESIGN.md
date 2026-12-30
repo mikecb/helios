@@ -10,7 +10,7 @@ schema, derives from those the larger things that happened, and says which deser
 person's attention. It is named after the Greek sun god, who sees everything that
 happens by day and is called as a witness for that reason.
 
-It differs from the SIEMs it follows in four ways.
+It differs from the SIEMs it follows in five ways.
 
 - **Events are derived in levels.** A record becomes an event. Events from many
   sources become higher-order events: a session, a deployment, an account recovery,
@@ -24,6 +24,9 @@ It differs from the SIEMs it follows in four ways.
 - **Models are a tier of detection, not a product beside it.** Rules, graph patterns
   and models sit behind one interface, emit the same kind of output, and are replayed
   over history before they are switched on.
+- **Agents do the upkeep.** Bringing in a new source, mapping it, writing and
+  testing detections, and tuning them are done by agents, checked by replay, and
+  approved by a person who is shown the effect and need not read the code (12).
 - **It is one of a family.** [Nomos](https://github.com/mikecb/nomos) says what
   exists and what is permitted. Helios says what happened.
   [Horae](https://github.com/mikecb/horae) says why, and what may happen next.
@@ -602,7 +605,7 @@ KQL are, is a large thing to own and is not planned.
 
 ## 11. Languages
 
-Helios asks its authors to know four, each the common one for its job:
+Helios's definitions are in four languages, each the common one for its job:
 
 | For | Language | Why not one fewer |
 |---|---|---|
@@ -611,24 +614,108 @@ Helios asks its authors to know four, each the common one for its job:
 | Graph patterns | Rego | Shared with Nomos's norms |
 | Questions | SQL | Everyone, and every agent, already writes it |
 
-That is a cost, taken knowingly. No fifth is to be added.
+Four would be a heavy thing to ask of a person. It is not asked. Agents write these
+(12), and each was chosen in part because it is widely used, so a model writes it
+well; a language of Helios's own would be written worse. A person approving a
+definition is shown what it does (the sample records mapped, the replay, what would
+newly fire and what would stop) and can read the source if they wish.
 
-## 12. Agents and interface
+What is left of the cost: somebody must still be able to read a short definition
+when an agent and a test disagree, and Rego is the hardest of the four to read. No
+fifth is to be added.
 
-Agent-first, as the family is. An MCP server offers the reads (search, entity
-timeline, neighbourhood, case, coverage, replay) and proposals (a mapping, a
-derivation, a detection, a disposition). An agent proposes; a person with authority
-enables.
+## 12. Agents
 
-Agents here face a sharper form of the family's injection problem: their input is
-written by adversaries. Event content is passed to a model only as quoted data,
-agents that read events have no tool that changes anything outside Helios, and
-scenarios with instructions planted in log fields are part of the evaluation set
-from the start, as they are in Nomos's.
+Agent-first, as the family is, and in the family's two directions (Nomos 10.1).
 
-The human interface is an HTTP API and, later, pages for search, an entity's
-timeline, the neighbourhood graph and the case queue. Sign-in is OIDC, as the
-siblings'.
+**Agents call Helios.** Every capability is a typed tool over MCP, and nothing the
+pages can do is out of an agent's reach: search, an entity's timeline, a
+neighbourhood, a case, coverage, a replay, a proposal.
+
+**Helios calls agents.** It runs its own as jobs, on a trigger, each with a fixed
+set of tools and a bounded context.
+
+### 12.1 Roles
+
+| Role | Triggered by | Produces |
+|---|---|---|
+| **Onboarding** | A source nobody has named; records no parser fits; a new bucket or topic | What the source is, its format and a parser, the dataset it belongs in, its expected rate, the Nomos system it reports on, and who owns it |
+| **Schema** | A dataset with no mapping; a rise in `unmapped` or in parse failures, which is a vendor changing its format; a new OCSF version | A VRL mapping with sample records and their expected events; which fields identify a person (14); names for new classes of derived event, kept consistent across packs |
+| **Detection** | A technique with no detection; a threat report; a Sigma release; a confirmed case no detection caught | A rule, pattern or derivation with test cases and its replay; for an imported rule, whether the fields it needs are mapped at all |
+| **Tuning** | A detection whose cases are mostly disposed benign; one that never fires; alert volume a person cannot work | A changed threshold, a narrower condition, or a time-limited exception, each with what it would have removed over the last quarter |
+| **Triage** | A new case | The timeline in plain words; what is usual for these entities; a proposed disposition; a referral to Horae where it cannot explain the case (13.3) |
+| **Coverage** | A source gone silent; a system Pallas expects to log that does not; detections that cannot fire for want of data | Who to tell and what to ask for; which techniques are unwatched and what would watch them |
+
+Later, perhaps: a **hunt** agent that takes a hypothesis or a new indicator through
+history and proposes detections from what it finds, and a **derivation** agent that
+notices events which keep occurring together and proposes the higher-order event
+they make.
+
+Onboarding and schema are kept apart because they end at different times.
+Onboarding is done when the source is identified and arriving. A mapping is never
+done.
+
+### 12.2 Contract
+
+An agent returns proposals, never changes (Nomos 10.2). A proposal is a definition
+in its language, **with its tests and its effect**:
+
+- for a parser or mapping, sample records and the events they become, and how much
+  of the last day's records it places;
+- for a derivation or detection, test cases and a replay: what it would have
+  emitted, on which entities, against the cases already disposed;
+- for a tuning change, the signals and cases that would not have been raised, and
+  whether any was confirmed true.
+
+The tests and the replay are run by Helios, not reported by the agent. An agent
+that says its rule works has said nothing; the replay says it.
+
+### 12.3 Autonomy
+
+The line is drawn by effect, as in Nomos 10.3, and the effect that matters in a SIEM
+is sight. **An agent may add sight on its own. Taking sight away needs a person.**
+
+| Tier | Applies to | Handling |
+|---|---|---|
+| **Auto-apply** | A parser or mapping for records that had none; a mapping change that places more fields and alters no existing one; naming a source; a detection enabled as signal-only, alerting nobody; a case summary; a referral | Applied, logged, in the owner's digest, reversible. Safe because the raw record is kept and everything after it can be derived again (3) |
+| **Proposal** | A mapping change that alters or drops a field a detection reads; a detection that may alert; any threshold change; a disposition | Waits for the owner to accept, amend or reject |
+| **Human only** | Any exception or suppression; disabling a detection; lowering a severity; shortening retention; changing who may read a dataset; closing a case that holds an actor signal (13.3) | Agents may draft; only a person with authority commits |
+
+Exceptions expire, as Nomos's waivers do, and are replayed when they do.
+
+### 12.4 Safety
+
+Agents here face the sharpest form of the family's injection problem. Their input is
+written by adversaries, and two of them could be turned against the system they
+keep: a schema agent persuaded to drop a field, and a tuning agent persuaded that an
+attacker's activity is noise.
+
+- Event content reaches a model as quoted data, never in an instruction position.
+- An agent's tools are fixed by its role before it reads anything, and none of them
+  changes anything outside Helios.
+- The tiers in 12.3 are enforced by Helios, outside the model. Nothing an agent
+  reads can make an exception auto-apply.
+- **Tuning is judged by planted attacks.** A corpus of known-bad activity, real
+  confirmed cases and synthetic ones injected into replay as Horae injects faults,
+  is run against every tuning proposal. One that loses a planted attack is refused
+  before a person sees it.
+- A proposal names the records it was drawn from, so a person can see whether a
+  suggestion to quieten a rule rests on events from the host it would quieten.
+- Every agent has its own identity, acts for a principal, and can do no more than
+  that principal (Nomos 10.4). Each run records its inputs and outputs.
+
+### 12.5 Evaluation
+
+As Nomos's agents are: scenarios with a known store and a known right answer, scored
+on what the agent leaves behind. Scenarios with instructions planted in log fields,
+hostnames and user agents are in the set from the start, and so are scenarios where
+the right answer is to refuse (a noisy rule that is noisy because the attack is
+real).
+
+### 12.6 People
+
+An HTTP API and, later, pages for search, an entity's timeline, the neighbourhood
+graph, the case queue and the proposals waiting. Sign-in is OIDC, as the siblings'.
 
 ## 13. The ecosystem
 
@@ -636,12 +723,12 @@ siblings'.
               structure, catalog, inventory-changes
    Nomos ─────────────────────────────────────────────► Helios
      ▲   ◄───────────────────────────────────────────── │
-     │      usage, interactions, leads, action requests  │ events, detections,
-     │                                                   │ series, coverage
+     │      usage, interactions, leads, action requests  │ events, series,
+     │                                                   │ detections, referrals
    Pallas ──► expected controls, tiers ──► Helios        ▼
      ▲                                     │           Horae ──► projections ──► Aletheia
      └──── coverage (logging operates) ◄───┤             │
-   Aletheia ◄──── detection counts ◄───────┘             └──► anomalies, groups ──► Helios
+   Aletheia ◄──── detection counts ◄───────┘             └──► hypotheses, groups ──► Helios
 ```
 
 All in the family's feed shape (Pallas's FEED-CONVENTION; Nomos FEEDS 2): JSON Lines,
@@ -655,7 +742,8 @@ a snapshot and changes after a cursor, keyed by Nomos's `sys_` identifiers.
 | Nomos | `inventory-changes` | Context on a case: what changed near it |
 | Pallas | `expected-controls`, `criticality-tiers` | Which systems are required to log; how much a system matters |
 | Aletheia | `risk` | Shown beside a case. Never folded into severity |
-| Horae | `anomalies`, and its groups | What Horae found that bears on a case (13.3) |
+| Horae | `hypotheses` | Its answers to referrals (13.3) |
+| Horae | `anomalies`, and its groups | What Horae found unasked that bears on a case (13.3) |
 
 ### 13.2 What Helios publishes
 
@@ -663,6 +751,7 @@ a snapshot and changes after a cursor, keyed by Nomos's `sys_` identifiers.
 |---|---|---|
 | `events` | Derived events of chosen classes: deployments, restarts, account and configuration changes, sessions, departures, silences | Horae, as the things that happened before an anomaly |
 | `detections` | One per open alert or case, with system, entities, technique, severity; retired on close | Horae, as signals; Nomos, as items beside findings |
+| `referrals` | A case or a departure Helios cannot explain, with its entities, systems, interval and the candidate causes Helios can see | Horae, as a question to weigh (13.3) |
 | `series` | Rates per source, per entity class and per log template, summarized | Horae, for co-movement. Not for detection (9.3) |
 | `usage` | Per principal and grant, what was exercised and when it last was | Nomos 6.8 |
 | `interactions` | Edges observed between Nomos items that Nomos has no relationship for | Nomos, as leads |
@@ -721,37 +810,69 @@ The options considered:
 | **C. Two queues, one link, a fixed rule for who leads** | Each keeps its own grouping. A case and a group that overlap in systems and time are linked and shown as one from either side. A stated rule picks the lead: Horae's group leads when it is strongly under one part and the case holds only departures, silences and rate rules; the case leads when it holds any signal that names an actor's action (a technique rule, a graph pattern) | Each does what it is good at. Gets all five examples right, if "coincidence" is left linked and not merged | The rule is a judgement about classes of signal and will be wrong sometimes. Two interfaces. Needs feeds both ways |
 | **D. A third record both attach to** | An *incident* owned by neither, perhaps in Nomos, which already reads both | Neither depends on the other | Nomos is an inventory and says it is not for watching events. A third queue |
 
-The decision is **C**, with Helios's queue as the place security work is done. It
-fits what Horae is for (9.3): Horae speaks only when it finds something across
-causes, and when it does, a fixed rule in Helios says what that changes.
+The decision is **C**, in a particular form: **Helios refers what it cannot
+explain, Horae digs into it and reports possibilities back to the case.** Security
+work is done in Helios's queue. Horae is the one consulted, and its own queue is for
+its other work.
 
-- **Each keeps its own grouping.** Neither merges or splits the other's.
-- **Link.** A case and a group are linked when they name the same Nomos systems or
-  entities and their intervals overlap. A link is a fact with its reason, shown from
-  both sides. It asserts nothing about cause.
-- **Who leads.** Every detection declares whether its signals name an *actor's
-  action* (a technique rule, a graph pattern, an indicator match) or only a
-  *condition* (a departure, a silence, a rate). Then:
-  - A case holding any actor signal leads. Horae's group is attached as what was
-    affected.
-  - A case holding only condition signals, linked to a group that Horae places
-    under one part, is folded into the group: it stays on record, is not put in
-    front of anyone, and reopens if an actor signal joins it.
-  - Where Horae names a cause for something in a case and that cause is an event
-    Helios sent it, the case is marked *explained* with the cause, for a person to
-    confirm. Horae's word closes nothing.
-  - Otherwise the two stay separate, with the link.
-- **The rule is Helios's to apply** to its own cases, from what Horae publishes.
-  Horae applies nothing to Helios.
+**What Helios refers.** "Cannot explain" has to be a rule, or everything is referred
+or nothing is:
 
-In the five examples: the first folds into Horae's group, the second and third stay
-Helios's with Horae's findings attached, the fourth is marked explained and left
-for a person to confirm, the fifth stays two things with a link.
+- a case holding only *condition* signals (departures, silences, rates) and none
+  that names an actor's action (a technique rule, a graph pattern, an indicator
+  match). Every detection declares which it emits;
+- a departure with no derived event before it that would account for it;
+- several cases opening at once on entities that share nothing Helios can see;
+- signals accumulating on an entity for days without crossing a threshold;
+- any case a person or the triage agent asks about.
 
-It will sometimes be wrong, most likely by folding the opening of an attack that so
-far shows only as conditions. A folded case therefore still counts toward its
-entities' accumulated signals (9.5), and how often a folded case later reopened is
-reported.
+Referrals are budgeted: so many open at once, the oldest unanswered dropped first.
+
+**What a referral carries.** The case's entities and Nomos systems, its interval,
+the conditions to be explained, and the candidate causes Helios can already see
+(derived events nearby, changes from Nomos). In Horae this is a rival set: an effect
+and the hypotheses competing to explain it (Horae's hypotheses doc), to which Horae
+adds candidates of its own from everything else it watches. Horae already has the
+events and series around it (13.2); a referral points, it does not carry data.
+
+**What comes back.** Possibilities, each with a probability and its evidence,
+including the share Horae gives to "none of these". They are attached to the case
+and revised as Horae revises them. Where Horae proposes a test that would settle
+the question and the test is a query, Helios runs it and publishes the result as an
+event, which Horae reads like any other.
+
+**What an answer changes.** A fixed rule in Helios, applied by Helios:
+
+- Possibilities are evidence on a case. They close nothing.
+- A case holding only condition signals, whose leading possibility is a cause
+  outside any actor (a part that failed, a deployment, the weather) above a
+  probability a person set, is marked *explained* and leaves the queue for a digest.
+  It reopens if an actor signal joins it.
+- A case holding an actor signal is never explained away. Horae's answer is shown
+  as what else was affected and what else was going on.
+
+**What Horae finds unasked.** Horae watches things Helios does not, and may group
+anomalies that touch a case Helios never referred. A case and a group that name the
+same systems or entities over overlapping intervals are linked, shown from both
+sides, and nothing more is claimed.
+
+**Helios never waits.** Horae may be slow, busy or absent, and its core loop is not
+yet proven on real data (Horae 2.1). A referral with no answer is a case that stays
+in the queue marked unexplained, which is where it would have been.
+
+Both directions are feeds, as everything between siblings is: Helios publishes
+`referrals`, Horae publishes `hypotheses` keyed by referral. Neither writes to the
+other.
+
+In the five examples: the first is referred and comes back as the switch, and leaves
+the queue; the second and third are never referred, and Horae's group in the third
+is linked as what was hit; the fourth is referred and marked explained by the
+deployment, for a person to confirm; the fifth is two things with a link.
+
+The rule will sometimes be wrong, most likely by explaining away the opening of an
+attack that so far shows only as conditions. An explained case therefore still
+counts toward its entities' accumulated signals (9.5), and how often one later
+reopened is reported.
 
 ### 13.4 Response
 
@@ -769,9 +890,10 @@ deviation from a norm, and an approval path short enough for them (20).
 - **Nomos:** grants and network reachability readable from `structure` in enough
   detail for the anti-join in 9.2; the form of a path question agreed (9.2);
   containment actions (13.4); to read `usage` from Helios where it runs.
-- **Horae:** a `horae-helios` connector in its kit; not to detect again on series
-  Helios has already judged; its groups published as a feed, each with the part it
-  sits under and how unlikely it was; to show a linked case beside a group.
+- **Horae:** a `horae-helios` connector in its kit; to open a rival set for each
+  referral and publish what it concludes as a `hypotheses` feed; not to detect again
+  on series Helios has already judged; its groups published as a feed, each with the
+  part it sits under and how unlikely it was.
 
 ## 14. Access and personal data
 
@@ -821,6 +943,7 @@ A Cargo workspace, split so the engine can be embedded and tested without a serv
 | `helios-detect` | Sigma front end, matcher, Rego patterns, model interface, signals and cases |
 | `helios-query` | DataFusion integration, search form, graph table functions |
 | `helios-feeds` | Reading and publishing the family's feeds |
+| `helios-agents` | Role definitions, the proposal and autonomy rules, job runner, evaluation scenarios |
 | `helios-server` | API, MCP, roles, configuration |
 | `helios` | The binary |
 
@@ -840,14 +963,17 @@ Licence: MIT, as the siblings.
    and needle search on the NAS, and bytes per core on a larger machine against 8.4.
 2. **Events.** VRL mappings to OCSF for the first sources (the ones the homes and
    Horae already have: UniFi, Home Assistant, `sshd`, and one cloud trail). OTLP.
-   Indexes and compaction. Coverage.
-3. **Rules.** Sigma single-event rules, the combined matcher, signals, replay.
+   Indexes and compaction. Coverage. The MCP tools, proposals, and the onboarding and
+   schema agents, since the first sources are the first test of them.
+3. **Rules.** Sigma single-event rules, the combined matcher, signals, replay. The
+   detection agent, and the corpus of planted attacks.
 4. **Derived events.** The operators; spans, aggregates and state changes first,
    then sequences and fusion. Sigma correlations. Deviations. The `events`,
    `detections` and `series` feeds, and Horae reading them.
 5. **Entities and the graph.** Bindings, Nomos's `catalog` and `structure`,
    interactions, edge summaries, first-seen and neighbourhood queries. Counting
-   baselines. Alerts and cases. The `usage` feed to Nomos.
+   baselines. Alerts and cases. The triage and tuning agents. Referrals to Horae.
+   The `usage` feed to Nomos.
 6. **Graph patterns.** Rego, path questions, the anti-join with Nomos.
 7. **Scale out.** Split roles, PostgreSQL, S3. Load tests at 20 TB a day.
 8. **Heavier models.** Sequence, embedding and graph models, each against its
@@ -876,7 +1002,8 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Tenancy | One organization | 2026-12-30 |
 | Usage | Helios is Nomos's source for it where both run | 2026-12-30 |
 | Response | Nomos owns every change to the estate. Helios requests | 2026-12-30 |
-| Cases and Horae's groups | Two queues, linked where they overlap, with a fixed rule in Helios for which leads (13.3) | 2026-12-30 |
+| Cases and Horae | Helios refers what it cannot explain; Horae reports possibilities back to the case. Security work is done in Helios's queue; a fixed rule says what an answer changes (13.3) | 2026-12-30 |
+| Upkeep | Done by Helios's own agents (onboarding, schema, detection, tuning, triage, coverage), proposing with tests and replay. An agent may add sight on its own; taking it away needs a person (12) | 2026-12-30 |
 | Simple deviations | Helios detects them itself. Horae is for correlations across many causes | 2026-12-30 |
 | Entities outside the estate | Helios's own, until a connection to Nomos is built | 2026-12-30 |
 | Threat intelligence | Matched on arrival, at query, and backwards over history | 2026-12-30 |
@@ -915,13 +1042,14 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 
 ## 20. Open questions
 
-1. **The lead rule's edges** (13.3). How strongly a group must sit under one part
-   before a case folds into it, and which detections count as naming an actor's
-   action. Both want real cases to set them.
+1. **The referral rule's edges** (13.3). The probability above which a case is
+   marked explained, the referral budget, and which detections count as naming an
+   actor's action. All want real cases to set them.
 2. **How a derivation may be written.** The closed set of kinds with VRL expressions
    is the start. Is SQL over a window also wanted, or an escape into code?
-3. **Names for derived events.** An OCSF extension, governed where? Horae has kinds
-   of event of its own, and the `events` feed must use names both keep.
+3. **Names for derived events.** An OCSF extension, kept consistent by the schema
+   agent, but governed where? Horae has kinds of event of its own, and the `events`
+   feed must use names both keep.
 4. **The form of a path question.** Nomos and Helios should answer the same shape,
    with time added here. Where is it written down, and how is it tested on both
    sides, given one is Python and one Rust?
@@ -936,3 +1064,10 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
    (9.3) needs writing on both sides.
 10. **Which estate is the 20 TB one.** The homes are the first deployment and are
     nowhere near it. What is the second?
+11. **How agents run.** The siblings' way (Nomos's runners, Horae's use of a Claude
+    Code login or an API key), or something of Helios's own? And which model does
+    which role, given triage runs on every case and onboarding rarely.
+12. **The corpus of planted attacks** (12.4). Where it comes from before there are
+    confirmed cases: public datasets, an attack simulator, or written by hand.
+13. **Who approves.** The siblings give every norm an owner. Who owns a detection,
+    a mapping and a dataset here, and is it the same person?
