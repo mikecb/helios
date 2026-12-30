@@ -1,6 +1,6 @@
 # Helios — Security Event Platform Design
 
-Status: second draft, 2026-12-30. Nothing here is built. Figures are targets to be
+Status: third draft, 2026-12-30. Nothing here is built. Figures are targets to be
 tested, not measurements.
 
 ## 1. Summary
@@ -9,6 +9,26 @@ Helios takes in every log an estate produces, keeps it, turns it into events in 
 schema, derives from those the larger things that happened, and says which deserve a
 person's attention. It is named after the Greek sun god, who sees everything that
 happens by day and is called as a witness for that reason.
+
+Three problems that existing SIEMs handle badly are the reason for building it.
+
+- **Attackers that are agents.** Offensive frameworks now drive an attack with a
+  language model that keeps two graphs: what exists in the target, and what it has
+  tried there and learned. They work in minutes, in parallel, and try again
+  differently when refused. A defender holds better versions of both graphs. Nomos
+  knows what exists, and every attempt the attacker records leaves an event Helios
+  receives. Helios rebuilds the attacker's exploration from the defender's side
+  while it is under way, shows where it can go next, and asks for it to be stopped.
+- **Collusion by people with valid access.** A fraudulent remote hire working
+  through a facilitator's laptop, or several accounts under one state-backed
+  operator, does nothing a rule forbids. Each actor alone is unremarkable. What
+  gives them away is what they share and how they move together, over months.
+- **Distillation of a model through its API.** Thousands of accounts, each within
+  its limits, together draw out a model's capabilities. No request is an attack. The
+  campaign is a property of the accounts taken together.
+
+In all three, no single event is the finding. The finding is a structure across many
+events, actors and time: in minutes in the first, over months in the other two.
 
 It differs from the SIEMs it follows in five ways.
 
@@ -53,7 +73,8 @@ Goals
 5. **Know the actors.** Tie each event to the entities in it (identities, hosts,
    processes, addresses, resources), and those to Nomos's items, as of the time of
    the event.
-6. **Build the behaviour graph.** Interactions between entities, with time.
+6. **Build the behaviour graph.** What entities did to one another and tried to,
+   what they share, and which of them act as one, with time.
 7. **Detect.** Rules, graph patterns and models, each tested against history, each
    emitting signals with their evidence.
 8. **Answer questions fast.** Search and SQL over hot and cold data alike, for people
@@ -123,12 +144,15 @@ Most are the family's, and hold here for the same reasons.
 | **Dataset** | A named table of events with one retention and one access rule (`cloudtrail`, `okta`, `sessions`). The unit of partitioning. |
 | **Observable** | A value in an event that names something: an address, a username, a hostname, a process GUID, a resource ARN. |
 | **Entity** | The thing an observable names, resolved as of the event's time. Where Nomos knows it, it is a Nomos item. |
-| **Interaction** | A derived event between two entities, read as an edge: *authenticated to*, *spawned*, *connected to*, *assumed*, *read*, *wrote*, *resolved*. |
-| **Behaviour graph** | All interactions, with time. Held beside Nomos's structure, never merged into it. |
+| **Interaction** | A derived event between two entities, read as an edge, with its outcome: *authenticated to*, *spawned*, *connected to*, *assumed*, *read*, *wrote*, *resolved*, each succeeded, failed or denied. |
+| **Profile** | A compact summary of how one entity behaves over time: when, on what, in what mix and at what pace (7.2). |
+| **Ring** | A set of entities bound by what they share and by how alike they act, more tightly than chance (7.3). |
+| **Decoy** | An item that exists only to be touched by someone who should not be looking (9.2). |
+| **Behaviour graph** | Interactions, what entities share, and which resemble each other, all with time. Held beside Nomos's structure, never merged into it. |
 | **Detection** | A versioned definition that reads events or the graph and emits signals: a rule, a graph pattern or a model. |
 | **Signal** | One output of one detection: the entities concerned, a severity or score, and the evidence. Most signals are weak and are not shown to anyone. |
-| **Alert** | A signal, or an accumulation of signals on an entity, that crosses a threshold a person set. |
-| **Case** | Alerts and signals grouped because they share entities within a window, with a timeline. The unit a person works. |
+| **Alert** | A signal, or an accumulation of signals on an entity or a ring, that crosses a threshold a person set. |
+| **Case** | Alerts and signals grouped because they concern the same entities or the same ring within a window, with a timeline. The unit a person works. |
 | **Coverage** | For a system and a class of event, whether a source that would report it is being heard from. |
 | **Pack** | Parsers, mappings, derivations, detections and baselines for one source or one domain, versioned together. |
 
@@ -172,6 +196,23 @@ Protocols, first to last in order of building:
 - Kafka, as a consumer.
 - Polled APIs for SaaS audit logs (Okta, Entra, Google Workspace, GitHub). Nomos has
   collectors against the same services for state; these read the *event* endpoints.
+
+The problems in section 1 need sources most SIEMs leave out:
+
+- **The edge of the estate, in full**: web server, WAF, DNS and gateway logs. Their
+  volume is why they are left out, and they are where an exploring agent first
+  shows.
+- **People and process**: HR, payroll, recruiting, the shipping of equipment, code
+  review, ticketing, door badges. Nomos holds the state these systems describe
+  (Nomos 6.7); Helios takes their events.
+- **Endpoint devices**: what is plugged in and what remote-control software runs,
+  from osquery or an endpoint agent.
+- **A product's own usage**, where the thing to protect is a service: requests by
+  account and key, sign-ups, billing. For these Helios takes features of the
+  content, computed upstream, and not the content (14).
+
+Each source's **lag**, from the time on an event to its receipt, is measured and
+kept, since a detection can be no faster than its slowest source (9.7).
 
 A record is acknowledged only once its batch is durable in the WAL. The WAL is
 segments written straight to object storage (a local directory on one node), closed
@@ -244,7 +285,7 @@ downstream work at that level.
 | **Sequence** | One named activity from different events in order | Password reset, then a new MFA device, then a sign-in from a new device: an *account recovery*. Download, write, execute. A chain of role assumptions |
 | **Aggregate** | One event from many alike | 482 failed sign-ins for one account from one address in three minutes: a *guessing burst*. One host tried 900 ports: a *scan*. One principal read 40,000 objects |
 | **State change** | An event the stream implies but no record states | First event from a host never seen: *appeared*. A source that reports every minute has said nothing for ten: *went silent*. A rate left its usual range: *departed* (9.3) |
-| **Interaction** | An edge between two entities | *authenticated to*, *spawned*, *connected to*, *assumed*, *read* (7) |
+| **Interaction** | An edge between two entities, with its outcome | *authenticated to*, *spawned*, *connected to*, *assumed*, *read*; succeeded, failed or denied (7) |
 
 Derivations read derived events too. A *session* (span) made from a fused sign-in,
 containing a *guessing burst* (aggregate) that ended in success, followed by an
@@ -329,37 +370,97 @@ and those become notices, each level a log of its own.
 ## 7. The behaviour graph
 
 Nomos's graph holds what *is*: this role may read that bucket. Helios's holds what
-*happened*: this role read that bucket 41 times on Tuesday from this host. The join
-of the two is where the valuable detections are (9.2).
+*happened*: this role read that bucket 41 times on Tuesday from this host, and was
+refused at another. The join of the two is where the valuable detections are (9.2).
 
-- An **interaction** is a derived event (6.1) with a subject, a predicate and an
-  object. Because it is derived after fusion, three sources' reports of one
-  connection are one edge.
-- Edges are stored twice. As **edge events**, one row per interaction, in a table
-  like any other. And as **edge summaries**: for each (subject, predicate, object)
+### 7.1 Edges
+
+Three families, all with time:
+
+| Family | Says | Made from |
+|---|---|---|
+| **Interaction** | A did something to B, or tried to | Derived events (6.1). After fusion, so three sources' reports of one connection are one edge |
+| **Shares** | A and B have in common something that is rarely shared: a device, an address, a payment instrument, a recovery phone, a shipping address, a key | An observable carried by two entities, weighed by how many entities carry it |
+| **Resembles** | A and B act alike beyond what their peers do: the same hours, the same order of actions, the same mix of requests, one ramping up as the other ramps down | Comparing profiles (7.2), in batch |
+
+- **Every interaction carries its outcome**: succeeded, failed, denied or unknown.
+  An attempt that was refused is an edge. An attacker working through an estate
+  fails far more often than it succeeds, and the failures are most of the trail.
+- **Shares counts only the rare.** An office's outbound address joins everyone
+  behind it and means nothing. How many entities carry an observable is known from
+  the summaries, and an edge is made only below a bound.
+- **Shares and resembles accuse nobody.** A household shares an address and a team
+  keeps the same hours. They are edges for detection to weigh with everything else.
+- Edges are stored twice. As **edge events**, one row each, in a table like any
+  other. And as **edge summaries**: for each (subject, predicate, object, outcome)
   and time bucket, the count, first and last time, and a sample of evidence. The
-  summaries are what make "first seen", "rare" and "how often" cheap; the edge events
-  are what make a walk exact.
+  summaries make "first seen", "rare" and "how often" cheap; the edge events make a
+  walk exact.
 - Summaries roll up by age: minutes for the last day, hours for the last quarter,
   days beyond. First-seen and last-seen survive every rollup.
 - The hot window is also held in memory in adjacency form for traversal. It is a
   projection, rebuilt from the tables, in the way Nomos treats any graph engine
   (Nomos 5.5): Helios owns the storage model, and no graph database is the record.
 
-Questions the graph must answer, each as of any time or over any interval:
+### 7.2 Profiles
+
+For each entity, a compact summary of its behaviour over time: when it is active,
+what kinds of thing it touches, its mix of activity, its volumes and ratios, the
+pace between its actions, and, where a source supplies them, features of the content
+it sends (14). Profiles are derived, rolled up as edge summaries are, and kept for
+years. They are what peer baselines (9.3) and *resembles* are computed from.
+
+### 7.3 Rings
+
+A ring is a set of entities bound together by *shares* and *resembles* more tightly
+than chance allows: identities joined through rare shared observables; two people
+who each approve the other's changes; accounts whose volumes fit together like
+shifts. Rings are found in batch over the summaries and profiles.
+
+A ring is an entity of a kind of its own. It has members, each over an interval and
+each with the edges that put it there. Signals land on it as on any entity (9.5).
+Its distinguishing marks become indicators (9.4), so that a new member is
+recognised when it first appears.
+
+### 7.4 Questions
+
+What the graph must answer, each as of any time or over any interval:
 
 | Question | Shape |
 |---|---|
 | What did this entity touch, and what touched it? | Neighbourhood |
+| What was tried here and refused? | Neighbourhood, by outcome |
 | Has this edge been seen before? How often, compared with its peers? | Summary lookup |
 | What followed from this event? | Forward walk, each step later than the last |
 | How did this come about? | Backward walk, each step earlier (provenance) |
 | Is there a path of real interactions from A to B in this window? | Time-respecting path |
 | What happened that Nomos says nothing permits? | Anti-join with Nomos's structure and grants |
+| What do these entities share that entities rarely share? | Shares lookup |
+| Who behaves like this one? | Resembles lookup |
+| Where could this go next? | Forward walk over *Nomos's* structure and grants from the entities in a case: what they can now reach, and how far the nearest critical system is |
 
 A walk in a temporal graph must respect time: an edge can only be followed after the
 one before it. That rule is what keeps a blast-radius query from reaching the whole
 estate, and it is the reason a general graph engine is not enough.
+
+### 7.5 The attacker's graphs, from the other side
+
+An attacking agent of the kind now in use (ARTEX, as n0debreak's analysis describes
+it) keeps two graphs: an asset graph of what it has found in the target, and an
+exploration graph of what it tried, why, and with what result, each attempt tied to
+the asset it was made on. Every planning round starts from those graphs and not
+from memory, which is what lets it carry a long operation across sessions and pick up
+where it stopped.
+
+The defender holds a better copy of each. Nomos is the asset graph, complete where
+the attacker's is inferred, and it includes what the attacker has not yet found.
+And every node of the exploration graph is an attempt, which leaves an event.
+
+So a case's timeline is built as that exploration graph seen from the defender's
+side: the attempts in order, with their outcomes, anchored to Nomos's items. Two
+things follow. The marks of something working from an exploration graph can be
+detected (9.2). And because the defender's asset graph is the fuller one, Helios can
+say where the exploration can go next before it gets there (7.4).
 
 ## 8. The store
 
@@ -414,8 +515,9 @@ source, so one slow source does not hold the others.
 
 Retention is per dataset and per tier: hot (local or fast object storage), cold
 (cheap object storage, same format, fewer indexes), and gone. Derived events, edge
-summaries, signals and cases outlive the events they rest on. A legal hold freezes a
-dataset's files.
+summaries, profiles, rings, signals and cases outlive the events they rest on, and
+the summaries and profiles are kept for years, since the slow path (9.7) reads months
+of them. A legal hold freezes a dataset's files.
 
 ### 8.4 Size
 
@@ -440,7 +542,7 @@ second through a burst, and what the homes actually send is to be measured in
 phase 1.
 
 Both must give a needle search over thirty days in seconds, and a streaming
-detection within ten seconds of receipt.
+detection within ten seconds of receipt (9.7).
 
 ### 8.5 The catalog
 
@@ -499,6 +601,19 @@ Conditions on the behaviour graph, and on its join with Nomos:
   year is used.
 - **Reached a high tier.** A forward walk from an entity with open signals arrives at
   a system Pallas ranks as critical.
+- **Exploration.** One actor's attempts across many items, where what is tried next
+  follows from what the last attempt revealed (a scan finds a port, and seconds
+  later that port is tried), or where a refused attempt is followed by the same aim
+  by other means. These are the marks of something working from an exploration
+  graph (7.5), and they hold however the attempts are disguised one by one.
+- **Decoy touched.** Any interaction with an item Nomos declares as a decoy: a
+  credential in a file, a share, a record, a host that nothing has reason to use. An
+  agent that reads everything it finds is easily caught by what should never be
+  read. A decoy touch is an actor signal by definition.
+- **Shared and reciprocal.** Two identities that Nomos says are different people
+  share a device. Two approve each other's changes. One grants what only the other
+  uses.
+- **A ring grows.** A new entity carries the marks of a known ring (7.3).
 
 They are written as Nomos writes path rules (Nomos 7.1.1), so that a person who can
 write a norm can write a pattern:
@@ -534,6 +649,8 @@ or loaded, and returns a score with the features that drove it.
 | Sequence models | Likelihood of a process tree or an API call sequence | In process for small models; otherwise remote |
 | Embeddings | Command lines, user agents, log templates: nearest known-bad, distance from usual | Remote inference, cached by value |
 | Graph models | Link prediction on the behaviour graph: how surprising is this edge | Batch, over edge summaries |
+| Likeness | How alike two profiles are, against how alike peers usually are; volumes that fit together | Batch, over profiles. Emits *resembles* edges |
+| Ring finding | Sets joined by rare shares, reciprocal edges and likeness | Batch. Emits rings, each with the edges that make it |
 | Language models | Summarizing a case; proposing a mapping for a new source; drafting a detection | Remote; never in the ingest path; never deciding |
 
 **Simple deviations are Helios's own work.** One series against its own past is
@@ -564,19 +681,34 @@ learned of it. They are matched three ways:
   token filters (8.2). A hit says the indicator was not known when the event
   happened, which is what a person most needs to be told.
 
+Helios makes indicators as well as reading them. A ring's marks (a payment
+instrument, a network, a device, a pattern of behaviour) are published to the same
+dataset and matched on arrival, so the next account of a known ring is recognised
+when it signs up and not a month later.
+
 ### 9.5 From signals to cases
 
-Most signals are weak on their own. Each lands on the entities it names; an entity's
-signals over a window combine by a stated rule (a weighted sum with decay to start,
-not a learned one), raised by the criticality tier of the systems involved and
-shown beside Aletheia's band without being folded into it (Nomos 7.2 takes the same
-care). Crossing a threshold opens an alert. Alerts whose entities are connected in
-the behaviour graph within a window join one case, with a timeline of the derived
-events under them.
+Most signals are weak on their own. Each lands on the entities it names, **and on
+every ring those entities belong to**. Signals on an entity or a ring over a window
+combine by a stated rule (a weighted sum with decay to start, not a learned one),
+raised by the criticality tier of the systems involved and shown beside Aletheia's
+band without being folded into it (Nomos 7.2 takes the same care). Crossing a
+threshold opens an alert.
+
+Accumulating on rings is what finds collusion. Four people each a little odd, or
+four hundred accounts each within its limits, never cross a threshold of their own.
+Their ring does.
+
+Alerts whose entities are connected in the behaviour graph within a window, or
+belong to one ring, join one case. A case has a timeline of the derived events under
+it, laid out as attempts and outcomes (7.5), and a statement of where it could go
+next (7.4): what its entities can now reach, and how near the closest critical
+system is. That distance raises a case's priority.
 
 A person or an agent disposes of a case (true, benign, expected). The disposition is
 recorded against the detections that contributed, and is the main measure of whether
-a detection earns its place. How a case relates to what Horae groups is in 13.3.
+a detection earns its place. A case about people is handled under 14. How a case
+relates to what Horae groups is in 13.3.
 
 ### 9.6 Replay and coverage
 
@@ -588,6 +720,30 @@ For each Nomos system, Helios knows which classes of event it is receiving, from
 which source, how recently, and at what rate against the usual. A source that stops
 is a *went silent* event. A detection reports the systems it could not see beside
 the ones where it saw nothing, and "no alerts" is never shown without that.
+
+### 9.7 Two speeds
+
+The problems in section 1 want opposite things of time.
+
+**Fast**, for an attacker at machine speed. The budget: a signal within ten seconds
+of receipt, and a request for containment within a minute where the action is
+pre-approved (13.4). To keep it:
+
+- A rule or pattern may run on base events and on derived events not yet final,
+  without waiting for a fusion's slower sources (6.3). Its signal is revised as the
+  events are.
+- Each source's lag is reported with its coverage (9.6). A source that arrives ten
+  minutes late cannot feed a fast detection, and its owner is told so. Where a
+  source offers a stream and a batch, the stream is used.
+- Nothing on the fast path calls a remote model.
+
+**Slow**, for collusion and campaigns. Detections that run on a schedule over edge
+summaries, profiles and rings, with windows of months. They are the same kind of
+definition, replayed the same way, emitting the same signals.
+
+**The slow feeds the fast.** What the slow path learns (a ring's marks, an entity's
+profile, a baseline) is state the fast path reads. A ring takes a month to find and
+a second to recognise again.
 
 ## 10. Query
 
@@ -683,6 +839,10 @@ is sight. **An agent may add sight on its own. Taking sight away needs a person.
 
 Exceptions expire, as Nomos's waivers do, and are replayed when they do.
 
+The person may be the problem. **Nobody decides anything on a case that names them**,
+and nobody approves an exception that would cover their own activity or that of a
+ring they belong to. An exception wider than one entity needs two people.
+
 ### 12.4 Safety
 
 Agents here face the sharpest form of the family's injection problem. Their input is
@@ -703,6 +863,8 @@ attacker's activity is noise.
   suggestion to quieten a rule rests on events from the host it would quieten.
 - Every agent has its own identity, acts for a principal, and can do no more than
   that principal (Nomos 10.4). Each run records its inputs and outputs.
+- The planted corpus holds slow and collusive scenarios beside fast ones, so that a
+  tuning change is also judged on what it would hide over months.
 
 ### 12.5 Evaluation
 
@@ -876,20 +1038,41 @@ reopened is reported.
 
 ### 13.4 Response
 
-Changing the estate is Nomos's, including the urgent kind. A case may **request** a
-Nomos action (end this session, disable this key, isolate this host) with the case
-as its reason. Nomos decides whether its authority rules allow it and carries it
-out; Helios records the request and the answer, and then watches for the effect in
-the logs, which is its own check that the action took.
+Helios changes nothing outside itself. It asks whoever owns the thing.
 
-What this asks of Nomos: actions for containment, which are not corrections of a
-deviation from a norm, and an approval path short enough for them (20).
+**The estate is Nomos's**, including the urgent kind, so that one system tells
+things how to be configured. A case may request a Nomos action (end this session,
+disable this key, isolate this host) with the case as its reason. Nomos decides and
+carries it out; Helios records the request and the answer, and then watches the logs
+for the effect, which is its own check that the action took.
+
+Against an attacker at machine speed, a request that waits for a person arrives too
+late. Two things are needed:
+
+- **Pre-approved containment.** Narrow, reversible classes of action (end a session,
+  suspend a key, hold a host off the network) that a person with authority has
+  approved in advance, in Nomos, for requests meeting stated conditions: a case
+  holding an actor signal above a set severity, or a decoy touched. Nomos applies
+  them at once, says so, and undoing one is a single act. Everything else waits for
+  a person as before. This is Nomos's first tier of remediation (Nomos 10.3) put to
+  containment.
+- **Faster than a poll.** The siblings read each other's feeds every few minutes,
+  which is right for everything but this. The request is still published on a feed,
+  which stays the record. Beside it goes a nudge: a message that carries no data and
+  says only "read the feed now".
+
+**A product's customers are the product's.** Where what is watched is a service's
+own customers (accounts distilling a model), the thing to change is an account, a
+limit or a key in the product's control plane, which Nomos does not hold. Helios
+publishes the request on `detections` for that system to act on, and watches for
+the effect in the same way.
 
 ### 13.5 What this asks of the siblings
 
 - **Nomos:** grants and network reachability readable from `structure` in enough
   detail for the anti-join in 9.2; the form of a path question agreed (9.2);
-  containment actions (13.4); to read `usage` from Helios where it runs.
+  containment actions, some pre-approved, and a nudge to read a request at once
+  (13.4); decoys declared as items (9.2); to read `usage` from Helios where it runs.
 - **Horae:** a `horae-helios` connector in its kit; to open a rival set for each
   referral and publish what it concludes as a `hypotheses` feed; not to detect again
   on series Helios has already judged; its groups published as a feed, each with the
@@ -897,7 +1080,9 @@ deviation from a norm, and an approval path short enough for them (20).
 
 ## 14. Access and personal data
 
-Logs name people, and a SIEM is a record of what everyone did.
+Logs name people, and a SIEM is a record of what everyone did. Looking for insiders
+and for rings of accounts makes that sharper: Helios will hold suspicions about
+named employees and customers, most of which will be wrong.
 
 - **Access is by dataset.** Each dataset has a rule saying who may read it, and
   every query is checked against the datasets it touches. A derived event is in a
@@ -906,14 +1091,25 @@ Logs name people, and a SIEM is a record of what everyone did.
 - **Every query is itself recorded**: who asked, what, and about whom. Reading
   another person's activity is an event like any other and can be detected on.
 - **Fields that identify a person are marked in the mapping** (5.2) from the start.
+- **A case about people is restricted.** It is readable by those assigned to it and
+  not by everyone who may read cases. Nobody named in a case, or in a ring it
+  concerns, can read it or decide on it (12.3). A ring is shown with the edges that
+  made it, so that "these four share a device" can be checked before anyone is
+  asked about it.
+- **Features, not content.** Where the records are a product's traffic (prompts and
+  replies to a model), Helios takes what was computed from them upstream (a
+  classifier's score, a cluster, sizes and ratios) and not the text. What customers
+  wrote does not belong in a SIEM, and the campaign shows in the features.
 
-Later, **deterministic encryption** of those fields: the same value always encrypts
-to the same token, so joins, the graph, first-seen and the token filters all work on
-tokens, and a person's name is revealed only by a recorded act of someone allowed
-to. What it will cost is known now: prefix and wildcard search and CIDR containment
-do not work on tokens, equal values can be counted by anyone who can read the table,
-and keys need a home. Marking the fields now is what keeps this from being a
-rewrite.
+Later, **deterministic encryption** of the marked fields: the same value always
+encrypts to the same token, so joins, the graph, shares, first-seen and the token
+filters all work on tokens, and a person's name is revealed only by a recorded act
+of someone allowed to. Rings can then be found among tokens and a name looked up
+only once a case is open, which is what would make watching for insiders acceptable
+where the law or a works council asks. What it will cost is known now: prefix and
+wildcard search and CIDR containment do not work on tokens, equal values can be
+counted by anyone who can read the table, and keys need a home. Marking the fields
+now is what keeps this from being a rewrite.
 
 ## 15. Deployment
 
@@ -923,6 +1119,11 @@ rewrite.
 - **Scaled out.** The same binary with roles split, an S3-compatible object store,
   and PostgreSQL. Receivers and query nodes scale on load; processors and derivers
   are partitioned by dataset and entity key; one committer per table.
+- **Without the siblings.** Helios watching a product's customers, such as an AI API
+  for distillation, has no Nomos to join: customers are not inventory. Entities,
+  shares, profiles and rings are all Helios's own there, and what is particular to
+  the product lives in a pack. Nothing for that case goes in the core that the
+  other two problems do not also need.
 - **One organization.** Dataset is in every path and every access check, so a
   boundary between business units is a rule over datasets.
 
@@ -960,7 +1161,8 @@ Licence: MIT, as the siblings.
 
 1. **A log store.** HTTP and syslog in; WAL; one Iceberg table on local disk with a
    SQLite catalog; SQL out. No schema beyond what the parser finds. Measure ingest
-   and needle search on the NAS, and bytes per core on a larger machine against 8.4.
+   and needle search on the NAS, bytes per core on a larger machine against 8.4, and
+   the time from receipt to a queryable event against 9.7.
 2. **Events.** VRL mappings to OCSF for the first sources (the ones the homes and
    Horae already have: UniFi, Home Assistant, `sshd`, and one cloud trail). OTLP.
    Indexes and compaction. Coverage. The MCP tools, proposals, and the onboarding and
@@ -974,10 +1176,15 @@ Licence: MIT, as the siblings.
    interactions, edge summaries, first-seen and neighbourhood queries. Counting
    baselines. Alerts and cases. The triage and tuning agents. Referrals to Horae.
    The `usage` feed to Nomos.
-6. **Graph patterns.** Rego, path questions, the anti-join with Nomos.
-7. **Scale out.** Split roles, PostgreSQL, S3. Load tests at 20 TB a day.
-8. **Heavier models.** Sequence, embedding and graph models, each against its
-   baseline. Threat intelligence backwards.
+6. **Graph patterns.** Rego, path questions, the anti-join with Nomos. Outcomes on
+   edges, exploration and decoy patterns, where a case could go next. Requests for
+   containment.
+7. **Rings and the slow path.** Profiles, shares and resembles, ring finding,
+   scheduled detections over months, signals on rings, ring marks as indicators.
+   Restricted cases.
+8. **Scale out.** Split roles, PostgreSQL, S3. Load tests at 20 TB a day.
+9. **Heavier models.** Sequence, embedding and graph models, each against its
+   baseline. Threat intelligence backwards. A pack for abuse of an API.
 
 Steps 1 to 3 need nothing from the siblings and are useful alone.
 
@@ -1001,7 +1208,14 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Integration | The family feed convention, keyed by Nomos system ids | 2026-12-30 |
 | Tenancy | One organization | 2026-12-30 |
 | Usage | Helios is Nomos's source for it where both run | 2026-12-30 |
-| Response | Nomos owns every change to the estate. Helios requests | 2026-12-30 |
+| Response | Helios changes nothing outside itself and asks the owner: Nomos for the estate, with pre-approved reversible containment; a product's own enforcement for its customers (13.4) | 2026-12-30 |
+| What it is for | Agent attackers, collusion by people with valid access, and distillation through an API. In each the finding is a structure, not an event (1) | 2026-12-30 |
+| Edges | Interactions carry outcomes, so attempts are kept. Two further families: shares and resembles (7.1) | 2026-12-30 |
+| Rings | Sets of entities are entities. Signals accumulate on them, and a case may be about one (7.3, 9.5) | 2026-12-30 |
+| Speed | A fast path with a stated budget and a slow path over months; what the slow learns, the fast reads (9.7) | 2026-12-30 |
+| Decoys | Declared in Nomos; any touch is an actor signal (9.2) | 2026-12-30 |
+| Cases about people | Restricted; nobody decides on a case that names them; wide exceptions need two people (12.3, 14) | 2026-12-30 |
+| Product traffic | Features of content, computed upstream, and never the content (14) | 2026-12-30 |
 | Cases and Horae | Helios refers what it cannot explain; Horae reports possibilities back to the case. Security work is done in Helios's queue; a fixed rule says what an answer changes (13.3) | 2026-12-30 |
 | Upkeep | Done by Helios's own agents (onboarding, schema, detection, tuning, triage, coverage), proposing with tests and replay. An agent may add sight on its own; taking it away needs a person (12) | 2026-12-30 |
 | Simple deviations | Helios detects them itself. Horae is for correlations across many causes | 2026-12-30 |
@@ -1033,6 +1247,10 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Exabeam, Securonix | Peer-group baselines; a timeline per entity; risk accumulated per entity | Opaque scores a person cannot trace to events |
 | Splunk risk-based alerting | Weak signals accumulating on an entity before anyone is told | Weights nobody can explain |
 | Provenance-graph research (HOLMES, UNICORN, NoDoze, Kairos, and the DARPA Transparent Computing data) | Host behaviour as a causal graph; time-respecting walks; rarity of edges as the score | Models shown only on those datasets; graphs that explode without summarization |
+| Agentic attack frameworks (ARTEX, as n0debreak's "Graph in the Shell" describes it) | That an attacker now works from an asset graph and an exploration graph; that the defender can hold the better copy of both | |
+| Fraud and abuse-ring detection | Entities joined by what they share; suspicion carried by the group | Links nobody can inspect |
+| Anthropic's and OpenAI's accounts of distillation campaigns (2026) | Coordination across accounts as the signal: shared payment, synchronized timing, proxy networks | Reading content where features will do |
+| Canary tokens and deception | Things that should never be touched, as the cheapest strong signal | A separate product |
 | BloodHound | Reachability as the question; attack paths over what is permitted | No record of what was exercised |
 | Raphtory, and Nomos 5.5 | Time on every edge and views as of any time; the graph engine as a projection of a store the project owns | A graph database as the record |
 | Sysmon, osquery, Falco | Sources that already emit structured, typed activity | Writing an agent |
@@ -1053,8 +1271,10 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 4. **The form of a path question.** Nomos and Helios should answer the same shape,
    with time added here. Where is it written down, and how is it tested on both
    sides, given one is Python and one Rust?
-5. **Containment through Nomos** (13.4). Is Nomos's approval path fast enough for
-   "end this session now", and does it want actions that correct no norm?
+5. **Containment through Nomos** (13.4). Does Nomos want actions that correct no
+   norm, which classes may be pre-approved, and on what conditions? And the nudge:
+   the family's convention has feeds that are pulled and nothing else. Does it admit
+   a message that says only "read now"?
 6. **The assumptions under 20 TB a day.** Record size, peak against mean, and how
    long hot and cold retention are. The last sets the storage bill.
 7. **VRL at this rate** (5.2). Measure in phase 1 before building on it.
@@ -1071,3 +1291,16 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
     confirmed cases: public datasets, an attack simulator, or written by hand.
 13. **Who approves.** The siblings give every norm an owner. Who owns a detection,
     a mapping and a dataset here, and is it the same person?
+14. **Rings and accusation.** How tight a set must be before it is a ring, how small
+    a ring may be (two colleagues who review each other's work are most teams), and
+    what a person is shown before anyone is spoken to.
+15. **Ground truth.** Confirmed collusion and confirmed distillation are rare and
+    mostly known to others. What are ring finding and likeness tested against?
+16. **One account, many users.** A reseller or an aggregator is one account carrying
+    many people's traffic, and a campaign can hide inside it. Helios sees no entity
+    below the account unless the source supplies one.
+17. **Lag Helios cannot fix.** Some sources deliver minutes late whatever is done.
+    Which detections for agent attackers are worth having at that lag, and which
+    sources must be replaced by faster ones?
+18. **Whether the API case stays a pack** (15). It is the one of the three with no
+    sibling to lean on, and the one most likely to pull the core toward itself.
