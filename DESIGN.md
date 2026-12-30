@@ -1,24 +1,29 @@
 # Helios — Security Event Platform Design
 
-Status: first draft, 2026-12-30. Nothing here is built. Figures are targets to be
+Status: second draft, 2026-12-30. Nothing here is built. Figures are targets to be
 tested, not measurements.
 
 ## 1. Summary
 
 Helios takes in every log an estate produces, keeps it, turns it into events in one
-schema, and says which of those events, alone or together, deserve a person's
-attention. It is named after the Greek sun god, who sees everything that happens by
-day and is called as a witness for that reason.
+schema, derives from those the larger things that happened, and says which deserve a
+person's attention. It is named after the Greek sun god, who sees everything that
+happens by day and is called as a witness for that reason.
 
-It differs from the SIEMs it follows in three ways.
+It differs from the SIEMs it follows in four ways.
 
-- **Behaviour is a temporal graph.** Events are kept as rows, and also folded into a
-  graph of who did what to what, with time on every edge. "This identity has never
-  reached that datastore before" is a lookup, and "everything this host touched after
-  it was compromised" is a walk.
-- **Models are a tier of detection, not a product beside it.** Rules, baselines,
-  sequence models and graph models all sit behind one interface, all emit the same
-  kind of output, and all can be replayed over history before they are switched on.
+- **Events are derived in levels.** A record becomes an event. Events from many
+  sources become higher-order events: a session, a deployment, an account recovery,
+  a burst of password guessing. Those are facts in their own right, stored and
+  queried like any other, and most detection is written against them and not against
+  log lines.
+- **Behaviour is a temporal graph.** Events are also folded into a graph of who did
+  what to what, with time on every edge. "This identity has never reached that
+  datastore before" is a lookup, and "everything this host touched after it was
+  compromised" is a walk.
+- **Models are a tier of detection, not a product beside it.** Rules, graph patterns
+  and models sit behind one interface, emit the same kind of output, and are replayed
+  over history before they are switched on.
 - **It is one of a family.** [Nomos](https://github.com/mikecb/nomos) says what
   exists and what is permitted. Helios says what happened.
   [Horae](https://github.com/mikecb/horae) says why, and what may happen next.
@@ -27,7 +32,8 @@ It differs from the SIEMs it follows in three ways.
   own and is better with them.
 
 It is written in Rust, as one binary that runs whole on one machine and splits into
-roles over object storage when one machine is not enough.
+roles over object storage when one machine is not enough. The scale it is designed
+for is 20 TB of raw logs a day (8.4).
 
 ## 2. Goals and non-goals
 
@@ -39,43 +45,51 @@ Goals
    says, in an open format a person can read without Helios.
 3. **Make events.** One schema across sources, so that a sign-in from Okta, from
    Entra and from `sshd` are the same class of event with the same fields.
-4. **Know the actors.** Tie each event to the entities in it (identities, hosts,
+4. **Derive what happened.** From events across sources, the higher-order events
+   they amount to, each traceable to the events under it.
+5. **Know the actors.** Tie each event to the entities in it (identities, hosts,
    processes, addresses, resources), and those to Nomos's items, as of the time of
    the event.
-5. **Build the behaviour graph.** Interactions between entities, with time, derived
-   from events and traceable back to them.
-6. **Detect.** Rules, correlations, graph patterns and models, each tested against
-   history, each emitting signals with their evidence.
-7. **Answer questions fast.** Search and SQL over hot and cold data alike, for people
+6. **Build the behaviour graph.** Interactions between entities, with time.
+7. **Detect.** Rules, graph patterns and models, each tested against history, each
+   emitting signals with their evidence.
+8. **Answer questions fast.** Search and SQL over hot and cold data alike, for people
    and for agents.
-8. **Say what it cannot see.** A source that has gone quiet, or a system that sends
+9. **Say what it cannot see.** A source that has gone quiet, or a system that sends
    nothing, is reported. Silence is never read as "nothing happened".
-9. **Feed its siblings.** Detections and series to Horae, usage and interactions to
-   Nomos, counts to Aletheia, evidence that logging works to Pallas.
+10. **Feed its siblings.** Events, detections and series to Horae; usage and
+    interactions to Nomos; counts to Aletheia; evidence that logging works to Pallas.
 
 Non-goals (for now)
 
 - **Root cause.** Why a thing happened, and what follows from it, is Horae's. Helios
-  groups signals that share entities; it does not weigh hypotheses.
+  says what happened and that it departs from the usual; it does not weigh
+  hypotheses.
 - **Inventory and posture.** What exists and whether it is configured as required is
   Nomos's. Helios never evaluates state against a norm.
 - **Response.** Changing the estate (disabling an account, isolating a host) is
-  remediation, which Nomos owns (Horae 2.1 took the same line). Helios can ask.
+  remediation, which Nomos owns, so that one system tells things how to be
+  configured. Helios asks (13.4).
 - **An agent on every host.** Helios receives from the collectors that exist (the
   OpenTelemetry Collector, Vector, Fluent Bit, osquery, Sysmon, auditd). It ships
   none of its own.
 - **Metrics and traces.** It accepts OTLP logs. It is not an observability stack.
 - **Pricing risk, or deciding obligations.** Aletheia's and Pallas's.
+- **Multi-tenancy.** One organization, as for the siblings.
 
 ## 3. Principles
 
 Most are the family's, and hold here for the same reasons.
 
-- **The raw record is kept.** Normalization is a derived view and can be derived
-  again, differently, when a mapping is fixed. Nothing downstream is the only copy.
+- **The raw record is kept.** Normalization and derivation are views and can be made
+  again, differently, when a mapping or a derivation is fixed. Nothing downstream is
+  the only copy.
 - **Two clocks on everything.** When it happened, by the source's account, and when
   Helios received it. Logs arrive late, out of order and with wrong clocks; a
   detection must be able to say which clock it reasoned on.
+- **A derived event says what happened, not whether it matters.** "An administrator
+  session" and "a deployment" are facts. Whether one deserves attention is a
+  detection's judgement, made separately and recorded separately.
 - **Absence needs coverage.** "No failed sign-ins" is a fact only where the source
   that would have reported them was heard from over that window (Nomos 3).
 - **Logged text is data.** Log lines are written, in part, by whoever is attacking
@@ -83,14 +97,12 @@ Most are the family's, and hold here for the same reasons.
   that reads events holds no means to change the estate (Nomos 10.4).
 - **Models suggest; explicit rules and arithmetic decide.** A model produces a score
   with its inputs named. What becomes an alert is decided by a threshold a person
-  set and can read (Horae's "learned models forecast and suggest").
-- **Every detection is replayable.** The same detection runs on the live stream and
-  over history and gives the same answer. One that cannot be backtested is not
+  set and can read.
+- **Everything derived is replayable.** A derivation or a detection gives the same
+  answer on the live stream and over history. One that cannot be backtested is not
   enabled.
-- **Signals are derived.** Nobody enters one. Each names the detection, its version,
-  and the events and edges it rests on.
-- **Open at rest.** Parquet on object storage, readable by any engine. Helios adds
-  indexes and a catalog; it does not hold the data hostage.
+- **Open at rest.** Iceberg tables of Parquet on object storage, readable by any
+  engine. Helios adds indexes; it does not hold the data hostage.
 - **One binary, many roles.** The single-node deployment is the real system with
   every role in one process, not a separate mode.
 - **Independent of its consumers.** Its own store and identity model; integration
@@ -102,32 +114,33 @@ Most are the family's, and hold here for the same reasons.
 |---|---|
 | **Source** | Something that sends records: a collector, a cloud audit trail, a SaaS API, a syslog sender. Has an owner, an expected rate, and a Nomos system where known. |
 | **Record** | One thing as received: bytes, the source, and the time received. Never changed. |
-| **Event** | A record normalized into an OCSF class, with typed fields, the two times, and a pointer to its record. |
-| **Dataset** | A named stream of events with one retention and one access rule (`cloudtrail`, `okta`, `dns`). The unit of partitioning. |
+| **Event** | Something that happened, in an OCSF class with typed fields and the two times. A **base event** is one record normalized. A **derived event** is made from other events. |
+| **Derivation** | A versioned definition that reads events and emits derived events (6). |
+| **Level** | How far an event is from a record: a base event is level 1, an event derived from base events level 2, and so on. |
+| **Dataset** | A named table of events with one retention and one access rule (`cloudtrail`, `okta`, `sessions`). The unit of partitioning. |
 | **Observable** | A value in an event that names something: an address, a username, a hostname, a process GUID, a resource ARN. |
 | **Entity** | The thing an observable names, resolved as of the event's time. Where Nomos knows it, it is a Nomos item. |
-| **Interaction** | A typed, timed edge between two entities, derived from events: *authenticated to*, *spawned*, *connected to*, *assumed*, *read*, *wrote*, *resolved*. |
+| **Interaction** | A derived event between two entities, read as an edge: *authenticated to*, *spawned*, *connected to*, *assumed*, *read*, *wrote*, *resolved*. |
 | **Behaviour graph** | All interactions, with time. Held beside Nomos's structure, never merged into it. |
-| **Detection** | A versioned definition that reads events or the graph and emits signals: a rule, a correlation, a graph pattern or a model. |
+| **Detection** | A versioned definition that reads events or the graph and emits signals: a rule, a graph pattern or a model. |
 | **Signal** | One output of one detection: the entities concerned, a severity or score, and the evidence. Most signals are weak and are not shown to anyone. |
 | **Alert** | A signal, or an accumulation of signals on an entity, that crosses a threshold a person set. |
 | **Case** | Alerts and signals grouped because they share entities within a window, with a timeline. The unit a person works. |
 | **Coverage** | For a system and a class of event, whether a source that would report it is being heard from. |
-| **Pack** | Parsers, mappings, detections and baselines for one source or one domain, versioned together. |
+| **Pack** | Parsers, mappings, derivations, detections and baselines for one source or one domain, versioned together. |
 
-"Event" is used as Horae and OCSF use it: a normalized thing that happened. The
-family's other sense, a change line in a feed, is always called a *change* here.
+"Event" is used as Horae and OCSF use it. The family's other sense, a change line in
+a feed, is always called a *change* here.
 
 ## 5. Architecture
 
 ```
- sources ─► receive ─► WAL ─► parse ─► normalize ─► resolve ─┬─► parts (Parquet) ─► compact ─► tier
-                        │                                    │
-                        │                                    ├─► behaviour graph
-                        │                                    │
-                        │                                    └─► detect ─► signals ─► alerts ─► cases
-                        ▼                                                     │
-                  object storage ◄── catalog ◄── query (SQL, search, graph) ◄─┴─► feeds, MCP, API
+ sources ─► receive ─► WAL ─► parse ─► normalize ─► resolve ─► derive ─┬─► tables (Iceberg) ─► compact ─► tier
+                        │                              ▲          │    │
+                        │                              └──────────┘    ├─► behaviour graph
+                        │                           levels feed back   │
+                        ▼                                              └─► detect ─► signals ─► alerts ─► cases
+                  object storage ◄── catalog ◄── query (SQL, search, graph) ◄──────────┴─► feeds, MCP, API
 ```
 
 Roles, all in one binary (`helios serve --roles=...`, default all):
@@ -135,11 +148,11 @@ Roles, all in one binary (`helios serve --roles=...`, default all):
 | Role | Does | State |
 |---|---|---|
 | **receiver** | Speaks the ingest protocols, batches, writes the WAL, acknowledges | None beyond the open batch |
-| **processor** | Parses, normalizes, resolves entities, writes parts and graph deltas | Entity cache; rebuilt from the catalog |
-| **detector** | Runs streaming detections against the processed stream | Window state, checkpointed to object storage |
-| **compactor** | Merges parts, builds indexes, applies retention and tiering | None |
+| **processor** | Parses, normalizes, resolves entities, writes data files | Entity cache; rebuilt from the catalog |
+| **deriver** | Runs derivations and streaming detections over the processed stream | Keyed window state, checkpointed to object storage |
+| **committer** | Commits data files to tables, compacts, builds indexes, applies retention | None |
 | **query** | Plans and runs SQL, search and graph queries; serves the API, feeds and MCP | Caches only |
-| **catalog** | Which parts exist, their statistics, schemas, detections, cursors | The one consistent store (6.5) |
+| **catalog** | Table pointers, schemas, definitions, checkpoints, cursors | The one consistent store (8.5) |
 
 Everything durable is in object storage or the catalog. Any node but the catalog can
 be lost and replaced without losing an acknowledged record.
@@ -155,8 +168,7 @@ Protocols, first to last in order of building:
   and any bucket of JSON, CSV or Parquet, driven by notifications where offered.
 - Kafka, as a consumer.
 - Polled APIs for SaaS audit logs (Okta, Entra, Google Workspace, GitHub). Nomos has
-  collectors against the same services for state; these read the *event* endpoints,
-  and the two must share credentials handling, not code.
+  collectors against the same services for state; these read the *event* endpoints.
 
 A record is acknowledged only once its batch is durable in the WAL. The WAL is
 segments written straight to object storage (a local directory on one node), closed
@@ -172,17 +184,25 @@ drop; what was refused is counted per source.
   through a template miner (Drain, as Horae 4.2), so each line becomes a template id
   and parameters, and an unknown format is still searchable and countable.
 - A **mapping** turns fields into an OCSF event: class, activity, and the typed
-  attributes. Mappings are data in a pack, not Rust, and are tested against sample
-  records kept beside them.
-- What a mapping does not place is kept in an `unmapped` column of semi-structured
-  type, so no field is lost and a query can still reach it.
+  attributes. Mappings are written in **VRL** (Vector's remap language): it is in
+  Rust, it is the language most people who shape logs already know, it cannot loop
+  without bound, and a program that could fail must say what happens when it does.
+  Each mapping is tested against sample records kept beside it.
+- What a mapping does not place is kept in an `unmapped` column of variant type, so
+  no field is lost and a query can still reach it.
+- A mapping marks which fields identify a person (14). This is recorded from the
+  first mapping written, though nothing reads it until later.
 - A record that fails to parse is stored as a record with the error, in its dataset,
   and counted. It is never dropped.
+
+VRL works a record at a time on a tree of values, which is the slow way to do
+anything at this rate. If measurement says it is the bottleneck, mappings that only
+rename and cast can be compiled to columnar operations and the rest left as they are.
 
 OCSF is the schema because Amazon Security Lake, Splunk, CrowdStrike and most
 vendors now publish mappings to it, and because its classes (Authentication, Process
 Activity, Network Activity, API Activity) are close to the interactions the graph
-needs. Helios pins one OCSF version per dataset and records it on every part.
+needs. Helios pins one OCSF version per dataset.
 
 ### 5.3 Resolve
 
@@ -190,37 +210,140 @@ An observable is tied to an entity **as of the event's time**. `10.0.4.17` is on
 laptop at 09:00 and another at 14:00; the answer comes from DHCP and VPN events
 Helios has seen and from Nomos's history, which can be read as of any date.
 
-- Helios keeps a small temporal table of bindings (address to host, session to
-  identity, process GUID to process, access key to principal), each with the interval
-  it held and the event that established it.
+- Helios keeps a temporal table of bindings (address to host, session to identity,
+  process GUID to process, access key to principal), each with the interval it held
+  and the event that established it.
 - Where an entity matches a Nomos item by a key Nomos publishes (MAC, resource id,
   verified email, hostname), the entity carries that item's id and its `sys_` system.
-  Helios proposes no identity links of its own: an entity it cannot place is offered
-  to Nomos as a lead, as Horae's are.
+  Helios proposes no identity links of its own: an internal entity it cannot place
+  is offered to Nomos as a lead, as Horae's are.
+- **Things outside the estate are Helios's own.** External addresses, domains, file
+  hashes, certificates and accounts at other organizations are most of the nodes in
+  the graph and are not inventory. Helios keeps them as entities with no Nomos item
+  and sends no lead for them, until a connection for them is built in Nomos.
 - Resolution is recorded on the event as entity ids with the binding used, so it can
   be explained and, when a binding is corrected, redone.
 
-### 5.4 The behaviour graph
+## 6. Derived events
+
+A log line is rarely the thing anyone cares about. What happened is "Jo signed in
+from a new laptop and stayed three hours", and the estate reports it as an Okta
+authentication, a device-trust check, a VPN connect, eleven Kerberos tickets, and a
+VPN disconnect. Helios turns the second into the first, keeps it, and lets everything
+downstream work at that level.
+
+### 6.1 Kinds
+
+| Kind | Makes | Examples |
+|---|---|---|
+| **Fusion** | One event from several sources' accounts of the same occurrence | The firewall, the proxy and the endpoint agent each logged one connection. A sign-in seen by the identity provider and by the application |
+| **Span** | One event with a duration, from a start and an end or a run of activity | A sign-in session. A VPN session. A process lifetime. A backup run. A build |
+| **Sequence** | One named activity from different events in order | Password reset, then a new MFA device, then a sign-in from a new device: an *account recovery*. Download, write, execute. A chain of role assumptions |
+| **Aggregate** | One event from many alike | 482 failed sign-ins for one account from one address in three minutes: a *guessing burst*. One host tried 900 ports: a *scan*. One principal read 40,000 objects |
+| **State change** | An event the stream implies but no record states | First event from a host never seen: *appeared*. A source that reports every minute has said nothing for ten: *went silent*. A rate left its usual range: *departed* (9.3) |
+| **Interaction** | An edge between two entities | *authenticated to*, *spawned*, *connected to*, *assumed*, *read* (7) |
+
+Derivations read derived events too. A *session* (span) made from a fused sign-in,
+containing a *guessing burst* (aggregate) that ended in success, followed by an
+*account recovery* (sequence), is a level-4 event called something like *account
+takeover pattern*, and it is still only a statement of what happened.
+
+### 6.2 What a derived event carries
+
+- An OCSF class where one fits, and otherwise a class from a Helios extension to
+  OCSF, defined in the pack that derives it.
+- An interval, start and end, and whether it is still open.
+- The entities concerned, resolved as any event's are.
+- The derivation and its version, and the level.
+- `derived_from`: the events under it. For an aggregate of thousands, the count, the
+  selection that finds them, and a sample.
+- For a fusion, which sources reported it and which that should have did not. A
+  connection the firewall saw and the endpoint agent did not is worth knowing.
+- A revision number. A span is emitted when it opens and again when it closes; a late
+  event can change a derived event after the fact. A later revision supersedes an
+  earlier one with the same id; both are kept until compaction.
+
+### 6.3 Rules
+
+- **Nothing is replaced.** The events under a derived event stay. Detection and
+  people may work at any level.
+- **Levels form a graph without cycles**, checked when a pack is loaded.
+- **Every derivation is bounded.** It declares its key (usually an entity), its
+  longest window and the most state it may hold per key. A span that outlasts its
+  window is closed as *unfinished* and a new one opened.
+- **Event time, with a watermark.** A derivation across sources waits for the
+  slowest source it reads, up to a stated limit, then emits and revises if more
+  arrives.
+- **Deterministic.** The same events give the same derived events, live or in
+  replay. When a mapping or a derivation changes, the span it affects is derived
+  again and the difference reported.
+- **Derived events may outlive what they rest on.** A year of sessions is small; a
+  year of the tickets under them is not. `derived_from` then names events that have
+  aged out, and says so.
+
+### 6.4 How one is written and run
+
+A derivation is data in a pack: its kind, what it reads, its key and window, the
+conditions that pick its events, and the fields of what it emits, with conditions
+and fields written as VRL expressions so that a mapping's author meets one language.
+A sketch, not a specification:
+
+```yaml
+derivation: identity.account_recovery
+version: 1
+kind: sequence
+reads: [account_change, authentication]
+key: user
+within: 1h
+steps:
+  - reset:    .class_name == "Account Change" && .activity_name == "Password Reset"
+  - enrolled: .class_name == "Account Change" && .activity_name == "MFA Factor Enable"
+  - signed_in: .class_name == "Authentication" && .status == "Success" && .device.is_new
+emits:
+  class: helios.account_recovery
+  fields: { device: steps.signed_in.device, reset_by: steps.reset.actor }
+```
+
+The six kinds are a closed set of operators in the engine: keyed state, windows and
+timers on event time, checkpointed so a restart loses nothing. They are the same
+operators replay uses over stored tables. Whether a derivation may also be written
+as SQL, or as code, is open (20).
+
+### 6.5 Why it is a layer of its own
+
+- Detections get shorter and survive a change of vendor. "A session from a new
+  device reached a tier-one system" names no log source.
+- A person reads a timeline of twenty things that happened, not four thousand lines.
+- Horae's search for what changed before an anomaly wants exactly these: a
+  deployment, a restart, an account change, a session (13.2).
+- The behaviour graph is built from them, so it has one edge per connection and not
+  one per source that noticed.
+- It is where cross-source knowledge lives once, in a pack, and not in every rule.
+
+Zeek is the model: packets become connections, connections become protocol events,
+and those become notices, each level a log of its own.
+
+## 7. The behaviour graph
 
 Nomos's graph holds what *is*: this role may read that bucket. Helios's holds what
 *happened*: this role read that bucket 41 times on Tuesday from this host. The join
-of the two is where the valuable detections are (7.3).
+of the two is where the valuable detections are (9.2).
 
-- An **interaction** is derived from an event by a rule in the pack for its class: an
-  Authentication event yields *identity authenticated to host from address*; a
-  Process Activity event yields *process spawned process*.
-- Edges are stored twice. As **edge events**, one row per interaction, in Parquet
-  like any dataset. And as **edge summaries**: for each (subject, predicate, object)
+- An **interaction** is a derived event (6.1) with a subject, a predicate and an
+  object. Because it is derived after fusion, three sources' reports of one
+  connection are one edge.
+- Edges are stored twice. As **edge events**, one row per interaction, in a table
+  like any other. And as **edge summaries**: for each (subject, predicate, object)
   and time bucket, the count, first and last time, and a sample of evidence. The
   summaries are what make "first seen", "rare" and "how often" cheap; the edge events
   are what make a walk exact.
 - Summaries roll up by age: minutes for the last day, hours for the last quarter,
   days beyond. First-seen and last-seen survive every rollup.
 - The hot window is also held in memory in adjacency form for traversal. It is a
-  projection, rebuilt from parts, in the way Nomos treats any graph engine (Nomos
-  5.5): Helios owns the storage model, and no graph database is the record.
+  projection, rebuilt from the tables, in the way Nomos treats any graph engine
+  (Nomos 5.5): Helios owns the storage model, and no graph database is the record.
 
-Queries the graph must answer, each as of any time or over any interval:
+Questions the graph must answer, each as of any time or over any interval:
 
 | Question | Shape |
 |---|---|
@@ -229,102 +352,136 @@ Queries the graph must answer, each as of any time or over any interval:
 | What followed from this event? | Forward walk, each step later than the last |
 | How did this come about? | Backward walk, each step earlier (provenance) |
 | Is there a path of real interactions from A to B in this window? | Time-respecting path |
-| What happened that Nomos says nothing permits? | Anti-join with Nomos structure and grants |
+| What happened that Nomos says nothing permits? | Anti-join with Nomos's structure and grants |
 
 A walk in a temporal graph must respect time: an edge can only be followed after the
 one before it. That rule is what keeps a blast-radius query from reaching the whole
 estate, and it is the reason a general graph engine is not enough.
 
-## 6. The store
+## 8. The store
 
-### 6.1 Layout
+### 8.1 Layout
 
-Events live as Parquet files ("parts") on object storage, partitioned by dataset and
-event-time hour, sorted within a part by a per-dataset key (usually the main entity,
-then time). Arrow is the in-memory form everywhere; DataFusion plans and runs
-queries. No external database holds events.
+Every dataset is an **Apache Iceberg** table of Parquet files on object storage,
+partitioned by the hour of event time and sorted within a file by a per-dataset key
+(usually the main entity, then time). Arrow is the in-memory form everywhere, and
+DataFusion plans and runs queries. No external database holds events. Spark, Trino,
+DuckDB and Snowflake can read the same tables with no export.
 
-- The newest data is the WAL plus an in-memory Arrow buffer per dataset, queryable at
-  once. Buffers are flushed to small parts within about a minute.
-- The compactor merges small parts into large ones (target a few hundred MB), sorts,
-  and writes indexes.
-- Late events go to the partition of their event time, as a new part. Nothing is
-  rewritten in place; a part is replaced only by compaction, atomically in the
-  catalog.
+Iceberg does not like many small commits, and a log store wants data visible in
+seconds. So:
 
-### 6.2 Indexes
+- The newest data is the WAL and an in-memory Arrow buffer per dataset, queryable at
+  once by Helios.
+- Processors flush buffers to Parquet files about once a minute. One committer per
+  table appends those files to the table in a single commit, so writers never
+  contend and a table gains about one snapshot a minute.
+- The committer compacts small files into large ones (a few hundred MB), sorts,
+  writes indexes, and expires old snapshots.
+- A late event goes to the partition of its event time, as a new file.
+- A derived event's later revision is appended, and readers take the latest by id.
+  Compaction drops the superseded ones.
+
+An outside engine therefore sees data about a minute old; Helios's own queries see
+all of it. `unmapped` uses the variant type of Iceberg's third format version.
+
+### 8.2 Indexes
 
 A log store is mostly asked for needles: one address, one hash, one username, across
 months. Scanning is not good enough and a full inverted index costs more than the
 data. In between:
 
-- Min/max and null statistics per column, per part and per row group (Parquet's own).
-- A bloom or xor filter per part over the tokens of chosen columns, so a search for a
-  rare value opens only the parts that can hold it. This is the LogScale and Scanner
-  approach, and the default.
-- An optional full-text index per part (tantivy) for datasets where phrase search
+- Column statistics per file and row group, which Iceberg and Parquet keep already.
+- Parquet's own bloom filters on the columns a dataset names, which any engine can
+  use.
+- A token filter per file over chosen text columns, kept as a Puffin file beside the
+  table, so a search for a rare value opens only the files that can hold it. This is
+  the LogScale and Scanner approach, and the default. At a year of 20 TB a day there
+  are about three million files (8.4), so the filters are themselves summarized per
+  partition and a search opens the summaries first.
+- An optional full-text index per file (tantivy) for datasets where phrase search
   matters. Off unless the dataset asks for it.
-- The edge summaries (5.4), which are an index over entities.
+- The edge summaries (7), which are an index over entities.
 
-### 6.3 Time and retention
+### 8.3 Time and retention
 
 Every event has `time` (when it happened) and `received_at` (when Helios got it).
-Partitioning is by `time`; streaming detections advance on a watermark per source so
-one slow source does not hold the others, and a detection says how late an event it
-will still count.
+Partitioning is by `time`. Derivations and detections advance on a watermark per
+source, so one slow source does not hold the others.
 
 Retention is per dataset and per tier: hot (local or fast object storage), cold
-(cheap object storage, same format, fewer indexes), and gone. Edge summaries, signals
-and cases outlive the events they rest on, as Horae keeps hypotheses past its raw
-events. A legal hold freezes a dataset's parts by catalog entry.
+(cheap object storage, same format, fewer indexes), and gone. Derived events, edge
+summaries, signals and cases outlive the events they rest on. A legal hold freezes a
+dataset's files.
 
-### 6.4 Size
+### 8.4 Size
 
-Targets, to be replaced by measurements (Nomos 5.6 is the model for doing this
-honestly):
+The scale-out target is **20 TB of raw logs a day**. What that means, on stated
+assumptions (500 bytes a record, a peak three times the mean, stored at a tenth of
+raw), each to be replaced by a measurement:
 
-| | One node (the NAS: 4 slow cores, 8 GB) | Scale-out |
+| | Mean | Peak |
 |---|---|---|
-| Sustained ingest | 20,000 events/s | 1,000,000 events/s and beyond, linear in receivers and processors |
-| Stored size against raw | a tenth or less | the same |
-| Needle search over 30 days | seconds | seconds |
-| Streaming detection latency | under 10 s from receipt | the same |
+| Bytes in | 230 MB/s | 700 MB/s |
+| Events in | 460,000 /s | 1,400,000 /s |
 
-### 6.5 The catalog
+| | A day | A year |
+|---|---|---|
+| Stored | 2 TB | 730 TB |
+| Data files, at 256 MB | 8,000 | 3,000,000 |
+| Table commits, 50 datasets | 72,000 | |
 
-The catalog is the one place that needs transactions: which parts make up a dataset
-now, schemas, detection versions and state checkpoints, feed cursors. On one node it
-is an embedded store. Scaled out it is either PostgreSQL, which the siblings already
-run, or a log-structured store on object storage itself. Open (16).
+One node is a different target. The first host is the NAS (four slow cores, 8 GB,
+Horae 2), which will not see a thousandth of this. It should hold 20,000 events a
+second through a burst, and what the homes actually send is to be measured in
+phase 1.
 
-Whether the table format is Helios's own or Apache Iceberg is also open. Iceberg
-would let Spark, Trino, DuckDB and Snowflake read the tables with no export, which
-is "open at rest" taken seriously; the cost is its metadata churn under streaming
-writes and less freedom over indexes.
+Both must give a needle search over thirty days in seconds, and a streaming
+detection within ten seconds of receipt.
 
-## 7. Detection
+### 8.5 The catalog
 
-Every detection, of any tier, is a definition in a pack with an id, a version, an
-owner, a reason, the datasets and fields it reads, test cases, and the ATT&CK
-techniques it claims. Every one emits signals in one shape. The tiers differ only in
-what they can express and what they cost.
+The catalog holds each table's current pointer, schemas, definitions of derivations
+and detections, state checkpoints and feed cursors. It is a SQL database behind one
+interface: **SQLite on one node, PostgreSQL scaled out**.
 
-### 7.1 Rules
+PostgreSQL over a catalog kept on object storage, because it is the faster and the
+more scalable of the two for this job:
 
-A condition on one event. Sigma is read natively: its rules compile, through the
-dataset's OCSF mapping, to a predicate. All enabled rules for a dataset compile
-together into one matcher, so that ten thousand rules cost little more than ten: the
-string conditions become a single multi-pattern automaton, and the rest a decision
-tree over the fields.
+- A commit is a transaction of about a millisecond, from many writers at once. On
+  object storage a commit is a conditional write of 50 to 200 ms, one at a time for
+  each table.
+- The load is small. At 20 TB a day it is about one commit a second and a few
+  million rows of file metadata a year (8.4), which PostgreSQL does not notice.
+- Finding the files a query needs is a query over their statistics, which a database
+  answers faster than reading manifests from object storage.
+- The siblings already run it.
 
-### 7.2 Correlations
+What it costs is a second thing to run when scaled out. The table metadata itself
+stays in Iceberg's files on object storage, so the catalog can be rebuilt from them,
+and Helios serves Iceberg's REST catalog interface so that other engines find the
+tables.
 
-Conditions across events: a count over a window, a count of distinct values, a set
-of rules all firing for one entity, an ordered sequence. Sigma's correlation rules
-cover these and are read as written. They run as incremental operators keyed by
-entity, on event time, with state checkpointed so a restart loses nothing.
+## 9. Detection
 
-### 7.3 Graph patterns
+Every detection is a definition in a pack with an id, a version, an owner, a reason,
+the datasets and fields it reads, test cases, and the ATT&CK techniques it claims.
+Every one emits signals in one shape.
+
+### 9.1 Rules
+
+A condition on one event, of any level. Sigma is read natively: its rules compile,
+through the dataset's OCSF mapping, to a predicate. All enabled rules for a dataset
+compile together into one matcher, so that ten thousand rules cost little more than
+ten: the string conditions become a single multi-pattern automaton, and the rest a
+decision tree over the fields.
+
+Sigma's correlation rules (a count over a window, a count of distinct values, rules
+that all fire for one entity, an ordered sequence) are read as what they are here: a
+derivation and a rule on what it emits. The burst of failures becomes an event
+whether or not anyone alerts on it.
+
+### 9.2 Graph patterns
 
 Conditions on the behaviour graph, and on its join with Nomos:
 
@@ -340,82 +497,128 @@ Conditions on the behaviour graph, and on its join with Nomos:
 - **Reached a high tier.** A forward walk from an entity with open signals arrives at
   a system Pallas ranks as critical.
 
-There is no settled language for these. A small pattern form (node kinds, edge
-predicates, time order and bounds, anti-joins) that compiles to joins over the edge
-tables is the working idea. Open (16).
+They are written as Nomos writes path rules (Nomos 7.1.1), so that a person who can
+write a norm can write a pattern:
 
-### 7.4 Models
+- The language is **Rego**.
+- A pattern declares its selector (which entities it is about) and the **questions**
+  it needs answered: a neighbourhood, a first-seen, a walk along these predicates
+  within this time, whether a path exists that avoids those kinds. Helios answers
+  them from the graph and hands the rule a bounded document. The rule states the
+  expectation; the traversal is not the author's problem.
+- The declaration is what makes evaluation incremental: Helios knows which edges a
+  pattern can see.
+- The result is three-valued, as in Nomos 7.4. A pattern that consulted a system
+  with no coverage (9.6) is *unknown*, never a pass.
+- A pattern may ask a question of Nomos's graph beside one of Helios's: "does a
+  grant permit this edge?" Helios answers it from its copy of the `structure` feed.
+
+Helios adds what a graph of events needs and a graph of state does not: every
+question takes a time bound, and a walk follows time. The kinds of item and, where
+they coincide, the names of predicates are Nomos's. The form of a question should be
+written down once and kept by both (20).
+
+### 9.3 Models
 
 Anything that scores instead of matching. One interface: a model declares what it
 reads (events of a class, an entity's edge summaries, a window of signals), is fitted
-or loaded, and returns a score with the features that drove it. Kinds, cheapest
-first:
+or loaded, and returns a score with the features that drove it.
 
 | Kind | Example | Runs |
 |---|---|---|
-| Counting baselines | Rarity of a value for an entity and for its peer group; first-seen; time-of-day profile | In the detector, from edge summaries |
-| Rate forecasts | A source's or an entity's event rate against its forecast | Handed to Horae as a series (10); not duplicated here |
+| Counting baselines | Rarity of a value for an entity and for its peer group; first-seen; time-of-day profile | In the deriver, from edge summaries |
+| Deviation from its own past | The rate of a source, an entity, a log template or a class of derived event, against its usual for that hour of the week | In the deriver. Emits a *departed* event (6.1) |
 | Sequence models | Likelihood of a process tree or an API call sequence | In process for small models; otherwise remote |
 | Embeddings | Command lines, user agents, log templates: nearest known-bad, distance from usual | Remote inference, cached by value |
 | Graph models | Link prediction on the behaviour graph: how surprising is this edge | Batch, over edge summaries |
 | Language models | Summarizing a case; proposing a mapping for a new source; drafting a detection | Remote; never in the ingest path; never deciding |
 
-As in Horae (2, 6.4), heavy inference is reached over the network, since the GPU is
-not where the data is, and each kind sits behind an interface with a simple baseline
-built first. A model is held to the standard of a rule: replayed over history, with
-its alert volume and its hits on known cases shown, before it is enabled.
+**Simple deviations are Helios's own work.** One series against its own past is
+judged here, at once, by a cheap seasonal baseline and Horae's rule for a sustained
+departure (three buckets in a row beyond a multiple of the series' spread, with a
+floor for counts; Horae's detection doc). Horae is for what no single series shows:
+departures in many unlike things, with different possible causes, that turn out to
+be one. Helios sends Horae the departures it has found and the series under them
+(13.2), and Horae does not detect on those series again.
 
-Models do not alert. They emit signals, and 7.5 decides.
+Heavy inference is reached over the network, since the GPU is not where the data is
+(Horae 6.4), and each kind sits behind an interface with a simple baseline built
+first. A model is held to the standard of a rule: replayed over history, with its
+alert volume and its hits on known cases shown, before it is enabled.
 
-### 7.5 From signals to cases
+Models do not alert. They emit signals, and 9.5 decides.
+
+### 9.4 Threat intelligence
+
+Indicators (addresses, domains, hashes, certificates) are a dataset like any other,
+each with the interval over which its source held it to be bad and the time Helios
+learned of it. They are matched three ways:
+
+- **On arrival.** Indicators compile into the rule matcher (9.1), and a match is
+  written on the event.
+- **At query.** A join, for indicators too many or too weak to match on everything.
+- **Backwards.** When an indicator arrives, history is searched for it through the
+  token filters (8.2). A hit says the indicator was not known when the event
+  happened, which is what a person most needs to be told.
+
+### 9.5 From signals to cases
 
 Most signals are weak on their own. Each lands on the entities it names; an entity's
 signals over a window combine by a stated rule (a weighted sum with decay to start,
 not a learned one), raised by the criticality tier of the systems involved and
 shown beside Aletheia's band without being folded into it (Nomos 7.2 takes the same
 care). Crossing a threshold opens an alert. Alerts whose entities are connected in
-the behaviour graph within a window join one case, with a timeline of the events and
-edges under them.
+the behaviour graph within a window join one case, with a timeline of the derived
+events under them.
 
-A case is where Helios stops. It is published to Horae, which may explain it, and to
-a person or an agent, who may dispose of it. The disposition (true, benign, expected)
-is recorded against the detections that contributed, and is the main measure of
-whether a detection earns its place.
+A person or an agent disposes of a case (true, benign, expected). The disposition is
+recorded against the detections that contributed, and is the main measure of whether
+a detection earns its place. How a case relates to what Horae groups is in 13.3.
 
-### 7.6 Replay
+### 9.6 Replay and coverage
 
-A detection is developed against history. `helios replay <detection> --from --to`
-runs the streaming plan over stored parts on event time and reports what it would
-have emitted. Enabling a detection, or a new version of one, requires a replay on
-record. When a mapping is corrected, the affected detections are replayed over the
-re-normalized span and the difference reported.
+`helios replay <definition> --from --to` runs a derivation or a detection over
+stored tables on event time and reports what it would have emitted. Enabling one, or
+a new version of one, requires a replay on record.
 
-### 7.7 Coverage
+For each Nomos system, Helios knows which classes of event it is receiving, from
+which source, how recently, and at what rate against the usual. A source that stops
+is a *went silent* event. A detection reports the systems it could not see beside
+the ones where it saw nothing, and "no alerts" is never shown without that.
 
-For each Nomos system, which classes of event Helios is receiving, from which source,
-how recently, and at what rate against what is usual. A source that stops is a
-signal in its own right. A detection reports the systems it could not see beside the
-ones where it saw nothing, and "no alerts" is never shown without that.
+## 10. Query
 
-## 8. Query
-
-- **SQL** over events, edges, signals and cases, through DataFusion, with functions
-  for the things logs need: token search, CIDR containment, time bucketing, reading
-  into `unmapped`, and table functions for graph walks.
+- **SQL** over events of every level, edges, signals and cases, through DataFusion,
+  with functions for what logs need: token search, CIDR containment, time bucketing,
+  reading into `unmapped`, and table functions for graph walks.
 - **Search**: a short form for the common case (`dataset:okta user:jo* failed last
   24h`) that compiles to the same plan.
 - **Live**: any filter can be tailed.
 - **As of**: any query over entities or the graph takes a time, and resolves as the
   record stood then.
 
-Whether Helios needs a pipeline language of its own beside SQL (as SPL, KQL and TQL
-are) is open. SQL first; agents write it well, and a new language is a large surface.
+SQL is the only query language for now. A pipeline language beside it, as SPL and
+KQL are, is a large thing to own and is not planned.
 
-## 9. Agents and interface
+## 11. Languages
+
+Helios asks its authors to know four, each the common one for its job:
+
+| For | Language | Why not one fewer |
+|---|---|---|
+| Mappings; conditions and fields in derivations | VRL | Shaping one record. Known from Vector |
+| Rules on one event | Sigma | The body of public detection content is in it |
+| Graph patterns | Rego | Shared with Nomos's norms |
+| Questions | SQL | Everyone, and every agent, already writes it |
+
+That is a cost, taken knowingly. No fifth is to be added.
+
+## 12. Agents and interface
 
 Agent-first, as the family is. An MCP server offers the reads (search, entity
 timeline, neighbourhood, case, coverage, replay) and proposals (a mapping, a
-detection, a disposition). An agent proposes; a person with authority enables.
+derivation, a detection, a disposition). An agent proposes; a person with authority
+enables.
 
 Agents here face a sharper form of the family's injection problem: their input is
 written by adversaries. Event content is passed to a model only as quoted data,
@@ -427,61 +630,155 @@ The human interface is an HTTP API and, later, pages for search, an entity's
 timeline, the neighbourhood graph and the case queue. Sign-in is OIDC, as the
 siblings'.
 
-## 10. The ecosystem
+## 13. The ecosystem
 
 ```
               structure, catalog, inventory-changes
    Nomos ─────────────────────────────────────────────► Helios
      ▲   ◄───────────────────────────────────────────── │
-     │      usage, interactions, leads                   │ detections, cases,
+     │      usage, interactions, leads, action requests  │ events, detections,
      │                                                   │ series, coverage
    Pallas ──► expected controls, tiers ──► Helios        ▼
      ▲                                     │           Horae ──► projections ──► Aletheia
-     └──── coverage (logging operates) ◄───┤
-   Aletheia ◄──── detection counts ◄───────┘
+     └──── coverage (logging operates) ◄───┤             │
+   Aletheia ◄──── detection counts ◄───────┘             └──► anomalies, groups ──► Helios
 ```
 
 All in the family's feed shape (Pallas's FEED-CONVENTION; Nomos FEEDS 2): JSON Lines,
 a snapshot and changes after a cursor, keyed by Nomos's `sys_` identifiers.
 
-Helios reads:
+### 13.1 What Helios reads
 
 | From | Feed | For |
 |---|---|---|
-| Nomos | `catalog`, `structure` | Tying entities to items and systems; the "permitted" side of 7.3 |
+| Nomos | `catalog`, `structure` | Tying entities to items and systems; the "permitted" side of 9.2 |
 | Nomos | `inventory-changes` | Context on a case: what changed near it |
 | Pallas | `expected-controls`, `criticality-tiers` | Which systems are required to log; how much a system matters |
 | Aletheia | `risk` | Shown beside a case. Never folded into severity |
+| Horae | `anomalies`, and its groups | What Horae found that bears on a case (13.3) |
 
-Helios publishes:
+### 13.2 What Helios publishes
 
 | Feed | Record | Reader |
 |---|---|---|
-| `detections` | One per open alert or case, with system, entities, technique, severity; retired on close | Horae, as signals to explain; Nomos, as items beside findings |
-| `series` | Rates per source, per entity class and per log template, summarized | Horae, which forecasts them. This is the "summaries" Horae 2.1 says it takes from a SIEM |
-| `usage` | Per principal and grant, what was exercised and when it last was | Nomos 6.8, which today reads audit logs itself for this one purpose |
+| `events` | Derived events of chosen classes: deployments, restarts, account and configuration changes, sessions, departures, silences | Horae, as the things that happened before an anomaly |
+| `detections` | One per open alert or case, with system, entities, technique, severity; retired on close | Horae, as signals; Nomos, as items beside findings |
+| `series` | Rates per source, per entity class and per log template, summarized | Horae, for co-movement. Not for detection (9.3) |
+| `usage` | Per principal and grant, what was exercised and when it last was | Nomos 6.8 |
 | `interactions` | Edges observed between Nomos items that Nomos has no relationship for | Nomos, as leads |
 | `coverage` | Per system and event class, whether logs arrive | Pallas and Nomos, as evidence a logging control operates |
 | `counts` | Alerts and confirmed cases per system per period | Aletheia, as observed frequency |
 
-What this asks of the siblings: of Nomos, that grants and network reachability be
-readable from `structure` in enough detail for the anti-join in 7.3; of Horae, a
-`horae-helios` connector in its kit. Horae keeps its own syslog ingest for a site
-with no Helios. Where both run, sources send to Helios and Horae reads Helios.
+Where both run, **Helios is Nomos's source for usage**. Nomos keeps its own readers
+of audit logs and provider summaries for a deployment without Helios, and prefers
+the feed where there is one.
 
-## 11. Deployment
+Horae keeps its own syslog ingest for a site with no Helios. Where both run, sources
+send to Helios and Horae reads Helios.
+
+### 13.3 Cases and Horae's groups (open)
+
+Helios and Horae each gather small things into one large thing, by different rules,
+and the things overlap.
+
+| | A Helios case | A Horae group |
+|---|---|---|
+| Gathers | Alerts and signals | Anomalies |
+| Because | They share entities, or their entities interacted, within a window | They began within thirty minutes under one part of the structure, and that is unlikely by chance |
+| Claims | One actor, one activity | One cause, in or under that part |
+| Good at | Slow, thin things that follow an identity across systems | Sudden, wide things that sit under a switch, a host or a supplier |
+
+Five things that could happen, and what each would make of them:
+
+1. **A core switch fails.** Helios sees forty sources go silent, a burst of failed
+   sign-ins as services lose the identity provider, and hundreds of refused
+   connections. Every signal names the identity provider, so entity grouping makes
+   one large case that looks like an attack on it. Horae puts the departures under
+   the switch, from Nomos's structure, at odds of one in billions. Horae is right
+   and the case is noise.
+2. **A stolen session token.** A sign-in from a new device, a first-ever read of a
+   datastore, a large download, a mail-forwarding rule, across three hours. Helios's
+   case follows the identity. Horae sees perhaps one departure in bytes out, which
+   is too few and too spread out to group. Helios is right, and Horae's anomaly is
+   one line of evidence in the case.
+3. **Ransomware moves across twelve hosts.** Helios's case is the path: which
+   credential, in which order. Horae groups disk and CPU anomalies on twelve hosts
+   under the hypervisor. Both are right. One says who and how, the other says what
+   was hit, and a person must not be handed two incidents.
+4. **A deployment breaks a service account.** Failed sign-ins fire a guessing rule.
+   Horae has the *deployment* event from Helios just before and gives it as the
+   cause. Horae explains Helios's alert away.
+5. **Coincidence.** A phishing alert on a user whose laptop is behind the failed
+   switch of the first example. The two share an entity and a window and are
+   unrelated.
+
+Options:
+
+| | How it works | For | Against |
+|---|---|---|---|
+| **A. Helios's queue is the one** | People work cases. Helios reads Horae's anomalies and groups as signals and evidence, and attaches Horae's explanation to a case | One queue for security work; Horae need not be running | The switch failure lands in a security queue. Horae's other work (heating, power) still has its own place, so the homes have two queues anyway |
+| **B. Horae's questions are the one** | Helios publishes cases; Horae opens a question for each and is where a person works | Matches "Helios below Horae"; one place for everything | Horae would have to carry case work (timeline, disposition, assignment) and be as available as the SIEM. Its grouping is wrong for the second example |
+| **C. Two queues, one link, a fixed rule for who leads** | Each keeps its own grouping. A case and a group that overlap in systems and time are linked and shown as one from either side. A stated rule picks the lead: Horae's group leads when it is strongly under one part and the case holds only departures, silences and rate rules; the case leads when it holds any signal that names an actor's action (a technique rule, a graph pattern) | Each does what it is good at. Gets all five examples right, if "coincidence" is left linked and not merged | The rule is a judgement about classes of signal and will be wrong sometimes. Two interfaces. Needs feeds both ways |
+| **D. A third record both attach to** | An *incident* owned by neither, perhaps in Nomos, which already reads both | Neither depends on the other | Nomos is an inventory and says it is not for watching events. A third queue |
+
+The lean is **C**, with Helios's queue as the place security work is done. It fits
+what Horae is for (9.3): Horae speaks only when it finds something across causes,
+and when it does, a fixed rule in Helios says what that changes. In the five
+examples: the first folds into Horae's group, the second and third stay Helios's
+with Horae's findings attached, the fourth is marked explained with Horae's cause
+and left for a person to confirm, the fifth stays two things with a link.
+
+### 13.4 Response
+
+Changing the estate is Nomos's, including the urgent kind. A case may **request** a
+Nomos action (end this session, disable this key, isolate this host) with the case
+as its reason. Nomos decides whether its authority rules allow it and carries it
+out; Helios records the request and the answer, and then watches for the effect in
+the logs, which is its own check that the action took.
+
+What this asks of Nomos: actions for containment, which are not corrections of a
+deviation from a norm, and an approval path short enough for them (20).
+
+### 13.5 What this asks of the siblings
+
+- **Nomos:** grants and network reachability readable from `structure` in enough
+  detail for the anti-join in 9.2; the form of a path question agreed (9.2);
+  containment actions (13.4); to read `usage` from Helios where it runs.
+- **Horae:** a `horae-helios` connector in its kit; not to detect again on series
+  Helios has already judged; its groups published as a feed.
+
+## 14. Access and personal data
+
+Logs name people, and a SIEM is a record of what everyone did.
+
+- **Access is by dataset.** Each dataset has a rule saying who may read it, and
+  every query is checked against the datasets it touches. A derived event is in a
+  dataset of its own and does not inherit a reader's access to what it was made
+  from.
+- **Every query is itself recorded**: who asked, what, and about whom. Reading
+  another person's activity is an event like any other and can be detected on.
+- **Fields that identify a person are marked in the mapping** (5.2) from the start.
+
+Later, **deterministic encryption** of those fields: the same value always encrypts
+to the same token, so joins, the graph, first-seen and the token filters all work on
+tokens, and a person's name is revealed only by a recorded act of someone allowed
+to. What it will cost is known now: prefix and wildcard search and CIDR containment
+do not work on tokens, equal values can be counted by anyone who can read the table,
+and keys need a home. Marking the fields now is what keeps this from being a
+rewrite.
+
+## 15. Deployment
 
 - **One node.** `helios serve` with a data directory. The object store is the local
-  filesystem, the catalog is embedded. This is the first target and the one the
-  design is tested on.
+  filesystem, the catalog is SQLite. This is the first target and the one the design
+  is tested on.
 - **Scaled out.** The same binary with roles split, an S3-compatible object store,
-  and the shared catalog. Receivers and query nodes scale on load; processors and
-  detectors are partitioned by dataset and entity key.
-- **Tenancy.** One organization, as the siblings assume, but dataset is in every
-  path and every access check, so that a boundary between business units, or later
-  between tenants, is a rule over datasets and not a redesign.
+  and PostgreSQL. Receivers and query nodes scale on load; processors and derivers
+  are partitioned by dataset and entity key; one committer per table.
+- **One organization.** Dataset is in every path and every access check, so a
+  boundary between business units is a rule over datasets.
 
-## 12. Code
+## 16. Code
 
 A Cargo workspace, split so the engine can be embedded and tested without a server:
 
@@ -490,55 +787,76 @@ A Cargo workspace, split so the engine can be embedded and tested without a serv
 | `helios-types` | Record, event, entity, edge, signal; Arrow schemas for OCSF classes |
 | `helios-wal` | Segments on object storage |
 | `helios-ingest` | Receivers |
-| `helios-parse` | Parsers, template miner, mappings |
+| `helios-parse` | Parsers, template miner, VRL mappings |
 | `helios-resolve` | Bindings and entity resolution |
-| `helios-store` | Parts, indexes, compaction, catalog |
-| `helios-graph` | Edge derivation, summaries, traversal |
-| `helios-detect` | Sigma front end, matcher, correlation operators, pattern compiler, model interface, replay |
+| `helios-store` | Iceberg tables, data files, indexes, compaction, catalog |
+| `helios-derive` | The operators, derivations, checkpoints, replay |
+| `helios-graph` | Edge summaries, traversal, path questions |
+| `helios-detect` | Sigma front end, matcher, Rego patterns, model interface, signals and cases |
 | `helios-query` | DataFusion integration, search form, graph table functions |
 | `helios-feeds` | Reading and publishing the family's feeds |
 | `helios-server` | API, MCP, roles, configuration |
 | `helios` | The binary |
 
 Expected dependencies: `tokio`, `arrow`, `parquet`, `datafusion`, `object_store`,
+`iceberg` with its SQL catalog and DataFusion integration, `vrl`, `regorus` for Rego,
 `tonic` for OTLP, `tantivy` behind a feature, `aho-corasick` and `regex-automata` for
-the matcher. Each is a choice to confirm when its crate is first written.
+the matcher. Each is a choice to confirm when its crate is first written; how much of
+Iceberg's write path (compaction, variant, Puffin) the Rust implementation covers is
+the first to check.
 
-## 13. Phasing
+Licence: MIT, as the siblings.
 
-1. **A log store.** HTTP and syslog in; WAL; Parquet parts on local disk; SQL out.
-   One dataset, no schema beyond what the parser finds. Measure ingest and needle
-   search on the NAS.
-2. **Events.** OCSF mappings for the first sources (the ones the homes and Horae
-   already have: UniFi, Home Assistant, `sshd`, and one cloud trail). OTLP. Indexes
-   and compaction. Coverage.
+## 17. Phasing
+
+1. **A log store.** HTTP and syslog in; WAL; one Iceberg table on local disk with a
+   SQLite catalog; SQL out. No schema beyond what the parser finds. Measure ingest
+   and needle search on the NAS, and bytes per core on a larger machine against 8.4.
+2. **Events.** VRL mappings to OCSF for the first sources (the ones the homes and
+   Horae already have: UniFi, Home Assistant, `sshd`, and one cloud trail). OTLP.
+   Indexes and compaction. Coverage.
 3. **Rules.** Sigma single-event rules, the combined matcher, signals, replay.
-   The `detections` and `series` feeds, and Horae reading them.
-4. **Entities and the graph.** Bindings, Nomos's `catalog` and `structure`, edge
-   events and summaries, first-seen and neighbourhood queries.
-5. **Correlation and baselines.** Sigma correlations, counting baselines, signals
-   accumulated into alerts and cases. The `usage` feed to Nomos.
-6. **Graph patterns.** Paths and the anti-join with Nomos.
-7. **Scale out.** Split roles, shared catalog, S3. Load tests at the scale-out target.
+4. **Derived events.** The operators; spans, aggregates and state changes first,
+   then sequences and fusion. Sigma correlations. Deviations. The `events`,
+   `detections` and `series` feeds, and Horae reading them.
+5. **Entities and the graph.** Bindings, Nomos's `catalog` and `structure`,
+   interactions, edge summaries, first-seen and neighbourhood queries. Counting
+   baselines. Alerts and cases. The `usage` feed to Nomos.
+6. **Graph patterns.** Rego, path questions, the anti-join with Nomos.
+7. **Scale out.** Split roles, PostgreSQL, S3. Load tests at 20 TB a day.
 8. **Heavier models.** Sequence, embedding and graph models, each against its
-   baseline.
+   baseline. Threat intelligence backwards.
 
 Steps 1 to 3 need nothing from the siblings and are useful alone.
 
-## 14. Decisions taken
+## 18. Decisions taken
 
 | Question | Decision | When |
 |---|---|---|
 | Language | Rust | 2026-12-30 |
-| Relation to Horae | Helios sits below it. Helios ingests, keeps, detects and publishes; Horae explains and projects. No root cause in Helios | 2026-12-30 |
-| Scale | Designed to scale out over object storage; built and tested first as one binary on one node | 2026-12-30 |
-| Storage | Arrow in memory, Parquet on object storage, DataFusion for queries. Helios owns the write path, indexes and catalog. No external database for events | 2026-12-30 |
+| Relation to Horae | Helios sits below it. Helios ingests, keeps, derives, detects and publishes; Horae explains and projects | 2026-12-30 |
+| Scale | Designed to scale out over object storage, to 20 TB of raw logs a day; built and tested first as one binary on one node | 2026-12-30 |
+| Storage | Arrow in memory, Parquet on object storage, DataFusion for queries. No external database for events | 2026-12-30 |
+| Table format | Apache Iceberg, from the start | 2026-12-30 |
+| Catalog | SQL behind one interface: SQLite on one node, PostgreSQL scaled out | 2026-12-30 |
 | Event schema | OCSF, with the raw record kept beside it | 2026-12-30 |
-| Detection content | Sigma rules and Sigma correlations read natively | 2026-12-30 |
+| Higher-order events | Derived events are a layer of their own: stored, typed, in levels, and what most detection reads | 2026-12-30 |
+| Mapping language | VRL, also for expressions in derivations | 2026-12-30 |
+| Rules | Sigma read natively; its correlations as a derivation and a rule | 2026-12-30 |
+| Graph patterns | Rego with declared questions, in the form Nomos uses for path rules | 2026-12-30 |
+| Query language | SQL only, for now | 2026-12-30 |
 | Ingest | OTLP logs first-class, beside HTTP, syslog, object-store pulls and Kafka | 2026-12-30 |
 | Integration | The family feed convention, keyed by Nomos system ids | 2026-12-30 |
+| Tenancy | One organization | 2026-12-30 |
+| Usage | Helios is Nomos's source for it where both run | 2026-12-30 |
+| Response | Nomos owns every change to the estate. Helios requests | 2026-12-30 |
+| Simple deviations | Helios detects them itself. Horae is for correlations across many causes | 2026-12-30 |
+| Entities outside the estate | Helios's own, until a connection to Nomos is built | 2026-12-30 |
+| Threat intelligence | Matched on arrival, at query, and backwards over history | 2026-12-30 |
+| Personal data | Access rules by dataset to start; fields marked now for deterministic encryption later | 2026-12-30 |
+| Licence | MIT | 2026-12-30 |
 
-## 15. Prior art and what was taken from it
+## 19. Prior art and what was taken from it
 
 | From | Taken | Avoided |
 |---|---|---|
@@ -546,55 +864,46 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Elastic Security | A common schema (ECS); sequences in EQL | An inverted index on everything, costing more than the data |
 | CrowdStrike LogScale (Humio) | No full index: filters over compressed segments on object storage; live queries as the same query | A closed format |
 | Google SecOps (Chronicle) | An entity context graph beside events; multi-event rules with a time order (YARA-L); price not tied to volume | A proprietary model (UDM) and a store nobody else can read |
-| Microsoft Sentinel | One query language for hunting and detection; entity pages and UEBA built in | A pipeline language as the only way in |
-| Amazon Security Lake | OCSF in Parquet on object storage as the meeting point | No detection; batch latency |
+| Microsoft Sentinel and Defender XDR | Entity pages and UEBA built in; alerts gathered into incidents by shared entities | A pipeline language as the only way in |
+| Amazon Security Lake | OCSF in Parquet and Iceberg on object storage as the meeting point | No detection; batch latency |
 | Panther, Matano, RunReveal, Scanner | The security data lake; detections as code with tests; indexes on object storage for needle search | Detection as a scheduled query only, minutes behind |
 | Quickwit, OpenObserve, Parseable, InfluxDB 3, GreptimeDB | That this can be built in Rust on Arrow, Parquet, DataFusion and tantivy; stateless nodes over object storage | General log stores with no notion of an entity |
-| WarpStream and other diskless logs | A WAL written straight to object storage, so receivers hold nothing | |
-| Cribl, Vector, Tenzir | Routing and shaping at the edge; mappings as data; Tenzir's OCSF pipelines | Being a pipeline product. Helios receives from them |
+| WarpStream and other diskless logs; streaming into Iceberg (Redpanda, Confluent Tableflow) | A WAL written straight to object storage; one committer batching into a table | Commits per write |
+| Zeek | Layers of derived logs: packets to connections to protocol events to notices | One source only |
+| Complex event processing (Esper, Flink CEP, SQL `MATCH_RECOGNIZE`) | Sequences, windows and absence over event time as operators | A general engine and a language of its own |
+| Splunk transactions and ITSI episodes; Elastic transforms | Sessions and entity-centred summaries as stored things | Made at search time, or by a separate job that drifts from the data |
+| OpenTelemetry spans | An event with a start, an end and a parent | |
+| Cribl, Vector, Tenzir | Routing and shaping at the edge; VRL; Tenzir's OCSF pipelines | Being a pipeline product. Helios receives from them |
 | Sigma, pySigma | A vendor-neutral rule format and a large body of rules | Translating to another product's query and losing what does not translate |
+| OPA and Rego, as Nomos uses them | Rules as reviewed data; declared questions answered by the engine | Recursion in the rule; a closed world without coverage |
 | Exabeam, Securonix | Peer-group baselines; a timeline per entity; risk accumulated per entity | Opaque scores a person cannot trace to events |
 | Splunk risk-based alerting | Weak signals accumulating on an entity before anyone is told | Weights nobody can explain |
 | Provenance-graph research (HOLMES, UNICORN, NoDoze, Kairos, and the DARPA Transparent Computing data) | Host behaviour as a causal graph; time-respecting walks; rarity of edges as the score | Models shown only on those datasets; graphs that explode without summarization |
 | BloodHound | Reachability as the question; attack paths over what is permitted | No record of what was exercised |
 | Raphtory, and Nomos 5.5 | Time on every edge and views as of any time; the graph engine as a projection of a store the project owns | A graph database as the record |
-| Zeek, Sysmon, osquery, Falco | Sources that already emit structured, typed activity | Writing an agent |
+| Sysmon, osquery, Falco | Sources that already emit structured, typed activity | Writing an agent |
 | Drain | Templates for free text (Horae 4.2) | |
 | Wazuh, Security Onion | That an open, self-hosted SIEM is wanted | An assembly of other projects' stores |
 | Flink, Arroyo, Materialize | Event-time windows, watermarks, checkpointed state, incremental operators | Running a separate streaming system |
 
-## 16. Open questions
+## 20. Open questions
 
-1. **Catalog.** Embedded on one node is settled. Scaled out: PostgreSQL, or a store
-   on object storage with no other dependency?
-2. **Table format.** Helios's own manifests, or Iceberg from the start?
-3. **Mapping language.** Mappings are data, but in what? VRL (Vector's, in Rust,
-   widely known) is the candidate. A declarative table is simpler to verify and less
-   able.
-4. **Graph pattern language.** A form of our own, a subset of GQL or Cypher with time
-   added, or SQL table functions only?
-5. **A query language beside SQL.** Wanted by analysts used to SPL and KQL; a large
-   surface to own.
-6. **Tenancy.** Is one organization enough, as for the siblings, or will Helios be
-   run for several?
-7. **Who owns `usage`.** Nomos reads audit logs itself today (Nomos 6.8). Does Helios
-   become its source where both run, and does Nomos keep its own readers otherwise?
-8. **Response.** If Nomos owns remediation, containment (disable this session now)
-   becomes a request from a Helios case to a Nomos action. Is that fast enough, and
-   is it the right owner for something that is not a deviation from a norm?
-9. **Cases and Horae.** Helios groups by shared entities; Horae groups anomalies by
-   common ancestor (Horae 4.10). Two groupings of overlapping things need one rule
-   for which a person sees.
-10. **Where Horae's detection stops.** Horae detects departures from a forecast on
-    any series. Rate anomalies on log sources are sent to it (7.4). Is there any
-    forecasting Helios must do itself, for latency?
-11. **Entities Nomos does not know.** External addresses, domains, file hashes. They
-    are most of the nodes in the graph and are not inventory. Helios's own, with no
-    lead to Nomos?
-12. **Threat intelligence.** Indicator feeds as a dataset joined at ingest, at query,
-    or both; and retro-matching new indicators against history.
-13. **Personal data.** Logs name people. Retention and access per dataset is the
-    start; what else do the homes and a company each need?
-14. **Licence.** The siblings are MIT.
-15. **What "massive" is.** The targets in 6.4 are guesses. Which real estate sets the
-    first number that has to be met?
+1. **Cases and Horae's groups** (13.3). Options A to D; the lean is C.
+2. **How a derivation may be written.** The closed set of kinds with VRL expressions
+   is the start. Is SQL over a window also wanted, or an escape into code?
+3. **Names for derived events.** An OCSF extension, governed where? Horae has kinds
+   of event of its own, and the `events` feed must use names both keep.
+4. **The form of a path question.** Nomos and Helios should answer the same shape,
+   with time added here. Where is it written down, and how is it tested on both
+   sides, given one is Python and one Rust?
+5. **Containment through Nomos** (13.4). Is Nomos's approval path fast enough for
+   "end this session now", and does it want actions that correct no norm?
+6. **The assumptions under 20 TB a day.** Record size, peak against mean, and how
+   long hot and cold retention are. The last sets the storage bill.
+7. **VRL at this rate** (5.2). Measure in phase 1 before building on it.
+8. **Iceberg in Rust.** What the implementation's write path covers today, and
+   whether a commit a minute for each table holds up over a year.
+9. **Double reporting.** The rule by which Horae skips series Helios has judged
+   (9.3) needs writing on both sides.
+10. **Which estate is the 20 TB one.** The homes are the first deployment and are
+    nowhere near it. What is the second?
