@@ -1,5 +1,6 @@
 mod agent;
 mod bench;
+mod detection;
 mod pack;
 mod proposal;
 mod rule;
@@ -37,6 +38,9 @@ enum Command {
     Rule(rule::RuleArgs),
     /// Read and decide what agents have proposed to a running Helios.
     Proposal(proposal::ProposalArgs),
+    /// See the rules a running Helios's packs hold, and turn them on and
+    /// off.
+    Detection(detection::DetectionArgs),
     /// See what a running Helios's own agents are and have done, and ask
     /// one for a run.
     Agent(agent::AgentArgs),
@@ -155,6 +159,7 @@ fn main() -> Result<()> {
             Command::Query(args) => query(args).await,
             Command::Bench(args) => bench::run(args).await,
             Command::Proposal(args) => proposal::run(args).await,
+            Command::Detection(args) => detection::run(args).await,
             Command::Agent(args) => agent::run(args).await,
             Command::Pack(_) | Command::Rule(_) => unreachable!("run above"),
         }

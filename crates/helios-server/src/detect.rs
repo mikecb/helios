@@ -1,0 +1,461 @@
+//! Detections: the rules the packs hold, which of them are on, and the
+//! signals they make of events as they arrive (DESIGN 9).
+//!
+//! A rule is a detection by being in a pack: `sshd/root_login_accepted` is
+//! the file `rules/root_login_accepted.yml` of the pack `sshd`. It does
+//! nothing until someone turns it on. Turning it on is a decision, kept
+//! with who made it, and it is a decision about one text of the rule: a
+//! rule that has changed since is off until it is turned on again, because
+//! what was looked at and agreed to is not what would now run (DESIGN 9.6).
+//!
+//! The rules that are on are compiled together, one matcher for each
+//! dataset, and run on each batch of events as it is made, before it is
+//! queryable. What they find goes into the table `signals` with the events
+//! of the same log segment, so that a signal is there whenever its event
+//! is.
+//!
+//! What is decided is a file of its own beside the data, written whole on
+//! each change, like the descriptions of sources.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+use anyhow::{Context, Result};
+use arrow::array::{
+    ArrayRef, BooleanArray, ListBuilder, RecordBatch, StringArray, StringBuilder,
+    TimestampMicrosecondArray, UInt64Array,
+};
+use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
+use helios_detect::{Detection, Matcher, signal};
+use helios_store::conform;
+use serde::{Deserialize, Serialize};
+
+use crate::route::{KeptRule, Routes};
+
+/// What someone decided about a detection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Decided {
+    /// The version turned on, or nothing where it was turned off.
+    pub enabled: Option<String>,
+    pub by: String,
+    pub note: String,
+    /// Microseconds since 1970.
+    pub at: i64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Kept {
+    detections: BTreeMap<String, Decided>,
+}
+
+/// A rule of a pack, and where it could run.
+struct Known {
+    detection: Arc<Detection>,
+    pack: String,
+    rule: helios_detect::Rule,
+    /// The datasets here it runs on.
+    runs_on: Vec<String>,
+    /// The datasets here it is for and cannot run on, and why.
+    cannot: Vec<(String, String)>,
+    signals: Arc<AtomicU64>,
+}
+
+/// The detections that are on for one dataset, compiled together.
+pub struct Set {
+    dataset: String,
+    matcher: Matcher,
+    /// By the number the matcher gave each.
+    detections: Vec<(Arc<Detection>, Arc<AtomicU64>)>,
+}
+
+impl Set {
+    /// The signals of a batch of this dataset's events, as rows of the
+    /// table of signals. `None` where nothing fired.
+    pub fn signals(
+        &self,
+        events: &RecordBatch,
+        schema: &SchemaRef,
+        now: i64,
+    ) -> Result<Option<RecordBatch>> {
+        let hits = self.matcher.matches(events);
+        let fired: Vec<(&Detection, &[u32])> = self
+            .detections
+            .iter()
+            .zip(&hits)
+            .filter(|(_, rows)| !rows.is_empty())
+            .map(|((detection, _), rows)| (detection.as_ref(), rows.as_slice()))
+            .collect();
+        let made = signal::signals(events, &self.dataset, &fired, now)
+            .map_err(|why| anyhow::anyhow!(why))?;
+        let Some(columns) = made else {
+            return Ok(None);
+        };
+        let batch = conform(&signal::fields(), &columns, schema)?;
+        for ((_, count), rows) in self.detections.iter().zip(&hits) {
+            count.fetch_add(rows.len() as u64, Ordering::Relaxed);
+        }
+        Ok(Some(batch))
+    }
+}
+
+/// What runs now: for each dataset with a detection on, its set.
+#[derive(Default)]
+pub struct Running {
+    sets: HashMap<String, Arc<Set>>,
+}
+
+impl Running {
+    pub fn set(&self, dataset: &str) -> Option<&Arc<Set>> {
+        self.sets.get(dataset)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sets.is_empty()
+    }
+}
+
+/// A detection as it is listed.
+#[derive(Debug, Clone, Serialize)]
+pub struct Listed {
+    pub id: String,
+    pub pack: String,
+    pub title: String,
+    pub severity: &'static str,
+    pub techniques: Vec<String>,
+    pub version: String,
+    /// Whether it runs: turned on, at the version it now is.
+    pub enabled: bool,
+    /// The last decision about it, if there was one. Where that turned on
+    /// another version than it now is, it does not run.
+    pub decided: Option<Decided>,
+    pub runs_on: Vec<String>,
+    pub cannot_run_on: Vec<CannotRun>,
+    /// Signals since Helios started.
+    pub signals: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CannotRun {
+    pub dataset: String,
+    pub why: String,
+}
+
+/// Why a decision was not taken.
+#[derive(Debug)]
+pub enum Refused {
+    /// No pack has it.
+    Unknown,
+    /// It cannot be done as things are, and why.
+    Cannot(String),
+    Failed(anyhow::Error),
+}
+
+/// What is decided and what the packs hold, changed together.
+#[derive(Default)]
+struct State {
+    decided: BTreeMap<String, Decided>,
+    known: Vec<Known>,
+}
+
+pub struct Detections {
+    path: PathBuf,
+    state: Mutex<State>,
+    /// Made anew from the state, while it is held, whenever it changes.
+    running: RwLock<Arc<Running>>,
+    /// Signals since start by detection, kept across changes of the rules.
+    counts: Mutex<HashMap<String, Arc<AtomicU64>>>,
+}
+
+impl Detections {
+    /// Reads `<dir>/detections.json`. A file that is there and cannot be
+    /// read is an error: it holds what people decided, and starting without
+    /// it would turn every detection off and say nothing.
+    pub fn open(dir: &Path) -> Result<Self> {
+        let path = dir.join("detections.json");
+        let kept: Kept = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .with_context(|| format!("reading {}", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Kept::default(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        Ok(Self {
+            path,
+            state: Mutex::new(State {
+                decided: kept.detections,
+                known: Vec::new(),
+            }),
+            running: RwLock::default(),
+            counts: Mutex::default(),
+        })
+    }
+
+    /// What runs now.
+    pub fn running(&self) -> Arc<Running> {
+        self.running.read().unwrap().clone()
+    }
+
+    /// Goes by these rules and these datasets from now on.
+    pub fn take_up(&self, rules: &[KeptRule], routes: &Routes) {
+        let mut counts = self.counts.lock().unwrap();
+        let mut known = Vec::new();
+        for kept in rules {
+            let stem = Path::new(&kept.rule.file)
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| kept.rule.file.clone());
+            let id = format!("{}/{stem}", kept.pack);
+            let detection = Detection::of(id.clone(), &kept.rule.source, &kept.rule.rule);
+            let (mut runs_on, mut cannot) = (Vec::new(), Vec::new());
+            for target in &routes.targets {
+                if !helios_detect::is_for(&kept.rule.rule, &target.sigma) {
+                    continue;
+                }
+                match Matcher::new(target.sigma.clone()).add(&kept.rule.rule) {
+                    Ok(_) => runs_on.push(target.dataset.clone()),
+                    Err(why) => cannot.push((target.dataset.clone(), why)),
+                }
+            }
+            known.push(Known {
+                detection: Arc::new(detection),
+                pack: kept.pack.clone(),
+                rule: kept.rule.rule.clone(),
+                runs_on,
+                cannot,
+                signals: counts.entry(id).or_default().clone(),
+            });
+        }
+        drop(counts);
+        let mut state = self.state.lock().unwrap();
+        for one in &known {
+            if let Some(Decided {
+                enabled: Some(version),
+                ..
+            }) = state.decided.get(&one.detection.id)
+                && *version != one.detection.version
+            {
+                tracing::warn!(
+                    detection = one.detection.id,
+                    "this detection has changed since it was turned on, and does not run until it is turned on again"
+                );
+            }
+        }
+        let running = compile(&known, &state.decided, routes);
+        state.known = known;
+        *self.running.write().unwrap() = Arc::new(running);
+    }
+
+    /// Every detection the packs hold, by name.
+    pub fn list(&self) -> Vec<Listed> {
+        let state = self.state.lock().unwrap();
+        let mut all: Vec<Listed> = state
+            .known
+            .iter()
+            .map(|one| {
+                let decided = state.decided.get(&one.detection.id).cloned();
+                Listed {
+                    id: one.detection.id.clone(),
+                    pack: one.pack.clone(),
+                    title: one.detection.title.clone(),
+                    severity: signal::severity(one.detection.level).1,
+                    techniques: one.detection.techniques.clone(),
+                    version: one.detection.version.clone(),
+                    enabled: is_on(&decided, &one.detection),
+                    decided,
+                    runs_on: one.runs_on.clone(),
+                    cannot_run_on: one
+                        .cannot
+                        .iter()
+                        .map(|(dataset, why)| CannotRun {
+                            dataset: dataset.clone(),
+                            why: why.clone(),
+                        })
+                        .collect(),
+                    signals: one.signals.load(Ordering::Relaxed),
+                }
+            })
+            .collect();
+        all.sort_by(|a, b| a.id.cmp(&b.id));
+        all
+    }
+
+    /// Turns a detection on, at the version it now is, or off. It is on
+    /// disk before this returns, and runs or stops with the next events.
+    pub fn decide(
+        &self,
+        routes: &Routes,
+        id: &str,
+        enable: bool,
+        by: &str,
+        note: &str,
+        now: i64,
+    ) -> std::result::Result<Listed, Refused> {
+        {
+            let mut state = self.state.lock().unwrap();
+            let Some(one) = state.known.iter().find(|one| one.detection.id == id) else {
+                return Err(Refused::Unknown);
+            };
+            // A rule that is on and can never fire is worse than one that
+            // is off: it looks like cover.
+            if enable && one.runs_on.is_empty() {
+                let why = if one.cannot.is_empty() {
+                    "no dataset here is the kind of log it is for".to_string()
+                } else {
+                    one.cannot
+                        .iter()
+                        .map(|(dataset, why)| format!("{dataset}: {why}"))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                };
+                return Err(Refused::Cannot(format!("{id} cannot run here: {why}")));
+            }
+            let mut next = state.decided.clone();
+            next.insert(
+                id.to_string(),
+                Decided {
+                    enabled: enable.then(|| one.detection.version.clone()),
+                    by: by.to_string(),
+                    note: note.to_string(),
+                    at: now,
+                },
+            );
+            self.save(&next).map_err(Refused::Failed)?;
+            state.decided = next;
+            let running = compile(&state.known, &state.decided, routes);
+            *self.running.write().unwrap() = Arc::new(running);
+        }
+        self.list()
+            .into_iter()
+            .find(|one| one.id == id)
+            .ok_or(Refused::Unknown)
+    }
+
+    fn save(&self, decided: &BTreeMap<String, Decided>) -> Result<()> {
+        let kept = Kept {
+            detections: decided.clone(),
+        };
+        let mut text = serde_json::to_vec_pretty(&kept)?;
+        text.push(b'\n');
+        let coming = self.path.with_extension("json.coming");
+        std::fs::write(&coming, &text).with_context(|| format!("writing {}", coming.display()))?;
+        std::fs::File::open(&coming)?.sync_all()?;
+        std::fs::rename(&coming, &self.path)
+            .with_context(|| format!("writing {}", self.path.display()))?;
+        Ok(())
+    }
+}
+
+fn is_on(decided: &Option<Decided>, detection: &Detection) -> bool {
+    matches!(decided, Some(Decided { enabled: Some(version), .. }) if *version == detection.version)
+}
+
+/// The detections that are on, compiled for each dataset they run on.
+fn compile(known: &[Known], decided: &BTreeMap<String, Decided>, routes: &Routes) -> Running {
+    let mut sets = HashMap::new();
+    for target in &routes.targets {
+        let mut matcher = Matcher::new(target.sigma.clone());
+        let mut detections = Vec::new();
+        for one in known {
+            if !is_on(&decided.get(&one.detection.id).cloned(), &one.detection)
+                || !one.runs_on.contains(&target.dataset)
+            {
+                continue;
+            }
+            // It compiled alone for this dataset. Together with the others
+            // it may still pass what one dataset's rules may come to.
+            match matcher.add(&one.rule) {
+                Ok(_) => detections.push((one.detection.clone(), one.signals.clone())),
+                Err(why) => tracing::error!(
+                    detection = one.detection.id,
+                    dataset = target.dataset,
+                    "this detection is on and cannot run with the others: {why}"
+                ),
+            }
+        }
+        if !detections.is_empty() {
+            sets.insert(
+                target.dataset.clone(),
+                Arc::new(Set {
+                    dataset: target.dataset.clone(),
+                    matcher,
+                    detections,
+                }),
+            );
+        }
+    }
+    Running { sets }
+}
+
+/// The columns of the table `detections`.
+pub fn schema() -> SchemaRef {
+    let text = |name: &str, nullable: bool| Field::new(name, DataType::Utf8, nullable);
+    let list = |name: &str| {
+        Field::new(
+            name,
+            DataType::List(Arc::new(Field::new("item", DataType::Utf8, true))),
+            false,
+        )
+    };
+    Arc::new(Schema::new(vec![
+        text("detection", false),
+        text("pack", false),
+        text("title", false),
+        text("severity", false),
+        list("techniques"),
+        text("version", false),
+        Field::new("enabled", DataType::Boolean, false),
+        text("decided_by", true),
+        Field::new(
+            "decided_at",
+            DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+            true,
+        ),
+        text("note", true),
+        list("runs_on"),
+        Field::new("signals", DataType::UInt64, false),
+    ]))
+}
+
+/// The detections as rows of the table `detections`.
+pub fn table(all: &[Listed]) -> Result<RecordBatch> {
+    let strings = |get: &dyn Fn(&Listed) -> Option<String>| -> ArrayRef {
+        Arc::new(all.iter().map(get).collect::<StringArray>())
+    };
+    let lists = |get: &dyn Fn(&Listed) -> &Vec<String>| -> ArrayRef {
+        let mut builder = ListBuilder::new(StringBuilder::new());
+        for one in all {
+            for value in get(one) {
+                builder.values().append_value(value);
+            }
+            builder.append(true);
+        }
+        Arc::new(builder.finish())
+    };
+    let decided =
+        |get: &dyn Fn(&Decided) -> String| strings(&|one: &Listed| one.decided.as_ref().map(get));
+    let columns: Vec<ArrayRef> = vec![
+        strings(&|one| Some(one.id.clone())),
+        strings(&|one| Some(one.pack.clone())),
+        strings(&|one| Some(one.title.clone())),
+        strings(&|one| Some(one.severity.to_string())),
+        lists(&|one| &one.techniques),
+        strings(&|one| Some(one.version.clone())),
+        Arc::new(
+            all.iter()
+                .map(|one| Some(one.enabled))
+                .collect::<BooleanArray>(),
+        ),
+        decided(&|decided| decided.by.clone()),
+        Arc::new(
+            all.iter()
+                .map(|one| one.decided.as_ref().map(|decided| decided.at))
+                .collect::<TimestampMicrosecondArray>()
+                .with_timezone("UTC"),
+        ),
+        decided(&|decided| decided.note.clone()),
+        lists(&|one| &one.runs_on),
+        Arc::new(all.iter().map(|one| one.signals).collect::<UInt64Array>()),
+    ];
+    Ok(RecordBatch::try_new(schema(), columns)?)
+}

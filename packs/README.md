@@ -447,5 +447,10 @@ helios rule measure --pack packs/aws-cloudtrail --made-up 10000
 times it on one core, with the pack's own rules, any rule files you name, and as
 many made-up rules as you ask for.
 
-Rules are read and tested today. They are not yet run on what arrives: that is
-the next thing built.
+### Turning a rule on
+
+A rule in a pack does nothing until someone turns it on, with
+`helios detection enable <pack>/<rule>`, where the rule's name is its file's
+without the ending. It then runs on the events of every dataset it is for, in
+any pack, and writes what it finds to the table `signals`. Changing the rule's
+file turns it off until it is turned on again. The README has the rest.

@@ -15,13 +15,15 @@ use helios_ingest::Segment;
 use helios_map::{Mapper, STACK_BYTES};
 use helios_parse::{Parsed, parse};
 use helios_store::{
-    Compacted, Compaction, RECORDS, Retention, Store, Tidied, TimeBounds, build_batch, conform,
+    Compacted, Compaction, RECORDS, Retention, SIGNALS, Store, Tidied, TimeBounds, build_batch,
+    conform,
 };
 use helios_types::{Format, Record, now_micros};
 use helios_wal::{Wal, WalError};
 use tokio::sync::{Notify, mpsc, watch};
 
 use crate::coverage::{self, Coverage};
+use crate::detect::Detections;
 use crate::route::{self, Routes, Target};
 
 #[derive(Default)]
@@ -63,6 +65,9 @@ pub struct ServerStats {
     /// the last look.
     pub coverage_sources: AtomicU64,
     pub silent_sources: AtomicU64,
+    /// Signals made, and batches of events whose signals could not be.
+    pub signals: AtomicU64,
+    pub signal_failures: AtomicU64,
 }
 
 pub struct Core {
@@ -82,6 +87,8 @@ pub struct Core {
     pub wal: Wal,
     /// Who is being heard from.
     pub coverage: Coverage,
+    /// The detections, and which of them are on.
+    pub detections: Detections,
     pub stats: ServerStats,
     pub time_bounds: TimeBounds,
     pub flush_bytes: usize,
@@ -189,6 +196,17 @@ impl Core {
             |table: &str| committed.is_some_and(|c| c.get(table).copied().flatten() >= Some(seq));
         let skip_records = has(RECORDS);
         let skip: Vec<bool> = routes.targets.iter().map(|t| has(&t.table)).collect();
+        // Signals are rows of the segment their events came in, in a table
+        // of their own. Where that table has a segment its signals are not
+        // made again; where it has not and a table of events has, the events
+        // are made again for the detections alone and not kept twice.
+        let skip_signals = has(SIGNALS);
+        let running = self.detections.running();
+        let signals_schema = self
+            .store
+            .schema(SIGNALS)
+            .context("the table of signals is always there")?;
+        let now = now_micros();
         let schema = self
             .store
             .schema(RECORDS)
@@ -197,7 +215,7 @@ impl Core {
         let oldest = records.iter().map(|r| r.received_at).min();
         let count = records.len() as u64;
 
-        let (batches, errors, heard) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (batches, errors, heard, found) = tokio::task::spawn_blocking(move || -> Result<_> {
             let parsed = parse_all(&routes, records);
             let errors = parsed.iter().filter(|(_, p, _)| p.error.is_some()).count() as u64;
 
@@ -207,7 +225,10 @@ impl Core {
                 routes.targets.iter().map(|_| Vec::new()).collect();
             for (record, parsed, target) in parsed {
                 match target.or_else(|| routes.for_syslog(&record, &parsed)) {
-                    Some(at) if skip[at] => {}
+                    Some(at)
+                        if skip[at]
+                            && (skip_signals
+                                || running.set(&routes.targets[at].dataset).is_none()) => {}
                     Some(at) => mapped[at].push((record, parsed)),
                     None if skip_records => {}
                     None => {
@@ -226,16 +247,40 @@ impl Core {
                 coverage::gather(&mut heard, None, plain.0.iter(), made)?;
                 batches.push((RECORDS.to_string(), batch));
             }
-            for (target, rows) in routes.targets.iter().zip(mapped) {
-                if !rows.is_empty() {
-                    let made = map_all(target, &rows, bounds)
-                        .with_context(|| format!("mapping the dataset {}", target.dataset))?;
+            let mut found = Found::default();
+            for (at, (target, rows)) in routes.targets.iter().zip(mapped).enumerate() {
+                if rows.is_empty() {
+                    continue;
+                }
+                let made = map_all(target, &rows, bounds)
+                    .with_context(|| format!("mapping the dataset {}", target.dataset))?;
+                if !skip_signals && let Some(set) = running.set(&target.dataset) {
+                    for events in &made {
+                        // Signals that cannot be made must not stop the
+                        // events they are about from being kept.
+                        match set.signals(events, &signals_schema, now) {
+                            Ok(Some(signals)) => {
+                                found.signals += signals.num_rows() as u64;
+                                batches.push((SIGNALS.to_string(), signals));
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                found.failures += 1;
+                                tracing::error!(
+                                    dataset = target.dataset,
+                                    "the signals of a batch of events could not be made: {e:#}"
+                                );
+                            }
+                        }
+                    }
+                }
+                if !skip[at] {
                     let of = rows.iter().map(|(record, _)| record);
                     coverage::gather(&mut heard, Some(&target.dataset), of, &made)?;
                     batches.extend(made.into_iter().map(|b| (target.table.clone(), b)));
                 }
             }
-            Ok((batches, errors, heard))
+            Ok((batches, errors, heard, found))
         })
         .await?
         .with_context(|| format!("building rows from log segment {seq}"))?;
@@ -250,6 +295,12 @@ impl Core {
             .processed_records
             .fetch_add(count, Ordering::Relaxed);
         self.stats.parse_errors.fetch_add(errors, Ordering::Relaxed);
+        self.stats
+            .signals
+            .fetch_add(found.signals, Ordering::Relaxed);
+        self.stats
+            .signal_failures
+            .fetch_add(found.failures, Ordering::Relaxed);
         if let Some(oldest) = oldest {
             let lag = (now_micros() - oldest).max(0) as u64;
             self.stats
@@ -427,9 +478,10 @@ impl Core {
         let Some(dir) = self.packs.clone() else {
             bail!("Helios was started without a directory of packs");
         };
-        let wanted = tokio::task::spawn_blocking(move || route::load_packs(&dir))
-            .await?
-            .context("loading the packs")?;
+        let route::Packs { wanted, rules } =
+            tokio::task::spawn_blocking(move || route::load_packs(&dir))
+                .await?
+                .context("loading the packs")?;
         let _held = self.gate.lock().await;
         self.flush().await?;
         let routed = *self.routed.lock().unwrap();
@@ -452,6 +504,7 @@ impl Core {
                 target.counts = before.targets[at].counts.clone();
             }
         }
+        self.detections.take_up(&rules, &renewed);
         *self.routes.write().unwrap() = Arc::new(renewed);
         Ok(())
     }
@@ -569,6 +622,13 @@ fn parse_all(routes: &Routes, records: Vec<Record>) -> Vec<(Record, Parsed, Opti
 ///
 /// Always on threads of its own: a mapping needs more stack than a thread
 /// ordinarily has (see [`STACK_BYTES`]).
+/// What the detections made of a segment.
+#[derive(Default)]
+struct Found {
+    signals: u64,
+    failures: u64,
+}
+
 fn map_all(
     target: &Target,
     rows: &[(Record, Parsed)],

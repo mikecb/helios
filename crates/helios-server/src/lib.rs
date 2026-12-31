@@ -10,6 +10,7 @@
 pub mod agents;
 mod api;
 pub mod coverage;
+pub mod detect;
 mod mcp;
 mod process;
 pub mod proposals;
@@ -199,12 +200,18 @@ pub async fn start(config: Config) -> Result<Running> {
             "a commit had not reached the disk when Helios stopped; the table is back at the one before it, and the log gives its rows again"
         );
     }
-    let wanted = match config.packs.clone() {
+    let route::Packs { wanted, rules } = match config.packs.clone() {
         Some(dir) => tokio::task::spawn_blocking(move || route::load_packs(&dir))
             .await?
             .context("loading the packs")?,
-        None => Vec::new(),
+        None => route::Packs::default(),
     };
+    // Before the log is replayed: what it holds may be signals too.
+    store
+        .ensure_signals(&helios_detect::signal::fields())
+        .await
+        .context("the table of signals")?;
+    let detections = detect::Detections::open(&config.data_dir)?;
     // First the tables there are, each taking what it took: the log is
     // replayed by the routes its records were first sent by.
     for damaged in store.damaged() {
@@ -216,6 +223,7 @@ pub async fn start(config: Config) -> Result<Running> {
         );
     }
     let routes = route::of_tables(&store, &wanted).await?;
+    detections.take_up(&rules, &routes);
     let ocsf = helios_ocsf::schema(helios_ocsf::CURRENT).context("the current OCSF")?;
     let core = Arc::new(process::Core {
         store,
@@ -226,6 +234,7 @@ pub async fn start(config: Config) -> Result<Running> {
         every_event: helios_map::Columns::base(ocsf).fields(),
         wal,
         coverage: Coverage::open(&config.data_dir, helios_types::now_micros()),
+        detections,
         stats,
         time_bounds: config.time_bounds,
         flush_bytes: config.flush_bytes,
@@ -245,6 +254,7 @@ pub async fn start(config: Config) -> Result<Running> {
             Ok(()) => {
                 let before = core.routes.read().unwrap().clone();
                 let routes = route::of_packs(&core.store, &before, &wanted).await?;
+                core.detections.take_up(&rules, &routes);
                 *core.routes.write().unwrap() = Arc::new(routes);
             }
             Err(e) => tracing::error!(

@@ -69,6 +69,9 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/proposals/{id}/accept", post(accept))
         .route("/v1/proposals/{id}/reject", post(reject))
         .route("/v1/sources", get(sources))
+        .route("/v1/detections", get(detections))
+        .route("/v1/detections/{pack}/{rule}/enable", post(enable))
+        .route("/v1/detections/{pack}/{rule}/disable", post(disable))
         .route("/v1/agents", get(agents))
         .route("/v1/agents/runs", get(list_runs).post(start_run))
         .route("/v1/agents/runs/{id}", get(one_run))
@@ -191,7 +194,11 @@ pub(crate) async fn run_sql(api: &Api, sql: &str, max_rows: usize) -> Result<Ran
             memory_bytes: Some(limits.memory_bytes),
         };
         let all = &api.core.every_event;
-        let beside = [coverage_table(&api.core), sources_table(&api.sources)];
+        let beside = [
+            coverage_table(&api.core),
+            sources_table(&api.sources),
+            detections_table(&api.core),
+        ];
         let mut stream =
             helios_query::query_with(&api.core.store, all, &beside, sql, &memory).await?;
         let mut lines = Vec::new();
@@ -373,6 +380,72 @@ async fn reject(State(api): State<Api>, Path(id): Path<String>, body: Bytes) -> 
     decide(api, id, body, false).await
 }
 
+/// `GET /v1/detections`: every rule the packs hold, and whether it runs.
+async fn detections(State(api): State<Api>) -> Response {
+    Json(json!({ "detections": api.core.detections.list() })).into_response()
+}
+
+/// `POST /v1/detections/{pack}/{rule}/enable`: a person turns a detection
+/// on, as the text it now is. It makes signals and tells nobody.
+async fn enable(
+    State(api): State<Api>,
+    Path((pack, rule)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    switch(api, format!("{pack}/{rule}"), body, true).await
+}
+
+/// `POST /v1/detections/{pack}/{rule}/disable`: a person turns one off.
+async fn disable(
+    State(api): State<Api>,
+    Path((pack, rule)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    switch(api, format!("{pack}/{rule}"), body, false).await
+}
+
+async fn switch(api: Api, id: String, body: Bytes, on: bool) -> Response {
+    let Ok(decision) = serde_json::from_slice::<Decision>(&body) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            r#"expected {"by": "who decides", "note": "why"}"#,
+        );
+    };
+    if decision.by.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, "who decides must be said");
+    }
+    // Between two segments, and not while the packs are being read again:
+    // what runs is compiled for the tables there are.
+    let _held = api.core.gate.lock().await;
+    let routes = api.core.routes.read().unwrap().clone();
+    let now = helios_types::now_micros();
+    let decided = api
+        .core
+        .detections
+        .decide(&routes, &id, on, &decision.by, &decision.note, now);
+    match decided {
+        Ok(listed) => Json(listed).into_response(),
+        Err(crate::detect::Refused::Unknown) => error(
+            StatusCode::NOT_FOUND,
+            &format!("no pack has a detection {id}"),
+        ),
+        Err(crate::detect::Refused::Cannot(why)) => error(StatusCode::CONFLICT, &why),
+        Err(crate::detect::Refused::Failed(e)) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"))
+        }
+    }
+}
+
+/// The table `detections`: the rules the packs hold, and whether each runs.
+pub(crate) fn detections_table(core: &Arc<Core>) -> helios_query::Reckoned {
+    let core = core.clone();
+    helios_query::Reckoned {
+        name: "detections".to_string(),
+        schema: crate::detect::schema(),
+        rows: Arc::new(move || crate::detect::table(&core.detections.list())),
+    }
+}
+
 /// The table `coverage`: who is being heard from, as of the moment it is
 /// read (DESIGN 9.6).
 pub(crate) fn coverage_table(core: &Arc<Core>) -> helios_query::Reckoned {
@@ -543,6 +616,8 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
         "word_files_skipped": load(&searched.words_skipped),
         "coverage_sources": load(&s.coverage_sources),
         "silent_sources": load(&s.silent_sources),
+        "signals": load(&s.signals),
+        "signal_failures": load(&s.signal_failures),
         "receipt_to_queryable_micros": load(&s.receipt_to_queryable_micros),
         "max_receipt_to_queryable_micros": load(&s.max_receipt_to_queryable_micros),
         "sum_receipt_to_queryable_micros": load(&s.sum_receipt_to_queryable_micros),

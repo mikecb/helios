@@ -20,7 +20,9 @@ pub mod pattern;
 mod plan;
 mod record;
 pub mod sigma;
+pub mod signal;
 
 pub use compile::{Dataset, Matcher, NATIVE, Place, column, is_for};
 pub use pack::{Case, PackRule, RuleResult};
 pub use sigma::{Level, Logsource, Rule, parse};
+pub use signal::Detection;
