@@ -1,0 +1,77 @@
+[
+  {
+    "name": "three addresses in half an hour",
+    "records": [
+      {
+        "record": "<38>Dec 31 09:10:00 web-1 sshd[701]: Accepted password for root from 203.0.113.9 port 5001 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 09:20:00 web-1 sshd[702]: Accepted password for root from 198.51.100.44 port 5002 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 09:40:00 web-1 sshd[703]: Accepted password for root from 192.0.2.77 port 5003 ssh2"
+      }
+    ],
+    "fires": true
+  },
+  {
+    "name": "one address, three times",
+    "records": [
+      {
+        "record": "<38>Dec 31 09:10:00 web-1 sshd[701]: Accepted password for root from 203.0.113.9 port 5001 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 09:20:00 web-1 sshd[702]: Accepted password for root from 203.0.113.9 port 5002 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 09:40:00 web-1 sshd[703]: Accepted password for root from 203.0.113.9 port 5003 ssh2"
+      }
+    ],
+    "fires": false
+  },
+  {
+    "name": "three addresses, each to another host",
+    "records": [
+      {
+        "record": "<38>Dec 31 09:10:00 web-1 sshd[701]: Accepted password for root from 203.0.113.9 port 5001 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 09:20:00 web-2 sshd[702]: Accepted password for root from 198.51.100.44 port 5002 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 09:40:00 web-3 sshd[703]: Accepted password for root from 192.0.2.77 port 5003 ssh2"
+      }
+    ],
+    "fires": false
+  },
+  {
+    "name": "three addresses, and not root",
+    "records": [
+      {
+        "record": "<38>Dec 31 09:10:00 web-1 sshd[701]: Accepted password for deploy from 203.0.113.9 port 5001 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 09:20:00 web-1 sshd[702]: Accepted password for deploy from 198.51.100.44 port 5002 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 09:40:00 web-1 sshd[703]: Accepted password for deploy from 192.0.2.77 port 5003 ssh2"
+      }
+    ],
+    "fires": false
+  },
+  {
+    "name": "three addresses over three hours",
+    "records": [
+      {
+        "record": "<38>Dec 31 09:10:00 web-1 sshd[701]: Accepted password for root from 203.0.113.9 port 5001 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 10:20:00 web-1 sshd[702]: Accepted password for root from 198.51.100.44 port 5002 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 11:40:00 web-1 sshd[703]: Accepted password for root from 192.0.2.77 port 5003 ssh2"
+      }
+    ],
+    "fires": false
+  }
+]

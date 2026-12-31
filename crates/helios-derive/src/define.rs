@@ -250,9 +250,133 @@ pub struct Definition {
     /// The program that writes the event, in the language mappings are
     /// written in. `.record` is the group.
     pub emit: String,
+    /// Rules in place of `where`, each by a name: the events it takes are
+    /// those any of them fires on. Not written in a derivation's file: a
+    /// Sigma correlation is read as a derivation that has them.
+    #[serde(skip)]
+    pub counted: Vec<(String, helios_detect::Rule)>,
+    /// Whether the key and the measures are named as the log names its
+    /// fields, to be found as a dataset says where each is, and not by
+    /// column. So for what is read from Sigma.
+    #[serde(skip)]
+    pub in_log_names: bool,
 }
 
+/// In place of a column in a measure: the rules of `counted` an event
+/// fired.
+pub const RULES: &str = "@rules";
+
 impl Definition {
+    /// A Sigma correlation as a derivation: an aggregate over the events
+    /// its rules fire on, for each of what it groups by, that is an event
+    /// when its condition holds. `reads` is the datasets its rules are for.
+    pub fn of_correlation(
+        counted: &helios_detect::Counted,
+        reads: &[String],
+    ) -> Result<Definition, String> {
+        use helios_detect::Counts;
+        let of = &counted.correlation;
+        let part = |field: &str| -> String {
+            let mut name: String = field
+                .chars()
+                .map(|c| match c.to_ascii_lowercase() {
+                    c if c.is_ascii_lowercase() || c.is_ascii_digit() => c,
+                    _ => '_',
+                })
+                .collect();
+            if !name.starts_with(|c: char| c.is_ascii_lowercase()) {
+                name.insert_str(0, "by_");
+            }
+            name
+        };
+        let mut key = BTreeMap::new();
+        for field in &of.group_by {
+            if key.insert(part(field), field.clone()).is_some() {
+                return Err(format!(
+                    "it groups by {field} and by another field that differs from it only in \
+                     its punctuation or its capitals"
+                ));
+            }
+        }
+        let (measures, counts) = match &of.counts {
+            Counts::Events => (BTreeMap::new(), COUNT),
+            Counts::Values(field) => (
+                BTreeMap::from([("values".to_string(), Measure::Distinct(field.clone()))]),
+                "values",
+            ),
+            Counts::Rules => (
+                BTreeMap::from([("rules".to_string(), Measure::Distinct(RULES.to_string()))]),
+                "rules",
+            ),
+        };
+        let mut bound = Bound::default();
+        for (how, number) in &of.condition {
+            let slot = match how.as_str() {
+                "gte" => &mut bound.gte,
+                "gt" => &mut bound.gt,
+                "lte" => &mut bound.lte,
+                "lt" => &mut bound.lt,
+                _ => &mut bound.eq,
+            };
+            *slot = Some(*number);
+        }
+        let within = Span::try_from(of.timespan.clone()).map_err(|why| {
+            format!("its timespan: {why}. Sigma's weeks, months and years are not read")
+        })?;
+        // The event a count is: a finding, which is what OCSF calls what a
+        // correlation finds. What it is a count of is in `helios.key`.
+        // Nothing the correlation says is written into the program: its
+        // title is handed to it with the group, as data.
+        let (severity, _) = helios_detect::signal::severity(of.fires.level);
+        let what = match &of.counts {
+            Counts::Events => "to_string!(.record.count) + \" events\"",
+            Counts::Values(_) => {
+                "to_string!(.record.measures.values) + \" values in \" + \
+                 to_string!(.record.count) + \" events\""
+            }
+            Counts::Rules => {
+                "to_string!(.record.measures.rules) + \" rules fired, on \" + \
+                 to_string!(.record.count) + \" events\""
+            }
+        };
+        let emit = format!(
+            ".class_uid = 2004\n.activity_id = 1\n.severity_id = {severity}\n\
+             .finding_info.title = .record.title\n.finding_info.uid = .record.id\n\
+             .finding_info.analytic.name = .record.name\n.finding_info.analytic.type_id = 1\n\
+             .message = to_string!(.record.title) + \": \" + {what}\n"
+        );
+        let definition = Definition {
+            title: of.title.clone(),
+            description: of.fires.description.clone().unwrap_or_default(),
+            kind: Kind::Aggregate,
+            dataset: counted.dataset.clone(),
+            reads: Reads::Many(reads.to_vec()),
+            picks: None,
+            key,
+            starts: None,
+            ends: None,
+            gap: None,
+            change: None,
+            learn: None,
+            after: None,
+            within,
+            wait: None,
+            measures,
+            carry: BTreeMap::new(),
+            when: BTreeMap::from([(counts.to_string(), bound)]),
+            most: None,
+            emit,
+            counted: counted
+                .rules
+                .iter()
+                .map(|(name, _, rule)| (name.clone(), rule.clone()))
+                .collect(),
+            in_log_names: true,
+        };
+        definition.check()?;
+        Ok(definition)
+    }
+
     /// Reads one derivation and holds it to its bounds.
     pub fn read(source: &str) -> Result<Definition, String> {
         if source.len() > MOST_BYTES {

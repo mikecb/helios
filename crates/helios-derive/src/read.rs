@@ -80,6 +80,64 @@ pub fn texts(batch: &RecordBatch, path: &[String], rows: &[u32]) -> Vec<Option<S
         .collect()
 }
 
+/// The values at some paths of the record each row came as, where records
+/// are JSON: for each path, the value in each of the rows named, as text.
+/// A path's names are keys, and a key may itself hold dots, so that `a.b`
+/// is the key `a.b` or the key `b` under the key `a`. Only text, numbers
+/// and true and false are values; a record that is not JSON has none.
+pub fn of_records(
+    batch: &RecordBatch,
+    raw_column: &str,
+    paths: &[&str],
+    rows: &[u32],
+) -> Vec<Vec<Option<String>>> {
+    let mut found = vec![vec![None; rows.len()]; paths.len()];
+    if paths.is_empty() {
+        return found;
+    }
+    let Some(leaf) = Leaf::of(batch, &[raw_column.to_string()]) else {
+        return found;
+    };
+    let Ok(text) = cast(&leaf.array, &DataType::Utf8) else {
+        return found;
+    };
+    let Some(text) = text.as_any().downcast_ref::<StringArray>() else {
+        return found;
+    };
+    for (at, &row) in rows.iter().enumerate() {
+        let row = row as usize;
+        if !leaf.has(row) {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(text.value(row)) else {
+            continue;
+        };
+        for (path, found) in paths.iter().zip(&mut found) {
+            found[at] = within(&record, path);
+        }
+    }
+    found
+}
+
+fn within(value: &serde_json::Value, path: &str) -> Option<String> {
+    use serde_json::Value;
+    let Value::Object(object) = value else {
+        return None;
+    };
+    // The whole of what is left as one key, then each shorter beginning.
+    if let Some(found) = object.get(path) {
+        return match found {
+            Value::String(text) => Some(text.clone()),
+            Value::Number(number) => Some(number.to_string()),
+            Value::Bool(truth) => Some(truth.to_string()),
+            _ => None,
+        };
+    }
+    path.match_indices('.')
+        .rev()
+        .find_map(|(dot, _)| within(object.get(&path[..dot])?, &path[dot + 1..]))
+}
+
 /// The values of one column in the rows named, as numbers.
 pub fn numbers(batch: &RecordBatch, path: &[String], rows: &[u32]) -> Vec<Option<f64>> {
     let nothing = || vec![None; rows.len()];

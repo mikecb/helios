@@ -25,6 +25,6 @@ pub mod signal;
 
 pub use attack::{Attack, AttackResult, PackAttack};
 pub use compile::{Dataset, Matcher, NATIVE, Place, column, is_for};
-pub use pack::{Case, PackRule, RuleResult};
-pub use sigma::{Level, Logsource, Rule, parse};
+pub use pack::{Case, Counted, PackRule, RuleResult};
+pub use sigma::{Correlation, Counts, Level, Logsource, Rule, parse};
 pub use signal::Detection;

@@ -231,6 +231,7 @@ async fn a_detection_is_proposed_tried_replayed_accepted_and_turned_on() {
         ids,
         [
             "sshd/many_names_tried",
+            "sshd/root_from_several_addresses",
             "sshd/root_login_accepted",
             "sshd/too_many_attempts"
         ]
@@ -582,7 +583,7 @@ async fn a_proposed_mapping_keeps_its_pack_s_rules_and_says_which_it_would_break
     assert_eq!(same["state"], "waiting", "{same}");
     assert_eq!(same["tier"], "adds", "{same}");
     let rules = same["trial"]["rules"].as_array().unwrap();
-    assert_eq!(rules.len(), 3);
+    assert_eq!(rules.len(), 4);
     assert!(
         rules.iter().all(|rule| rule["failures"] == json!([])),
         "{rules:?}"
@@ -591,8 +592,14 @@ async fn a_proposed_mapping_keeps_its_pack_s_rules_and_says_which_it_would_break
     // proposed mapping as the others are.
     assert_eq!(rules[0]["name"], "many_names_tried");
     assert_eq!(rules[0]["runs_on"], json!(["sshd.names_tried"]));
-    assert_eq!(rules[1]["name"], "root_login_accepted");
-    assert_eq!(rules[1]["runs_on"], json!(["sshd"]));
+    // And one a Sigma correlation, on the count it is read as.
+    assert_eq!(rules[1]["name"], "root_from_several_addresses");
+    assert_eq!(
+        rules[1]["runs_on"],
+        json!(["sshd.root_from_several_addresses"])
+    );
+    assert_eq!(rules[2]["name"], "root_login_accepted");
+    assert_eq!(rules[2]["runs_on"], json!(["sshd"]));
 
     // Accepted, the pack that takes the old one's place has its rules and
     // what it says of the dataset for rules; and the detection is still on.

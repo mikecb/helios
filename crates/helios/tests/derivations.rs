@@ -230,7 +230,12 @@ async fn a_group_is_told_of_when_it_is_met_and_again_when_its_window_closes() {
         ),
         "{out}"
     );
-    assert!(out.contains("7 derivations, 7 running"), "{out}");
+    // A Sigma correlation among the pack's rules is one of them.
+    assert!(
+        out.contains("running  sshd/root_from_several_addresses"),
+        "{out}"
+    );
+    assert!(out.contains("8 derivations, 8 running"), "{out}");
 
     // What a derivation makes is not somewhere records are sent.
     let response = reqwest::Client::new()

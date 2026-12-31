@@ -45,8 +45,12 @@ pub struct Refused {
 #[derive(Debug, Clone)]
 pub struct Source {
     pub name: String,
+    /// Its text. What it is a version of is this.
     pub text: String,
     pub ocsf: String,
+    /// What it says, where that was not read from its text: a Sigma
+    /// correlation is read as a derivation, and its text is Sigma's.
+    pub definition: Option<crate::define::Definition>,
 }
 
 /// The state of every derivation, as it is kept across a restart.
@@ -105,7 +109,11 @@ pub fn compile(
         })
     };
     for source in sources {
-        match crate::define::Definition::read(&source.text) {
+        let defined = match &source.definition {
+            Some(definition) => Ok(definition.clone()),
+            None => crate::define::Definition::read(&source.text),
+        };
+        match defined {
             Err(why) => refuse(&mut refused, &source.name, why),
             Ok(definition) if mapped.contains_key(&definition.dataset) => refuse(
                 &mut refused,
@@ -141,7 +149,14 @@ pub fn compile(
                 still.push((source, definition));
                 continue;
             }
-            match Derivation::compile(&source.name, &source.text, &source.ocsf, &readable) {
+            let compiled_one = Derivation::compile(
+                &source.name,
+                &source.text,
+                definition.clone(),
+                &source.ocsf,
+                &readable,
+            );
+            match compiled_one {
                 Ok(derivation) => {
                     readable.insert(definition.dataset.clone(), derivation.readable());
                     compiled.push(Arc::new(derivation));

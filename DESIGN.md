@@ -928,6 +928,17 @@ that all fire for one entity, an ordered sequence) are read as what they are her
 derivation and a rule on what it emits. The burst of failures becomes an event
 whether or not anyone alerts on it.
 
+*Built in step 4.* A correlation is a file among a pack's rules that names the
+rules it counts. It is read as an aggregate whose `where` is those rules, grouped
+by its `group-by`, over its `timespan`, with its condition as `when`; and as a rule
+of its own title, level and tags on the dataset that aggregate makes, firing when a
+count is first told of. `event_count`, `value_count` and `temporal` (how many of
+its rules fired) are read. The event is a Detection Finding. Its windows are an
+aggregate's, fixed and not sliding, which is the one place it means something a
+little other than Sigma does, and the pack's documentation says so.
+`temporal_ordered` waits for sequences; aliases, and a correlation of correlations,
+are refused with the reason.
+
 *Built in step 3, so far: reading and testing.* A rule is compiled for a dataset
 and run over a batch of its events as Arrow columns, which is what a record
 becomes on the way in and what a table gives back. So a rule says of an event
@@ -1871,8 +1882,9 @@ Licence: MIT, as the siblings.
    aggregate, the span, and what appears and what goes silent; the engine that
    runs derivations on the way in and at any depth, their state kept across a
    restart, and their events in tables of their own; rules on what derivations
-   make (6.6). Next: Sigma's correlations; deriving again over what is stored;
-   sequences and fusion; deviations; the feeds.*
+   make (6.6); Sigma's correlations, but for the ordered kind (9.1). Next:
+   deriving again over what is stored; sequences and fusion; deviations; the
+   feeds.*
 5. **Entities and the graph.** Bindings, Nomos's `catalog` and `structure`,
    interactions, edge summaries, first-seen and neighbourhood queries. Counting
    baselines. Alerts and cases. The triage and tuning agents. Referrals to Horae.
@@ -1961,7 +1973,7 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | How much one OTLP request may become | 64 MiB written out, twice the largest body. A resource is sent once and written into every record under it, so a small request could otherwise be made into a very large one | 2026-12-31 |
 | What a rule is run on | The batch of Arrow columns a record becomes, which is also what a table gives back: one evaluator for what arrives and for replay (9.1, 9.6) | 2026-12-31 |
 | Where a Sigma rule reads a field | The column the pack names for it; else the record itself, by its path, where records are JSON; else the rule is refused for that dataset. A rule in OCSF's names says so by the product `helios`. A rule is never held to what a mapping happened to carry over (9.1) | 2026-12-31 |
-| What of Sigma is not read | Refused with the reason, never ignored: an unknown modifier, a placeholder, a correlation, the old aggregations. A rule that loads and means something else is worse than one that does not load (9.1) | 2026-12-31 |
+| What of Sigma is not read | Refused with the reason, never ignored: an unknown modifier, a placeholder, an ordered correlation, the old aggregations. A rule that loads and means something else is worse than one that does not load (9.1) | 2026-12-31 |
 | A rule's tests | Records, not events: each is read and mapped as it would be, so a case tests the mapping and the rule together. One it fires on and one it does not are both required (9.1) | 2026-12-31 |
 | The matcher | One automaton for the strings of each field, a lookup for whole values, sets for patterns; the plain evaluator kept beside it as what it must agree with (9.1) | 2026-12-31 |
 | A key written twice in a record | Read both times by rules. Whoever writes a record cannot hide a value behind a second copy of its key (9.1) | 2026-12-31 |
@@ -1978,6 +1990,8 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Who may change the corpus | People, by hand. No tool writes an attack, and a proposed pack carries the attacks of the pack it replaces (12.4) | 2026-12-31 |
 | When a derived event happened, to what reads it | When it became final. A reader of sessions counts one when it ends, and need not wait as long as a session can last (6.6) | 2026-12-31 |
 | Spans and order | Events for a span wait `wait` and are taken in the order they happened, so the same records give the same spans however they arrive. A span is told of that much later than it began (6.6) | 2026-12-31 |
+| A correlation's window | An aggregate's: fixed, beginning on a multiple of its length. Sigma's slides. A burst across a boundary is two counts (9.1) | 2026-12-31 |
+| What a correlation says of itself | Reaches the event as data. Nothing from a rule's text is written into the program that makes the event | 2026-12-31 |
 | Rules on derived events | Asked of every telling, with no memory of having fired: a rule that should fire once names the telling (6.6) | 2026-12-31 |
 | A derivation's conditions | Sigma's, in the events' column names, compiled into the matcher rules use. Its `emit` is VRL. One language for both was the plan; asking a condition of every event a column at a time, and reading Sigma's correlations, were worth two (6.6) | 2026-12-31 |
 | An aggregate's windows | Tumbling, on multiples of their length. Order of arrival then does not matter, and a burst across an edge is split in two. Sliding windows come with the kinds that need order anyway (6.6) | 2026-12-31 |
