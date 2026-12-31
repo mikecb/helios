@@ -1,0 +1,541 @@
+//! `helios bench`: loads a running Helios with made-up records and measures
+//! the things DESIGN 17 step 1 asks for: ingest rate, bytes for each core,
+//! the time from receipt to a queryable event, and needle search.
+//!
+//! The load generator runs on the same machine as whatever it is pointed at
+//! unless told otherwise, and takes CPU of its own. The server's CPU time is
+//! read from the server, so "per core" is the server's alone, but the rate the
+//! pair reaches together is lower than the server could take from elsewhere.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use clap::Args;
+use serde_json::Value;
+
+#[derive(Args)]
+pub struct Bench {
+    #[arg(long, env = "HELIOS_URL", default_value = "http://127.0.0.1:8760")]
+    url: String,
+    #[arg(long, env = "HELIOS_TOKEN", hide_env_values = true)]
+    token: Option<String>,
+    /// How many records to send.
+    #[arg(long, default_value_t = 2_000_000)]
+    records: u64,
+    /// Records in each request.
+    #[arg(long, default_value_t = 2_000)]
+    batch: u64,
+    /// Requests in flight at once.
+    #[arg(long, default_value_t = 8)]
+    concurrency: usize,
+    /// Single records sent one at a time afterwards, to time receipt to queryable.
+    #[arg(long, default_value_t = 30)]
+    probes: usize,
+}
+
+#[derive(Clone)]
+struct Target {
+    url: Arc<str>,
+    token: Option<Arc<str>>,
+    http: reqwest::Client,
+}
+
+impl Target {
+    fn post(&self, path: &str, body: impl Into<reqwest::Body>) -> reqwest::RequestBuilder {
+        let request = self.http.post(format!("{}{path}", self.url)).body(body);
+        match &self.token {
+            Some(token) => request.bearer_auth(&**token),
+            None => request,
+        }
+    }
+
+    async fn stats(&self) -> Result<Value> {
+        let mut request = self.http.get(format!("{}/v1/stats", self.url));
+        if let Some(token) = &self.token {
+            request = request.bearer_auth(&**token);
+        }
+        Ok(request.send().await?.error_for_status()?.json().await?)
+    }
+
+    /// Runs a query and returns how long it took and what came back.
+    async fn query(&self, sql: &str) -> Result<(Duration, String)> {
+        let started = Instant::now();
+        let response = self.post("/v1/query", sql.to_string()).send().await?;
+        let status = response.status();
+        let body = response.text().await?;
+        if !status.is_success() {
+            bail!("{sql}: {status} {body}");
+        }
+        Ok((started.elapsed(), body))
+    }
+}
+
+pub async fn run(args: Bench) -> Result<()> {
+    let target = Target {
+        url: args.url.trim_end_matches('/').into(),
+        token: args.token.filter(|t| !t.is_empty()).map(Into::into),
+        http: reqwest::Client::new(),
+    };
+    let before = target
+        .stats()
+        .await
+        .with_context(|| format!("reaching {}", target.url))?;
+    let needle = format!("needle-{:016x}", Rng::seeded().next());
+    println!("helios bench against {}", target.url);
+    println!(
+        "  {} records, {} to a request, {} requests in flight, {} logical cores here",
+        args.records,
+        args.batch,
+        args.concurrency,
+        std::thread::available_parallelism().map_or(0, |n| n.get())
+    );
+
+    // ---- ingest ----
+    let batches = args.records.div_ceil(args.batch.max(1));
+    let needle_batch = batches / 2;
+    let next = Arc::new(AtomicU64::new(0));
+    let raw_bytes = Arc::new(AtomicU64::new(0));
+    let retries = Arc::new(AtomicU64::new(0));
+    let started = Instant::now();
+    let mut workers = Vec::new();
+    for worker in 0..args.concurrency.max(1) {
+        let (target, next, raw_bytes, retries, needle) = (
+            target.clone(),
+            next.clone(),
+            raw_bytes.clone(),
+            retries.clone(),
+            needle.clone(),
+        );
+        let (batch_size, total) = (args.batch.max(1), args.records);
+        workers.push(tokio::spawn(async move {
+            let mut rng = Rng::seeded_with(worker as u64);
+            let mut latencies = Vec::new();
+            loop {
+                let n = next.fetch_add(1, Ordering::Relaxed);
+                if n >= batches {
+                    return anyhow::Ok(latencies);
+                }
+                let count = batch_size.min(total - n * batch_size);
+                let dataset = DATASETS[(n % DATASETS.len() as u64) as usize];
+                let body = generate(&mut rng, count, (n == needle_batch).then_some(&needle));
+                raw_bytes.fetch_add(body.len() as u64, Ordering::Relaxed);
+                let body = bytes::Bytes::from(body);
+                loop {
+                    let sent = Instant::now();
+                    let response = target
+                        .post(&format!("/v1/ingest/{dataset}?source=bench"), body.clone())
+                        .send()
+                        .await?;
+                    match response.status().as_u16() {
+                        200 => {
+                            latencies.push(sent.elapsed());
+                            break;
+                        }
+                        429 => {
+                            retries.fetch_add(1, Ordering::Relaxed);
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                        other => bail!("ingest answered {other}: {}", response.text().await?),
+                    }
+                }
+            }
+        }));
+    }
+    let mut latencies = Vec::new();
+    for worker in workers {
+        latencies.extend(worker.await??);
+    }
+    let acknowledged = started.elapsed();
+
+    // Acknowledged means durable. Queryable follows once each segment is parsed.
+    let want = number(&before, "processed_records") + args.records as f64;
+    let after = loop {
+        let stats = target.stats().await?;
+        if number(&stats, "processed_records") >= want {
+            break stats;
+        }
+        if started.elapsed() > acknowledged + Duration::from_secs(300) {
+            bail!("the server did not finish processing what it acknowledged");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let queryable = started.elapsed();
+
+    let raw = raw_bytes.load(Ordering::Relaxed) as f64;
+    let mb = raw / 1e6;
+    let secs = queryable.as_secs_f64();
+    latencies.sort();
+    println!("\ningest");
+    println!(
+        "  raw data sent           {:.1} MB, {:.0} bytes a record",
+        mb,
+        raw / args.records as f64
+    );
+    println!(
+        "  all acknowledged after  {:.2} s",
+        acknowledged.as_secs_f64()
+    );
+    println!("  all queryable after     {:.2} s", secs);
+    println!(
+        "  rate                    {:.0} records/s, {:.1} MB/s",
+        args.records as f64 / secs,
+        mb / secs
+    );
+    println!(
+        "  request round trip      p50 {:.0} ms, p99 {:.0} ms, max {:.0} ms",
+        ms(percentile(&latencies, 0.50)),
+        ms(percentile(&latencies, 0.99)),
+        ms(percentile(&latencies, 1.0))
+    );
+    println!(
+        "  told to come back (429) {}",
+        retries.load(Ordering::Relaxed)
+    );
+    println!(
+        "  parse errors            {}",
+        number(&after, "parse_errors") - number(&before, "parse_errors")
+    );
+    let cpu = number(&after, "process_cpu_seconds") - number(&before, "process_cpu_seconds");
+    if cpu > 0.0 {
+        println!("\nserver CPU while ingesting (includes any flushes that fell in the run)");
+        println!(
+            "  CPU time                {:.2} core-seconds ({:.2} cores busy on average)",
+            cpu,
+            cpu / secs
+        );
+        println!(
+            "  raw bytes for each core {:.1} MB/s, which is {:.2} TB/day",
+            mb / cpu,
+            mb / cpu * 86_400.0 / 1e6
+        );
+        println!(
+            "  20 TB/day mean would take {:.0} cores at this cost; at the 3x peak, {:.0}",
+            231.5 / (mb / cpu),
+            3.0 * 231.5 / (mb / cpu)
+        );
+    }
+
+    println!("\nreceipt to queryable");
+    let segments = number(&after, "processed_segments") - number(&before, "processed_segments");
+    if segments > 0.0 {
+        let sum = number(&after, "sum_receipt_to_queryable_micros")
+            - number(&before, "sum_receipt_to_queryable_micros");
+        println!(
+            "  under load, by the server's clock: mean {:.0} ms over {} log segments, worst {:.0} ms since it started",
+            sum / segments / 1000.0,
+            segments,
+            number(&after, "max_receipt_to_queryable_micros") / 1000.0
+        );
+    }
+
+    // ---- flush ----
+    let flush_started = Instant::now();
+    target
+        .post("/v1/flush", "")
+        .send()
+        .await?
+        .error_for_status()?;
+    let flushed = target.stats().await?;
+    let stored = number(&flushed, "flushed_bytes") - number(&before, "flushed_bytes");
+    let files = number(&flushed, "flushed_files") - number(&before, "flushed_files");
+    println!("\nstore");
+    println!(
+        "  final flush             {:.2} s",
+        flush_started.elapsed().as_secs_f64()
+    );
+    if stored > 0.0 {
+        println!(
+            "  Parquet written         {:.1} MB in {} files, {:.1}x smaller than raw",
+            stored / 1e6,
+            files,
+            raw / stored
+        );
+    }
+
+    // ---- probes: one record at a time, idle ----
+    if args.probes > 0 {
+        let mut seen = Vec::new();
+        let mut missed = 0;
+        let mut rng = Rng::seeded();
+        for _ in 0..args.probes {
+            let marker = format!("probe-{:016x}", rng.next());
+            let sql =
+                format!("SELECT count(*) AS n FROM events_buffered WHERE raw LIKE '%{marker}%'");
+            let sent = Instant::now();
+            target
+                .post(
+                    "/v1/ingest/probe?source=bench",
+                    format!("{{\"marker\":\"{marker}\"}}\n"),
+                )
+                .send()
+                .await?
+                .error_for_status()?;
+            let acked = sent.elapsed();
+            loop {
+                let (_, body) = target.query(&sql).await?;
+                if body.contains("\"n\":1") {
+                    seen.push((sent.elapsed(), acked));
+                    break;
+                }
+                if sent.elapsed() > Duration::from_secs(5) {
+                    missed += 1;
+                    break;
+                }
+            }
+        }
+        seen.sort();
+        let visible: Vec<Duration> = seen.iter().map(|(v, _)| *v).collect();
+        let mut acked: Vec<Duration> = seen.iter().map(|(_, a)| *a).collect();
+        acked.sort();
+        println!(
+            "  idle, one record, seen from here: sent to acknowledged p50 {:.0} ms; sent to found by a query p50 {:.0} ms, max {:.0} ms ({} probes{})",
+            ms(percentile(&acked, 0.5)),
+            ms(percentile(&visible, 0.5)),
+            ms(percentile(&visible, 1.0)),
+            seen.len(),
+            if missed > 0 {
+                format!(", {missed} not found within 5 s")
+            } else {
+                String::new()
+            }
+        );
+    }
+
+    // ---- queries over the committed table ----
+    let total = number(&count(&target, "").await?, "n");
+    println!("\nqueries over {total} events (each run three times, milliseconds)");
+    let now = micros_now();
+    let hour_ago = rfc3339(now - 3_600_000_000);
+    let user = "user-000042";
+    let queries = [
+        (
+            "needle, anywhere",
+            format!("SELECT raw FROM events WHERE raw LIKE '%{needle}%'"),
+        ),
+        (
+            "needle, last hour",
+            format!("SELECT raw FROM events WHERE time >= '{hour_ago}' AND raw LIKE '%{needle}%'"),
+        ),
+        (
+            "needle, one dataset",
+            format!(
+                "SELECT raw FROM events WHERE dataset = '{}' AND raw LIKE '%{needle}%'",
+                DATASETS[(needle_batch % DATASETS.len() as u64) as usize]
+            ),
+        ),
+        ("count all", "SELECT count(*) FROM events".to_string()),
+        (
+            "count by dataset",
+            "SELECT dataset, count(*) FROM events GROUP BY dataset".to_string(),
+        ),
+        (
+            "one user's failures",
+            format!(
+                "SELECT count(*) FROM events WHERE json_get(raw, 'user.name') = '{user}' \
+                 AND json_get(raw, 'outcome') = 'Failure'"
+            ),
+        ),
+        (
+            "events a minute",
+            "SELECT date_trunc('minute', time) AS m, count(*) FROM events GROUP BY m ORDER BY m"
+                .to_string(),
+        ),
+    ];
+    for (name, sql) in &queries {
+        let mut times = Vec::new();
+        let mut rows = 0;
+        for _ in 0..3 {
+            let (took, body) = target.query(sql).await?;
+            times.push(format!("{:>7.0}", ms(took)));
+            rows = body.lines().count();
+        }
+        println!("  {name:<22} {}   ({rows} rows)", times.join(" "));
+        if name.starts_with("needle") && rows != 1 {
+            bail!("the needle was found {rows} times by: {sql}");
+        }
+    }
+    Ok(())
+}
+
+async fn count(target: &Target, filter: &str) -> Result<Value> {
+    let (_, body) = target
+        .query(&format!("SELECT count(*) AS n FROM events {filter}"))
+        .await?;
+    Ok(serde_json::from_str(body.lines().next().unwrap_or("{}"))?)
+}
+
+fn number(stats: &Value, key: &str) -> f64 {
+    stats[key].as_f64().unwrap_or(0.0)
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+fn percentile(sorted: &[Duration], p: f64) -> Duration {
+    if sorted.is_empty() {
+        return Duration::ZERO;
+    }
+    sorted[((sorted.len() - 1) as f64 * p).round() as usize]
+}
+
+// ---- made-up records ----
+
+const DATASETS: [&str; 4] = ["cloud_audit", "idp", "proxy", "endpoint"];
+const EVENTS: [&str; 8] = [
+    "ConsoleLogin",
+    "AssumeRole",
+    "GetObject",
+    "PutObject",
+    "ListBuckets",
+    "CreateAccessKey",
+    "DescribeInstances",
+    "GetSecretValue",
+];
+const REGIONS: [&str; 5] = [
+    "us-east-1",
+    "us-west-2",
+    "eu-west-1",
+    "eu-central-1",
+    "ap-southeast-2",
+];
+const AGENTS: [&str; 4] = [
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "aws-cli/2.17.4 Python/3.12.4 Linux/6.8.0 exe/x86_64 prompt/off command/s3.cp",
+    "Boto3/1.34.131 md/Botocore#1.34.131 ua/2.0 os/linux#6.1.0 lang/python#3.11.9",
+    "terraform-provider-aws/5.60.0 (+https://registry.terraform.io/providers/hashicorp/aws)",
+];
+
+/// Builds a request body of JSON Lines: cloud-audit-like events of about 500
+/// bytes, each with fields that repeat (event names, regions, agents), fields
+/// drawn from a few thousand values (users, addresses) and fields that never
+/// repeat (request and session ids), since it is the last kind that decides how
+/// well real logs compress.
+fn generate(rng: &mut Rng, count: u64, needle: Option<&String>) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(count as usize * 520);
+    let needle_at = needle.map(|_| rng.next() % count);
+    let mut now = micros_now();
+    for i in 0..count {
+        now += (rng.next() % 50) as i64;
+        let r = rng.next();
+        let user = r % 5000;
+        let request_id = match (needle, needle_at) {
+            (Some(needle), Some(at)) if at == i => needle.clone(),
+            _ => format!("{:016x}{:016x}", rng.next(), rng.next()),
+        };
+        let _ = writeln!(
+            out,
+            "{{\"time\":\"{time}\",\"event\":\"{event}\",\"user\":{{\"name\":\"user-{user:06}\",\"id\":\"AIDA{uid:016X}\",\"type\":\"IAMUser\"}},\
+             \"src_ip\":\"10.{a}.{b}.{c}\",\"user_agent\":\"{agent}\",\"request_id\":\"{request_id}\",\
+             \"session\":\"{session:016x}\",\"region\":\"{region}\",\"outcome\":\"{outcome}\",\
+             \"resource\":\"arn:aws:s3:::bucket-{bucket:04}/path/to/object-{object:08}\",\
+             \"bytes\":{bytes},\"duration_ms\":{duration}}}",
+            time = rfc3339(now),
+            event = EVENTS[(r >> 16) as usize % EVENTS.len()],
+            uid = user.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            a = (r >> 24) % 16,
+            b = (r >> 32) % 256,
+            c = (r >> 40) % 256,
+            agent = AGENTS[(r >> 48) as usize % AGENTS.len()],
+            session = rng.next(),
+            region = REGIONS[(r >> 52) as usize % REGIONS.len()],
+            outcome = if (r >> 56).is_multiple_of(20) {
+                "Failure"
+            } else {
+                "Success"
+            },
+            bucket = (r >> 8) % 200,
+            object = rng.next() % 100_000_000,
+            bytes = rng.next() % 1_000_000,
+            duration = rng.next() % 2_000,
+        );
+    }
+    out
+}
+
+fn micros_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as i64)
+}
+
+/// Microseconds since 1970 as an RFC 3339 time in UTC.
+fn rfc3339(micros: i64) -> String {
+    let secs = micros.div_euclid(1_000_000);
+    let frac = micros.rem_euclid(1_000_000);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Days to a civil date, after Howard Hinnant's algorithm.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{frac:06}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// xorshift64*: quick, and good enough to make records that do not repeat.
+struct Rng(u64);
+
+impl Rng {
+    fn seeded() -> Self {
+        Self::seeded_with(0)
+    }
+
+    fn seeded_with(extra: u64) -> Self {
+        let seed =
+            micros_now() as u64 ^ (extra.wrapping_add(1)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        Self(seed | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_are_written_as_rfc3339() {
+        assert_eq!(rfc3339(0), "1970-01-01T00:00:00.000000Z");
+        assert_eq!(
+            rfc3339(1_798_632_000_500_000),
+            "2026-12-30T12:00:00.500000Z"
+        );
+        assert_eq!(rfc3339(951_782_399_999_999), "2000-02-28T23:59:59.999999Z");
+        assert_eq!(rfc3339(951_782_400_000_000), "2000-02-29T00:00:00.000000Z");
+        assert_eq!(rfc3339(-1), "1969-12-31T23:59:59.999999Z");
+    }
+
+    #[test]
+    fn generated_records_are_json_of_about_the_size_claimed() {
+        let mut rng = Rng::seeded();
+        let needle = "needle-x".to_string();
+        let body = generate(&mut rng, 1000, Some(&needle));
+        assert_eq!(body.lines().count(), 1000);
+        assert_eq!(body.matches("needle-x").count(), 1);
+        for line in body.lines() {
+            let v: Value = serde_json::from_str(line).unwrap();
+            assert!(v["user"]["name"].as_str().unwrap().starts_with("user-"));
+        }
+        let mean = body.len() / 1000;
+        assert!((430..=570).contains(&mean), "{mean} bytes a record");
+    }
+}

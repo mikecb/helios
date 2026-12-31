@@ -1,0 +1,167 @@
+mod bench;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Parser, Subcommand};
+use helios_server::Config;
+
+#[derive(Parser)]
+#[command(
+    name = "helios",
+    version,
+    about = "A security event store and detection engine"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run Helios: receive records, store them, answer queries.
+    Serve(Serve),
+    /// Run one SQL query against a running Helios and print the rows as JSON Lines.
+    Query(Query),
+    /// Load a running Helios with made-up records and measure it.
+    Bench(bench::Bench),
+}
+
+#[derive(Args)]
+struct Serve {
+    /// Where everything is kept: the log, the catalog and the table.
+    #[arg(long, env = "HELIOS_DATA_DIR", default_value = "./data")]
+    data_dir: PathBuf,
+    /// The address for ingest and queries over HTTP.
+    #[arg(long, default_value = "127.0.0.1:8760")]
+    http: SocketAddr,
+    /// Listen for syslog over UDP here, such as 0.0.0.0:5514.
+    #[arg(long)]
+    syslog_udp: Option<SocketAddr>,
+    /// Listen for syslog over TCP here.
+    #[arg(long)]
+    syslog_tcp: Option<SocketAddr>,
+    /// The dataset syslog messages are put in.
+    #[arg(long, default_value = "syslog")]
+    syslog_dataset: String,
+    /// A token every request must carry. Without one, Helios listens only on
+    /// this machine unless --allow-unauthenticated is given.
+    #[arg(long, env = "HELIOS_TOKEN", hide_env_values = true)]
+    token: Option<String>,
+    /// Let HTTP listen beyond this machine with no token. Syslog never has
+    /// one: whoever can reach its port can write records.
+    #[arg(long)]
+    allow_unauthenticated: bool,
+    /// Commit buffered events to the table this often, in seconds.
+    #[arg(long, default_value_t = 60)]
+    flush_interval: u64,
+    /// Commit sooner once this many megabytes are buffered.
+    #[arg(long, default_value_t = 128)]
+    flush_mb: usize,
+    /// How long a record may wait for others before it is written to the log
+    /// and acknowledged, in milliseconds.
+    #[arg(long, default_value_t = 50)]
+    linger_ms: u64,
+    /// The most memory one query may hold, in megabytes.
+    #[arg(long, default_value_t = 1024)]
+    query_memory_mb: usize,
+    /// How far in the past a record's own time may be and still be used, in days.
+    #[arg(long, default_value_t = 400)]
+    max_event_age_days: i64,
+}
+
+#[derive(Args)]
+struct Query {
+    /// The SQL to run. The table is `events`.
+    sql: String,
+    #[arg(long, env = "HELIOS_URL", default_value = "http://127.0.0.1:8760")]
+    url: String,
+    #[arg(long, env = "HELIOS_TOKEN", hide_env_values = true)]
+    token: Option<String>,
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .init();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        match cli.command {
+            Command::Serve(args) => serve(args).await,
+            Command::Query(args) => query(args).await,
+            Command::Bench(args) => bench::run(args).await,
+        }
+    })
+}
+
+async fn serve(args: Serve) -> Result<()> {
+    let mut config = Config::new(args.data_dir);
+    config.http = args.http;
+    config.syslog_udp = args.syslog_udp;
+    config.syslog_tcp = args.syslog_tcp;
+    config.syslog_dataset = args.syslog_dataset;
+    config.token = args.token.filter(|t| !t.is_empty());
+    config.allow_unauthenticated = args.allow_unauthenticated;
+    config.flush_interval = Duration::from_secs(args.flush_interval.max(1));
+    config.flush_bytes = args.flush_mb.max(1) << 20;
+    config.ingest.linger = Duration::from_millis(args.linger_ms);
+    config.query.memory_bytes = args.query_memory_mb.max(16) << 20;
+    config.time_bounds.max_age_micros = args.max_event_age_days.max(1) * 86_400_000_000;
+
+    let server = helios_server::start(config).await?;
+    tracing::info!(http = %server.http, syslog_udp = ?server.syslog_udp, syslog_tcp = ?server.syslog_tcp, "helios is listening");
+    stop_signal().await;
+    tracing::info!("stopping; flushing what is buffered");
+    server.shutdown().await
+}
+
+async fn stop_signal() {
+    let interrupt = tokio::signal::ctrl_c();
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate()).expect("installing a signal handler");
+        tokio::select! {
+            _ = interrupt => {}
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = interrupt.await;
+}
+
+async fn query(args: Query) -> Result<()> {
+    let mut request = reqwest::Client::new()
+        .post(format!("{}/v1/query", args.url))
+        .body(args.sql);
+    if let Some(token) = args.token.filter(|t| !t.is_empty()) {
+        request = request.bearer_auth(token);
+    }
+    let response = request
+        .send()
+        .await
+        .with_context(|| format!("reaching {}", args.url))?;
+    let status = response.status();
+    let truncated = response
+        .headers()
+        .get("x-helios-truncated")
+        .is_some_and(|v| v == "true");
+    let body = response.text().await?;
+    if !status.is_success() {
+        let message = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| v["error"].as_str().map(str::to_string))
+            .unwrap_or(body);
+        bail!("{status}: {message}");
+    }
+    print!("{body}");
+    if truncated {
+        eprintln!("helios: the result was cut short by the server's row or size limit");
+    }
+    Ok(())
+}

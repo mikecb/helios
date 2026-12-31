@@ -1,0 +1,261 @@
+//! The HTTP surface: ingest, query, flush, stats.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use axum::body::{Body, Bytes};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use datafusion::arrow::array::RecordBatch;
+use datafusion::arrow::datatypes::{DataType, Field, Schema};
+use datafusion::arrow::json::LineDelimitedWriter;
+use futures::StreamExt;
+use helios_ingest::Ingest;
+use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::Semaphore;
+
+use crate::process::Core;
+use crate::{Config, QueryLimits};
+
+#[derive(Clone)]
+struct Api {
+    core: Arc<Core>,
+    ingest: Ingest,
+    limits: QueryLimits,
+    running: Arc<Semaphore>,
+}
+
+pub fn router(core: Arc<Core>, ingest: Ingest, config: &Config) -> Router {
+    let api = Api {
+        core,
+        ingest: ingest.clone(),
+        limits: config.query.clone(),
+        running: Arc::new(Semaphore::new(config.query.concurrent.max(1))),
+    };
+    let mut app = Router::new()
+        .route("/v1/query", post(query))
+        .route("/v1/flush", post(flush))
+        .route("/v1/stats", get(stats))
+        .with_state(api)
+        .merge(helios_ingest::http::router(ingest, config.max_body_bytes));
+    if let Some(token) = config.token.clone() {
+        let token: Arc<str> = token.into();
+        app = app.layer(middleware::from_fn(move |request: Request, next: Next| {
+            let token = token.clone();
+            async move {
+                if authorized(request.headers(), &token) {
+                    next.run(request).await
+                } else {
+                    error(StatusCode::UNAUTHORIZED, "missing or wrong token")
+                }
+            }
+        }));
+    }
+    // Liveness says nothing about the data, so it needs no token.
+    app.route("/healthz", get(|| async { "ok\n" }))
+}
+
+/// `Authorization: Bearer <token>`, or `Splunk <token>` as collector clients send.
+fn authorized(headers: &HeaderMap, token: &str) -> bool {
+    let Some(value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let given = value
+        .strip_prefix("Bearer ")
+        .or_else(|| value.strip_prefix("Splunk "))
+        .unwrap_or("");
+    constant_time_eq(given.as_bytes(), token.as_bytes())
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+#[derive(Deserialize)]
+struct QueryRequest {
+    sql: String,
+}
+
+/// `POST /v1/query`: one SQL statement, as `{"sql": "..."}` or as the body
+/// itself. Rows come back as JSON Lines. The headers say whether the result
+/// was cut short by a limit.
+async fn query(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> Response {
+    let is_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    let sql = if is_json {
+        match serde_json::from_slice::<QueryRequest>(&body) {
+            Ok(request) => request.sql,
+            Err(_) => return error(StatusCode::BAD_REQUEST, r#"expected {"sql": "..."}"#),
+        }
+    } else {
+        match String::from_utf8(body.to_vec()) {
+            Ok(sql) => sql,
+            Err(_) => return error(StatusCode::BAD_REQUEST, "the query is not UTF-8"),
+        }
+    };
+    let Ok(_permit) = api.running.clone().try_acquire_owned() else {
+        let mut response = error(StatusCode::TOO_MANY_REQUESTS, "too many queries running");
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, "1".parse().unwrap());
+        return response;
+    };
+
+    let limits = api.limits.clone();
+    let run = async {
+        let memory = helios_query::Limits {
+            memory_bytes: Some(limits.memory_bytes),
+        };
+        let mut stream = helios_query::query(&api.core.store, &sql, &memory).await?;
+        let mut out = Vec::new();
+        let (mut rows, mut truncated) = (0usize, false);
+        while let Some(batch) = stream.next().await {
+            let mut batch = batch?;
+            if rows + batch.num_rows() > limits.max_rows {
+                batch = batch.slice(0, limits.max_rows - rows);
+                truncated = true;
+            }
+            rows += batch.num_rows();
+            write_jsonl(&mut out, &batch)?;
+            if out.len() > limits.max_bytes {
+                truncated = true;
+            }
+            if truncated {
+                break;
+            }
+        }
+        anyhow::Ok((out, rows, truncated))
+    };
+    match tokio::time::timeout(limits.timeout, run).await {
+        Err(_) => error(StatusCode::GATEWAY_TIMEOUT, "the query ran out of time"),
+        // What went wrong is nearly always the query, and the message says how.
+        Ok(Err(e)) => error(StatusCode::BAD_REQUEST, &format!("{e:#}")),
+        Ok(Ok((out, rows, truncated))) => Response::builder()
+            .header(header::CONTENT_TYPE, "application/x-ndjson")
+            .header("x-helios-rows", rows)
+            .header(
+                "x-helios-truncated",
+                if truncated { "true" } else { "false" },
+            )
+            .body(Body::from(out))
+            .unwrap(),
+    }
+}
+
+/// Writes a batch as JSON Lines. Columns JSON has no form for (binary) are
+/// written as hexadecimal text; a null stays null.
+fn write_jsonl(out: &mut Vec<u8>, batch: &RecordBatch) -> anyhow::Result<()> {
+    let mut fields = Vec::new();
+    let mut columns = Vec::new();
+    for (field, column) in batch.schema().fields().iter().zip(batch.columns()) {
+        let column = match column.data_type() {
+            DataType::Binary
+            | DataType::LargeBinary
+            | DataType::BinaryView
+            | DataType::FixedSizeBinary(_) => {
+                let binary = datafusion::arrow::compute::cast(column, &DataType::Binary)?;
+                Arc::new(datafusion::arrow::array::StringArray::from_iter(
+                    datafusion::arrow::array::AsArray::as_binary::<i32>(&binary)
+                        .iter()
+                        .map(|v| v.map(hex)),
+                )) as _
+            }
+            _ => column.clone(),
+        };
+        fields.push(Field::new(field.name(), column.data_type().clone(), true));
+        columns.push(column);
+    }
+    let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)?;
+    let mut writer = LineDelimitedWriter::new(out);
+    writer.write(&batch)?;
+    writer.finish()?;
+    Ok(())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}
+
+/// `POST /v1/flush`: commit the buffer now. For tests and before a planned stop.
+async fn flush(State(api): State<Api>) -> Response {
+    match api.core.flush().await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
+async fn stats(State(api): State<Api>) -> Response {
+    let s = &api.core.stats;
+    let load = |v: &std::sync::atomic::AtomicU64| v.load(Ordering::Relaxed);
+    let buffered = api.core.store.buffered();
+    let wal_segments = {
+        let wal = api.core.wal.clone();
+        tokio::task::spawn_blocking(move || wal.segments().map(|s| s.len()))
+            .await
+            .ok()
+            .and_then(Result::ok)
+    };
+    Json(json!({
+        "ingest": api.ingest.stats().snapshot(),
+        "processed_records": load(&s.processed_records),
+        "parse_errors": load(&s.parse_errors),
+        "buffered_rows": buffered.rows,
+        "buffered_bytes": buffered.bytes,
+        "wal_segments": wal_segments,
+        "committed_wal_seq": api.core.store.committed_wal_seq(),
+        "replayed_segments": load(&s.replayed_segments),
+        "damaged_segments": load(&s.damaged_segments),
+        "flushes": load(&s.flushes),
+        "flush_failures": load(&s.flush_failures),
+        "flushed_rows": load(&s.flushed_rows),
+        "flushed_files": load(&s.flushed_files),
+        "flushed_bytes": load(&s.flushed_bytes),
+        "last_flush_millis": load(&s.last_flush_millis),
+        "receipt_to_queryable_micros": load(&s.receipt_to_queryable_micros),
+        "max_receipt_to_queryable_micros": load(&s.max_receipt_to_queryable_micros),
+        "sum_receipt_to_queryable_micros": load(&s.sum_receipt_to_queryable_micros),
+        "processed_segments": load(&s.processed_segments),
+        "process_cpu_seconds": process_cpu_seconds(),
+    }))
+    .into_response()
+}
+
+fn error(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
+}
+
+/// CPU time this process has used, user and system together.
+#[cfg(unix)]
+fn process_cpu_seconds() -> Option<f64> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: getrusage fills the struct it is given and returns 0 when it has.
+    let usage = unsafe {
+        if libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) != 0 {
+            return None;
+        }
+        usage.assume_init()
+    };
+    let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+    Some(seconds(usage.ru_utime) + seconds(usage.ru_stime))
+}
+
+#[cfg(not(unix))]
+fn process_cpu_seconds() -> Option<f64> {
+    None
+}
