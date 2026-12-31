@@ -320,11 +320,11 @@ pub fn wal_seq(table: &Table) -> Option<u64> {
         .ok()
 }
 
-/// How every data file is written.
-pub fn writer_properties() -> WriterProperties {
-    WriterProperties::builder()
-        .set_compression(Compression::ZSTD(ZstdLevel::default()))
-        .build()
+/// How a data file of `table` is written.
+pub fn writer_properties(table: &Table) -> WriterProperties {
+    let builder =
+        WriterProperties::builder().set_compression(Compression::ZSTD(ZstdLevel::default()));
+    crate::index::write_filters(builder, table).build()
 }
 
 /// Writes batches as Parquet data files, one or more for each hour of event
@@ -333,7 +333,7 @@ pub async fn write_files(table: &Table, batches: Vec<RecordBatch>) -> Result<Vec
     let metadata = table.metadata();
     let schema = metadata.current_schema().clone();
     let rolling = RollingFileWriterBuilder::new_with_default_file_size(
-        ParquetWriterBuilder::new(writer_properties(), schema.clone()),
+        ParquetWriterBuilder::new(writer_properties(table), schema.clone()),
         table.file_io().clone(),
         DefaultLocationGenerator::new(metadata)?,
         DefaultFileNameGenerator::new(

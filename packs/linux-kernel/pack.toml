@@ -8,4 +8,6 @@ name = "linux.kernel"
 format = "syslog"
 mapping = "kernel.vrl"
 personal = ["src_endpoint.ip", "src_endpoint.mac", "dst_endpoint.ip", "dst_endpoint.mac"]
+# Searched for one value: each data file keeps a filter of what it holds.
+index = ["src_endpoint.ip", "dst_endpoint.ip", "src_endpoint.mac"]
 syslog_app = ["kernel"]

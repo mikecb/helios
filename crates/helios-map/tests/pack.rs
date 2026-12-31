@@ -108,6 +108,15 @@ fn a_change_to_the_mapping_shows_as_a_change_to_events() {
 }
 
 #[test]
+fn a_pack_names_the_columns_to_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = format!("{MANIFEST}index = [\"user.name\"]\n");
+    write(dir.path(), &manifest, MAPPING, None);
+    let pack = Pack::load(dir.path()).unwrap();
+    assert_eq!(pack.datasets[0].index, vec!["user.name"]);
+}
+
+#[test]
 fn a_pack_that_could_not_be_used_does_not_load() {
     assert!(load_error(MANIFEST, ".class_uid = ").contains("door.vrl does not compile"));
     assert!(
@@ -118,6 +127,24 @@ fn a_pack_that_could_not_be_used_does_not_load() {
     assert!(
         load_error(&MANIFEST.replace("user.name", "user"), MAPPING)
             .contains("fills no such column")
+    );
+    // What is indexed is a column of text the mapping fills, outside any list.
+    let indexing = |columns: &str, mapping: &str| {
+        let manifest = format!("{MANIFEST}index = [{columns}]\n");
+        load_error(&manifest, mapping)
+    };
+    assert!(
+        indexing(r#""user.uid""#, MAPPING)
+            .contains("user.uid is to be indexed, and the mapping fills no such column")
+    );
+    assert!(
+        indexing(r#""activity_id""#, MAPPING)
+            .contains("activity_id is to be indexed, and only a column of text can be")
+    );
+    let with_a_list = format!("{MAPPING}.observables = [{{\"name\": \"who\", \"type_id\": 4}}]\n");
+    assert!(
+        indexing(r#""observables.name""#, &with_a_list)
+            .contains("observables.name is to be indexed, and a column in a list cannot be")
     );
     assert!(
         load_error(&MANIFEST.replace("1.9.0", "0.1.0"), MAPPING)

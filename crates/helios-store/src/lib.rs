@@ -16,6 +16,7 @@
 
 mod batch;
 mod compact;
+pub mod index;
 mod manifests;
 mod recover;
 mod table;
@@ -66,6 +67,8 @@ pub struct Store {
     state: RwLock<State>,
     /// One flush, and one change to the tables, at a time.
     flushing: tokio::sync::Mutex<()>,
+    /// What searches have asked of the files' filters.
+    skipped: Arc<index::Skipped>,
     /// What upkeep has read of the tables' manifests.
     manifests: tokio::sync::Mutex<manifests::Manifests>,
     /// The tables that were stepped back when the store was opened, and
@@ -216,6 +219,7 @@ impl Store {
             db,
             catalog_name,
             maintaining: tokio::sync::Mutex::new(()),
+            skipped: Arc::default(),
             state: RwLock::new(State {
                 tables,
                 ..State::default()
@@ -225,6 +229,12 @@ impl Store {
             stepped_back,
             damaged,
         })
+    }
+
+    /// The count of files searches have asked the filters of, and of those
+    /// they could leave unopened.
+    pub fn skipped(&self) -> Arc<index::Skipped> {
+        self.skipped.clone()
     }
 
     /// The tables found with something of their newest commit missing that

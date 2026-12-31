@@ -211,6 +211,7 @@ async fn stats(State(api): State<Api>) -> Response {
     let s = &api.core.stats;
     let load = |v: &std::sync::atomic::AtomicU64| v.load(Ordering::Relaxed);
     let buffered = api.core.store.buffered();
+    let searched = api.core.store.skipped();
     let wal_segments = {
         let wal = api.core.wal.clone();
         tokio::task::spawn_blocking(move || wal.segments().map(|s| s.len()))
@@ -247,6 +248,8 @@ async fn stats(State(api): State<Api>) -> Response {
         "compacted_bytes_in": load(&s.compacted_bytes_in),
         "compacted_bytes_out": load(&s.compacted_bytes_out),
         "compaction_failures": load(&s.compaction_failures),
+        "index_files_asked": load(&searched.asked),
+        "index_files_skipped": load(&searched.skipped),
         "receipt_to_queryable_micros": load(&s.receipt_to_queryable_micros),
         "max_receipt_to_queryable_micros": load(&s.max_receipt_to_queryable_micros),
         "sum_receipt_to_queryable_micros": load(&s.sum_receipt_to_queryable_micros),

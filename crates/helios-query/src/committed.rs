@@ -20,6 +20,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::catalog::{Session, TableProvider};
+use datafusion::common::runtime::SpawnedTask;
 use datafusion::common::{DataFusionError, Result};
 use datafusion::datasource::file_format::parquet::ParquetFormat;
 use datafusion::datasource::listing::{
@@ -29,20 +30,28 @@ use datafusion::logical_expr::{Expr, TableProviderFilterPushDown, TableType};
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::empty::EmptyExec;
 use futures::TryStreamExt;
+use helios_store::index::{Needle, Skipped, indexed, may_hold};
 use iceberg::scan::FileScanTask;
 use iceberg::table::Table;
 use iceberg_datafusion::physical_plan::convert_filters_to_predicate;
 use url::Url;
 
+use crate::needles::needles;
+
 #[derive(Debug)]
 pub struct Committed {
     table: Table,
     schema: SchemaRef,
+    skipped: Arc<Skipped>,
 }
 
 impl Committed {
-    pub fn new(table: Table, schema: SchemaRef) -> Self {
-        Self { table, schema }
+    pub fn new(table: Table, schema: SchemaRef, skipped: Arc<Skipped>) -> Self {
+        Self {
+            table,
+            schema,
+            skipped,
+        }
     }
 
     /// The files of the table's current snapshot that could hold a row the
@@ -76,6 +85,37 @@ fn location(file: &str) -> Result<ListingTableUrl> {
     ListingTableUrl::try_new(url, None)
 }
 
+/// The files whose filters do not rule them out, in the order given.
+async fn could_hold(
+    files: Vec<FileScanTask>,
+    needles: Vec<Needle>,
+    skipped: Arc<Skipped>,
+) -> Result<Vec<FileScanTask>> {
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let share = files.len().div_ceil(workers).max(1);
+    let needles = Arc::new(needles);
+    let mut asking = Vec::new();
+    let mut files = files.into_iter().peekable();
+    while files.peek().is_some() {
+        let some: Vec<FileScanTask> = files.by_ref().take(share).collect();
+        let (needles, skipped) = (needles.clone(), skipped.clone());
+        asking.push(SpawnedTask::spawn_blocking(move || {
+            some.into_iter()
+                .filter(|file| may_hold(file.data_file_path(), &needles, &skipped))
+                .collect::<Vec<_>>()
+        }));
+    }
+    let mut kept = Vec::new();
+    for some in asking {
+        kept.extend(
+            some.join()
+                .await
+                .map_err(|e| DataFusionError::External(Box::new(e)))?,
+        );
+    }
+    Ok(kept)
+}
+
 fn external(e: iceberg::Error) -> DataFusionError {
     DataFusionError::External(Box::new(e))
 }
@@ -106,7 +146,16 @@ impl TableProvider for Committed {
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let files = self.files(filters).await?;
+        let mut files = self.files(filters).await?;
+        // Where a filter says a row must hold a value in a column the table
+        // keeps filters for, each file's are asked whether it could, before
+        // it is opened.
+        let indexed = indexed(&self.table);
+        let mut needles = needles(filters);
+        needles.retain(|needle| indexed.contains(&needle.column));
+        if !needles.is_empty() && !files.is_empty() {
+            files = could_hold(files, needles, self.skipped.clone()).await?;
+        }
         if files.is_empty() {
             let schema = match projection {
                 Some(columns) => Arc::new(self.schema.project(columns)?),

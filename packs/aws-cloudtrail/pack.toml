@@ -9,3 +9,5 @@ format = "json"
 mapping = "cloudtrail.vrl"
 columns = ["resources.uid", "resources.type", "resources.owner.account.uid"]
 personal = ["actor.user.name", "actor.user.uid", "actor.user.uid_alt", "user.name", "user.uid", "src_endpoint.ip"]
+# Searched for one value: each data file keeps a filter of what it holds.
+index = ["actor.user.name", "actor.user.uid", "user.name", "src_endpoint.ip", "api.request.uid"]

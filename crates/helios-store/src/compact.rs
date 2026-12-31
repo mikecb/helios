@@ -181,7 +181,7 @@ pub async fn merge(
     let metadata = table.metadata();
     let iceberg_schema = metadata.current_schema().clone();
     let rolling = RollingFileWriterBuilder::new_with_default_file_size(
-        ParquetWriterBuilder::new(table::writer_properties(), iceberg_schema.clone()),
+        ParquetWriterBuilder::new(table::writer_properties(table), iceberg_schema.clone()),
         table.file_io().clone(),
         DefaultLocationGenerator::new(metadata)?,
         DefaultFileNameGenerator::new(

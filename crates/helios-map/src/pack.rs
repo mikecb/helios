@@ -27,6 +27,7 @@ use helios_types::{Format, Record, TimeBounds, valid_dataset};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+use crate::columns::{Columns, Kind};
 use crate::mapping::{Mapper, Mapping};
 
 /// When a sample is taken to have been received, unless it says.
@@ -54,6 +55,11 @@ pub struct Dataset {
     pub source: String,
     /// The columns that identify a person (DESIGN 14).
     pub personal: Vec<String>,
+    /// The columns searched for one value among very many: an address, a
+    /// user, a hash. Each data file keeps a filter of the values it holds in
+    /// them, so a search opens only the files that could hold its value
+    /// (DESIGN 8.2).
+    pub index: Vec<String>,
     /// Programs whose syslog messages belong to this dataset, by the name
     /// each gives itself. A syslog listener hears many programs on one port;
     /// this is how a message finds its mapping.
@@ -105,6 +111,8 @@ struct DatasetFile {
     columns: Vec<String>,
     #[serde(default)]
     personal: Vec<String>,
+    #[serde(default)]
+    index: Vec<String>,
     #[serde(default)]
     syslog_app: Vec<String>,
 }
@@ -205,6 +213,23 @@ impl Pack {
                     );
                 }
             }
+            for column in &d.index {
+                let found = mapping.columns().get(column);
+                let why_not = match found {
+                    None => Some("the mapping fills no such column"),
+                    Some(c) if c.kind != Kind::String => Some("only a column of text can be"),
+                    Some(_) if in_a_list(mapping.columns(), column) => {
+                        Some("a column in a list cannot be")
+                    }
+                    Some(_) => None,
+                };
+                if let Some(why_not) = why_not {
+                    bail!(
+                        "dataset {}: {column} is to be indexed, and {why_not}",
+                        d.name
+                    );
+                }
+            }
             let samples_path = dir.join("samples").join(format!("{}.json", d.name));
             let samples = match std::fs::read_to_string(&samples_path) {
                 Ok(text) => serde_json::from_str(&text)
@@ -226,6 +251,7 @@ impl Pack {
                 mapping,
                 source,
                 personal: d.personal,
+                index: d.index,
                 syslog_app: d.syslog_app,
                 samples,
                 samples_path,
@@ -426,4 +452,16 @@ fn differ(at: &str, expected: &Json, got: &Json, out: &mut Vec<String>) {
         (e, g) if e == g => {}
         (e, g) => out.push(format!("{at}: expected {e}, got {g}")),
     }
+}
+
+/// Whether the column at a dotted path is a list or lies inside one.
+fn in_a_list(columns: &Columns, path: &str) -> bool {
+    let mut upto = String::new();
+    path.split('.').any(|name| {
+        if !upto.is_empty() {
+            upto.push('.');
+        }
+        upto.push_str(name);
+        columns.get(&upto).is_some_and(|c| c.is_array)
+    })
 }
