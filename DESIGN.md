@@ -1218,6 +1218,20 @@ produces the mapping with its samples and the fields that identify a person.
 A new OCSF version is not a trigger yet, and there are no classes of derived
 event to name.
 
+*Built in step 3: detection.* It is started for a mapped dataset that has had a
+thousand records, is still being heard from, and has no detection on, after
+everything the other two roles have to do; and by a person, who may hand it a
+threat report or a rule written for another product. It reads what the dataset
+holds and what watches it, tries a rule over what is stored, and proposes it
+with its cases (12.2). Of the table's row it produces a rule with test cases
+and its replay, and for a rule from elsewhere it says which fields this
+dataset lacks. It does not produce patterns or derivations, which do not exist
+yet. Of its triggers, a technique with no detection, a Sigma release and a
+case nothing caught are not built: "a dataset nothing watches" stands in for
+the first until detections are counted against techniques. It is not gone back
+to for a week, where the others are back in a day: a mapping that is failing
+is failing now, and a dataset with no detection has been without one all along.
+
 ### 12.2 Contract
 
 An agent returns proposals, never changes (Nomos 10.2). A proposal is a definition
@@ -1232,6 +1246,13 @@ in its language, **with its tests and its effect**:
 
 The tests and the replay are run by Helios, not reported by the agent. An agent
 that says its rule works has said nothing; the replay says it.
+
+*Built in step 3, for a rule.* A proposed detection is one Sigma rule for one
+dataset, with records it fires on and records it does not. Helios adds it to a
+copy of the pack that maps the dataset and tries that pack in the process a
+proposed mapping is tried in, so the cases are read and mapped as records are;
+then replays the rule over the dataset's last seven days. The proposal keeps
+the replay whole. "Against the cases already disposed" waits for cases.
 
 ### 12.3 Autonomy
 
@@ -1270,8 +1291,24 @@ someone accepted. There is nothing in it to try. What Helios can check is that
 there is such a source, and what it has itself measured of the source is kept
 beside what is said of it.
 
-Not built: any of the third row, since there is nothing yet to except or
-disable; and who may decide, which needs people.
+*Built in step 3, for detections.* A proposed rule that is new to its pack is
+of the tier `adds`: a signal alerts nobody, which is the table's "enabled as
+signal-only". One proposed under the name of a rule the pack has replaces it,
+may lose what that rule found, and is `changes`. Accepting a proposed detection
+puts the rule in its pack and turns it on in one act, recorded as the decision
+of whoever accepted, on the replay Helios ran. With `--apply-what-only-adds`
+a rule of the tier `adds` is turned on unseen only where its replay read some
+events and found at most a thousand in any one day: a rule that fires on
+everything takes no sight away, and still costs every later reader of signals
+their attention. Disabling a detection has no tool, so no agent can do it.
+
+A proposed mapping now carries its pack's rules with it and is tried with
+them. One that would stop a rule doing as its cases say is `changes`, which is
+the second row's "alters or drops a field a detection reads", found by running
+the detections and not by reading the mapping.
+
+Not built: exceptions and lowering a severity, since there is nothing yet to
+except; and who may decide, which needs people.
 
 The person may be the problem. **Nobody decides anything on a case that names them**,
 and nobody approves an exception that would cover their own activity or that of a
@@ -1320,9 +1357,18 @@ attacker's activity is noise.
   for an agent. Helios starts a bounded number of runs a day by itself, each
   bounded in turns and time; that is the most an adversary can spend.
 
-Not built: acting for a principal, since there are none; and the proposal
-naming the records it was drawn from, beyond the samples it carries and the
-run that shows every record the agent read.
+*Built in step 3, for the detection agent.* The same holds of it. What a person
+hands it to go by, a report or somebody else's rule, is text from outside like
+any record, and reaches the model as a value under `untrusted_brief`. What a
+replay returns to a model has what senders chose (a source's name, the events)
+under such names too. The rule it writes is run by Helios over cases and over
+history before anybody reads it, and its own account of the rule is shown as
+its words.
+
+Not built: acting for a principal, since there are none; the proposal naming
+the records it was drawn from, beyond the samples it carries and the run that
+shows every record the agent read; and judging by planted attacks, which is
+the rest of step 3.
 
 ### 12.5 Evaluation
 
@@ -1699,7 +1745,10 @@ Licence: MIT, as the siblings.
    records that test them; all of a dataset's rules as one matcher, measured
    (9.1); detections turned on by a person, and their signals made on the way
    in and kept in a table (9.5, 9.6); replay of a detection over what is
-   stored, required before it is turned on (9.6).*
+   stored, required before it is turned on (9.6); proposed detections, tried
+   and replayed by Helios and turned on by being accepted, and the detection
+   agent that proposes them (12.1 to 12.4). The agent has run only against a
+   stand-in for the model. The corpus of planted attacks remains.*
 4. **Derived events.** The operators; spans, aggregates and state changes first,
    then sequences and fusion. Sigma correlations. Deviations. The `events`,
    `detections` and `series` feeds, and Horae reading them.
@@ -1798,6 +1847,10 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | What a signal carries | The event whole, as JSON, and not a pointer to it: a signal outlives its events, and an event has no identity yet (9.5) | 2026-12-31 |
 | A rule that changes | Is off until turned on again. Turning on is a decision about one text (9.6) | 2026-12-31 |
 | What a replay must show before a detection is turned on | Nothing: that there was one of this text is required, and what it found is for a person to read. A threshold would be a guess about every rule at once (9.6) | 2026-12-31 |
+| A proposed detection | One rule and its cases, added to the pack that maps its dataset. Tried in the process a mapping is tried in, then replayed over seven days. Accepting it is turning it on: one decision, not two (12.2, 12.3) | 2026-12-31 |
+| When a detection may be turned on unseen | Only where Helios is set to apply what adds, the rule replaces none, and its replay read events and found at most 1,000 in any day. A loud rule takes no sight away and is still not free (12.3) | 2026-12-31 |
+| A mapping and the rules of its pack | A proposed mapping keeps them and is tried with them. Breaking one makes it a change that waits for a person (12.3) | 2026-12-31 |
+| What a person hands an agent | Text from outside, under an `untrusted_` name, like a record. A threat report is written by somebody, and may have been written for the model (12.4) | 2026-12-31 |
 | Regular expressions in rules | Rust's, which take time in proportion to what they read. Lookaround and backreferences are not offered; a rule using them is refused (9.1) | 2026-12-31 |
 
 ## 19. Prior art and what was taken from it

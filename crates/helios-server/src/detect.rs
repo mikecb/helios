@@ -75,6 +75,9 @@ struct Known {
     detection: Arc<Detection>,
     pack: String,
     rule: helios_detect::Rule,
+    /// The rule as its file has it, and how many cases test it.
+    source: String,
+    cases: usize,
     /// The datasets here it runs on.
     runs_on: Vec<String>,
     /// The datasets here it is for and cannot run on, and why.
@@ -245,6 +248,8 @@ impl Detections {
                 detection: Arc::new(detection),
                 pack: kept.pack.clone(),
                 rule: kept.rule.rule.clone(),
+                source: kept.rule.source.clone(),
+                cases: kept.rule.cases.len(),
                 runs_on,
                 cannot,
                 signals: counts.entry(id).or_default().clone(),
@@ -369,6 +374,13 @@ impl Detections {
         let state = self.state.lock().unwrap();
         let one = state.known.iter().find(|one| one.detection.id == id)?;
         Some((one.detection.clone(), one.rule.clone()))
+    }
+
+    /// A detection's rule as its file has it, and how many cases test it.
+    pub fn text(&self, id: &str) -> Option<(String, usize)> {
+        let state = self.state.lock().unwrap();
+        let one = state.known.iter().find(|one| one.detection.id == id)?;
+        Some((one.source.clone(), one.cases))
     }
 
     /// Keeps the fact of a replay. It is on disk before this returns.

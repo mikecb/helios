@@ -25,6 +25,25 @@ use crate::pack::{Dataset, Pack, events_as_json};
 pub struct Trial {
     pub pack: String,
     pub datasets: Vec<Tried>,
+    /// How each of the pack's rules does on its own cases with these
+    /// mappings. Filled in by what runs the trial: this crate knows nothing
+    /// of rules.
+    #[serde(default)]
+    pub rules: Vec<TriedRule>,
+}
+
+/// What became of one of a pack's rules.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TriedRule {
+    /// The rule's file, without its ending: the name its detection goes by.
+    pub name: String,
+    pub title: String,
+    /// The datasets of the pack it runs on.
+    pub runs_on: Vec<String>,
+    pub cases: usize,
+    /// What is wrong with it. Empty where it compiles and every case does
+    /// as it says.
+    pub failures: Vec<String>,
 }
 
 /// What trying one dataset's mapping found.
@@ -194,6 +213,7 @@ pub fn try_pack(pack: &Pack, against: Option<&Pack>, recent: &[Record]) -> Resul
     Ok(Trial {
         pack: pack.name.clone(),
         datasets,
+        rules: Vec::new(),
     })
 }
 

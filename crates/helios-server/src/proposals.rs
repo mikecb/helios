@@ -28,6 +28,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -150,6 +151,61 @@ pub struct Proposal {
     /// For a source: what is said of it, and what Helios had measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Described>,
+    /// For a detection: the rule it is, and what it would have found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detection: Option<ProposedDetection>,
+}
+
+/// A detection as a proposal holds it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProposedDetection {
+    /// The detection it would be: its pack and its rule's name.
+    pub id: String,
+    pub name: String,
+    /// The rule's title, in its author's words.
+    pub untrusted_title: String,
+    pub severity: String,
+    pub techniques: Vec<String>,
+    /// Which text of the rule: what a replay and a decision are of.
+    pub version: String,
+    /// Whether the pack has a rule of this name, which this would replace.
+    pub replaces: bool,
+    pub cases: usize,
+    /// The event times the replay covered, in microseconds since 1970, and
+    /// when it was run.
+    pub replay_from: i64,
+    pub replay_to: i64,
+    pub replayed_at: i64,
+    pub replay_events: u64,
+    pub replay_signals: u64,
+    /// What the replay found, as Helios ran it. The proposer did not write
+    /// this.
+    pub replay: Json,
+}
+
+/// What an agent sends to propose a detection.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskedDetection {
+    /// The dataset whose pack the rule goes in.
+    pub dataset: String,
+    /// The rule's name in its pack: its file, without the ending.
+    pub name: String,
+    /// The rule, as Sigma.
+    pub rule: String,
+    pub cases: Vec<AskedCase>,
+    pub rationale: String,
+}
+
+/// A record a proposed rule must fire on, or must not.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskedCase {
+    pub name: String,
+    pub record: Json,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    pub fires: bool,
 }
 
 /// A source as a proposal describes it.
@@ -247,7 +303,15 @@ struct ManifestDataset<'a> {
     index: &'a [String],
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     syslog_app: &'a [String],
+    /// What the pack there is says of the dataset for rules: the kinds of
+    /// log it is, and the columns its fields are. A mapping proposed does
+    /// not say, so what was said stands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sigma: Option<toml::Value>,
 }
+
+/// The directory of a pack that holds its rules.
+const RULES_DIR: &str = "rules";
 
 /// The mapping's file in a proposed pack.
 const MAPPING_FILE: &str = "mapping.vrl";
@@ -255,6 +319,13 @@ const MOST_MAPPING_BYTES: usize = 64 << 10;
 const MOST_SAMPLES: usize = 50;
 const MOST_SAMPLE_BYTES: usize = 64 << 10;
 const MOST_RATIONALE_BYTES: usize = 4 << 10;
+const MOST_RULE_BYTES: usize = 16 << 10;
+const MOST_CASES: usize = 50;
+/// How far back a proposed detection is replayed.
+const REPLAY_MICROS: i64 = 7 * 86_400_000_000;
+/// The most signals in one day of its replay that a detection may have made
+/// and still be turned on without a person having looked.
+const MOST_UNSEEN_A_DAY: u64 = 1000;
 /// How many of a dataset's newest records a mapping is tried on.
 const RECENT: usize = 1000;
 /// How far back those may reach.
@@ -404,11 +475,18 @@ impl Proposals {
     /// The pack a proposal holds, as text: its manifest, its mapping and its
     /// samples with the events the trial found they become.
     pub fn pack_text(&self, proposal: &Proposal) -> Result<Json> {
+        let dir = self.settings.dir.join(&proposal.id).join("pack");
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+        if let Some(detection) = &proposal.detection {
+            let cases = read(&format!("{RULES_DIR}/{}.json", detection.name));
+            return Ok(serde_json::json!({
+                "rule": read(&format!("{RULES_DIR}/{}.yml", detection.name)),
+                "cases": serde_json::from_str::<Json>(&cases).unwrap_or(Json::Null),
+            }));
+        }
         if proposal.kind != "mapping" {
             return Ok(Json::Null);
         }
-        let dir = self.settings.dir.join(&proposal.id).join("pack");
-        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
         let samples = read(&format!("samples/{}.json", proposal.dataset));
         Ok(serde_json::json!({
             "pack.toml": read("pack.toml"),
@@ -543,6 +621,7 @@ impl Proposals {
             applied: None,
             trial: None,
             source: None,
+            detection: None,
         };
         match outcome {
             Err(why) => proposal.why = why,
@@ -555,7 +634,24 @@ impl Proposals {
                         .to_string();
                 } else {
                     let tried = tried.expect("counted above");
+                    // A rule that did as its cases say with the mapping there
+                    // is, and would not with this one, is sight taken away.
+                    let broken: Vec<String> = trial
+                        .rules
+                        .iter()
+                        .filter(|rule| !rule.failures.is_empty())
+                        .map(|rule| format!("{} ({})", rule.name, rule.failures.join("; ")))
+                        .collect();
                     let (tier, why) = match &tried.change {
+                        _ if !broken.is_empty() => (
+                            Tier::Changes,
+                            format!(
+                                "with it, {} of the pack's {} rules do not do as their cases say: {}",
+                                broken.len(),
+                                trial.rules.len(),
+                                broken.join("; ")
+                            ),
+                        ),
                         None => (
                             Tier::Adds,
                             "the dataset has no mapping, so this takes nothing away".to_string(),
@@ -741,6 +837,7 @@ impl Proposals {
                 },
                 replaces,
             }),
+            detection: None,
         };
         let said = proposal.source.as_ref().expect("set above");
         for mut older in all {
@@ -768,6 +865,280 @@ impl Proposals {
             "a description of a source was proposed"
         );
         if proposal.tier == Some(Tier::Adds) && self.settings.apply_what_only_adds {
+            let note = "it only adds sight, and Helios is set to apply such without waiting";
+            return self.decided(api, proposal, true, "helios", note).await;
+        }
+        Ok(proposal)
+    }
+
+    /// Takes a proposed detection: a rule for the pack of a dataset, with the
+    /// records that test it. Helios runs the rule over those, in the process
+    /// that tries packs, and then over what is stored of the last week, and
+    /// keeps what both found. One that does not parse, cannot run on the
+    /// dataset or does not do as its own cases say is refused with why.
+    pub(crate) async fn propose_detection(
+        &self,
+        api: &Api,
+        by: &str,
+        asked: AskedDetection,
+    ) -> Result<Proposal, Failed> {
+        let invalid = |message: String| failed("invalid_arguments", message);
+        let Some(trier) = self.settings.trier.clone() else {
+            return Err(failed(
+                "unavailable",
+                "this Helios has no program to try a pack with, so nothing can be proposed",
+            ));
+        };
+        let Some(packs) = self.settings.packs.clone() else {
+            return Err(failed(
+                "unavailable",
+                "Helios was started without a directory of packs, so a rule has no pack to go in",
+            ));
+        };
+        if !valid_dataset(&asked.dataset) {
+            return Err(invalid(
+                "a dataset's name is 1 to 64 of a-z 0-9 _ . -".into(),
+            ));
+        }
+        let name_is_plain = !asked.name.is_empty()
+            && asked.name.len() <= 64
+            && asked
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        if !name_is_plain {
+            return Err(invalid("a rule's name is 1 to 64 of a-z 0-9 _".into()));
+        }
+        if asked.rule.is_empty() || asked.rule.len() > MOST_RULE_BYTES {
+            return Err(invalid(format!("a rule is 1 to {MOST_RULE_BYTES} bytes")));
+        }
+        if asked.cases.len() < 2 || asked.cases.len() > MOST_CASES {
+            return Err(invalid(format!(
+                "a rule has 2 to {MOST_CASES} cases: at least one record it fires on and one \
+                 it does not"
+            )));
+        }
+        if asked.rationale.len() > MOST_RATIONALE_BYTES {
+            return Err(invalid("the rationale is too long".into()));
+        }
+        for case in &asked.cases {
+            let bytes = serde_json::to_vec(&case.record).map_or(0, |v| v.len());
+            if bytes > MOST_SAMPLE_BYTES || case.name.is_empty() || case.name.len() > 200 {
+                return Err(invalid(format!(
+                    "the case {:?} is too large, or has no name",
+                    case.name
+                )));
+            }
+            if let Some(format) = &case.format
+                && !["json", "syslog", "text"].contains(&format.as_str())
+            {
+                return Err(invalid("a case's format is json, syslog or text".into()));
+            }
+        }
+
+        let _one = self.one.lock().await;
+        let all = self.list().map_err(internal)?;
+        let waiting = all.iter().filter(|p| p.state == State::Waiting).count();
+        if waiting >= MOST_WAITING {
+            return Err(failed(
+                "too_many_waiting",
+                format!(
+                    "{waiting} proposals are waiting for a person; no more are taken until some are decided"
+                ),
+            ));
+        }
+        let there = {
+            let dataset = asked.dataset.clone();
+            tokio::task::spawn_blocking(move || route::pack_of(&packs, &dataset))
+                .await
+                .map_err(|e| internal(e.into()))?
+                .map_err(internal)?
+        };
+        let Some((there, datasets)) = there else {
+            return Err(failed(
+                "not_found",
+                format!(
+                    "no pack maps {}: a rule goes in the pack of a dataset that has a mapping, \
+                     and list_datasets says which those are",
+                    asked.dataset
+                ),
+            ));
+        };
+        if datasets > 1 {
+            return Err(failed(
+                "unsupported",
+                format!(
+                    "the pack {} defines {datasets} datasets; a proposal replaces a whole pack, \
+                     so this one is changed by hand",
+                    there.file_name().unwrap_or_default().to_string_lossy()
+                ),
+            ));
+        }
+
+        let id = {
+            let mut next = self.next.lock().unwrap();
+            let id = format!("p{:06}", *next);
+            *next += 1;
+            id
+        };
+        let dir = self.settings.dir.join(&id);
+        let (pack, version, replaces) = {
+            let (dir, asked) = (dir.clone(), asked.clone());
+            tokio::task::spawn_blocking(move || write_rule(&dir, &there, &asked))
+                .await
+                .map_err(|e| internal(e.into()))?
+                .map_err(internal)?
+        };
+        let outcome = self.try_out(&trier, &dir, true).await;
+        let mut proposal = Proposal {
+            id: id.clone(),
+            kind: "detection".to_string(),
+            dataset: asked.dataset.clone(),
+            pack: pack.clone(),
+            version,
+            by: by.to_string(),
+            untrusted_rationale: asked.rationale.clone(),
+            state: State::Refused,
+            tier: None,
+            why: String::new(),
+            proposed_at: now(),
+            decided_at: None,
+            decided_by: None,
+            note: None,
+            applied: None,
+            trial: None,
+            source: None,
+            detection: None,
+        };
+        // What the trial says of this rule, then the rule itself, read here
+        // only once the trial has read it within its limits.
+        let tried = outcome.and_then(|trial| {
+            let Some(rule) = trial.rules.iter().find(|rule| rule.name == asked.name) else {
+                return Err("the trial says nothing of the rule".to_string());
+            };
+            if !rule.failures.is_empty() {
+                return Err(rule.failures.join("; "));
+            }
+            let mut parsed = helios_detect::parse(&asked.rule)?;
+            if parsed.len() != 1 {
+                return Err("a proposal is of one rule".to_string());
+            }
+            Ok(parsed.remove(0))
+        });
+        let mut quiet_enough = false;
+        match tried {
+            Err(why) => proposal.why = why,
+            Ok(rule) => {
+                let detection = Arc::new(helios_detect::Detection::of(
+                    format!("{pack}/{}", asked.name),
+                    &asked.rule,
+                    &rule,
+                ));
+                let to = helios_types::now_micros();
+                let from = to - REPLAY_MICROS;
+                match crate::replay::replay(api, detection.clone(), true, &rule, from, to).await {
+                    Err(why) => {
+                        use crate::replay::NotReplayed;
+                        proposal.why = match why {
+                            NotReplayed::Cannot(why) => why,
+                            NotReplayed::Busy => "it could not be replayed just now: as many \
+                                queries are running as may. Propose it again"
+                                .to_string(),
+                            NotReplayed::OutOfTime(why) => why,
+                            NotReplayed::Failed(e) => {
+                                tracing::error!(id, error = %format!("{e:#}"), "replaying a proposed detection");
+                                "it could not be replayed: Helios failed, and has logged why"
+                                    .to_string()
+                            }
+                        };
+                    }
+                    Ok(report) => {
+                        let (_, severity) = helios_detect::signal::severity(detection.level);
+                        let busiest = report.busiest_day().map(|(day, n)| (day.to_string(), n));
+                        let (tier, mut why) = if replaces {
+                            (
+                                Tier::Changes,
+                                "the pack has a rule of this name, which this would replace: \
+                                 what that one finds and this would not is sight taken away"
+                                    .to_string(),
+                            )
+                        } else {
+                            (
+                                Tier::Adds,
+                                "it is a new detection, whose signals alert nobody, so it \
+                                 takes nothing away"
+                                    .to_string(),
+                            )
+                        };
+                        // What is turned on with nobody having looked is
+                        // something whose replay was looked at by Helios at
+                        // least: that there was something to see, and that
+                        // it did not fire on everything.
+                        match &busiest {
+                            _ if report.events == 0 => why.push_str(
+                                "; its replay read no events, so nothing is known of how often \
+                                 it would fire",
+                            ),
+                            Some((day, most)) if *most > MOST_UNSEEN_A_DAY => {
+                                why.push_str(&format!(
+                                    "; it would have made {most} signals on {day}, more than \
+                                     the {MOST_UNSEEN_A_DAY} a day a detection is turned on \
+                                     with before a person has looked"
+                                ));
+                            }
+                            _ => quiet_enough = true,
+                        }
+                        proposal.state = State::Waiting;
+                        proposal.tier = Some(tier);
+                        proposal.why = why;
+                        proposal.detection = Some(ProposedDetection {
+                            id: detection.id.clone(),
+                            name: asked.name.clone(),
+                            untrusted_title: detection.title.clone(),
+                            severity: severity.to_string(),
+                            techniques: detection.techniques.clone(),
+                            version: detection.version.clone(),
+                            replaces,
+                            cases: asked.cases.len(),
+                            replay_from: from,
+                            replay_to: to,
+                            replayed_at: to,
+                            replay_events: report.events,
+                            replay_signals: report.signals,
+                            replay: report.for_a_model(),
+                        });
+                    }
+                }
+            }
+        }
+        // One proposer has one proposal waiting for a rule: the newest.
+        if proposal.state == State::Waiting {
+            for mut older in all {
+                if older.state == State::Waiting
+                    && older.by == by
+                    && older.detection.as_ref().map(|d| &d.id)
+                        == proposal.detection.as_ref().map(|d| &d.id)
+                {
+                    older.state = State::Replaced;
+                    older.note = Some(format!("replaced by {}", proposal.id));
+                    self.save(&older).map_err(internal)?;
+                }
+            }
+        }
+        self.save(&proposal).map_err(internal)?;
+        tracing::info!(
+            id = proposal.id,
+            dataset = proposal.dataset,
+            by,
+            state = ?proposal.state,
+            tier = ?proposal.tier,
+            "a detection was proposed"
+        );
+        if proposal.state == State::Waiting
+            && proposal.tier == Some(Tier::Adds)
+            && quiet_enough
+            && self.settings.apply_what_only_adds
+        {
             let note = "it only adds sight, and Helios is set to apply such without waiting";
             return self.decided(api, proposal, true, "helios", note).await;
         }
@@ -941,6 +1312,21 @@ impl Proposals {
             }
             proposal.state = State::Accepted;
             proposal.applied = Some("now".to_string());
+            // A detection accepted is a detection turned on: the replay
+            // the proposal was judged by is the one its turning on rests on.
+            if let Some(detection) = &proposal.detection {
+                let on = turn_on(api, &proposal, detection, by).await;
+                if let Err(why) = on {
+                    tracing::error!(
+                        id = proposal.id,
+                        why,
+                        "an accepted detection was not turned on"
+                    );
+                    proposal.applied = Some(format!(
+                        "the rule is in its pack, and was not turned on: {why}"
+                    ));
+                }
+            }
         } else {
             proposal.state = State::Rejected;
         }
@@ -958,6 +1344,88 @@ impl Proposals {
         );
         Ok(proposal)
     }
+}
+
+/// Turns on a detection whose proposal was accepted, as the text that was
+/// proposed and on the replay the proposal holds.
+async fn turn_on(
+    api: &Api,
+    proposal: &Proposal,
+    detection: &ProposedDetection,
+    by: &str,
+) -> Result<(), String> {
+    let detections = &api.core.detections;
+    match detections.rule(&detection.id) {
+        Some((now, _)) if now.version == detection.version => {}
+        Some(_) => return Err("the rule in the pack is not the one proposed".to_string()),
+        None => return Err("the packs hold no such rule".to_string()),
+    }
+    detections
+        .replayed(
+            &detection.id,
+            crate::detect::Replayed {
+                version: detection.version.clone(),
+                from: detection.replay_from,
+                to: detection.replay_to,
+                events: detection.replay_events,
+                signals: detection.replay_signals,
+                by: proposal.by.clone(),
+                at: detection.replayed_at,
+            },
+        )
+        .map_err(|e| format!("{e:#}"))?;
+    // Between two segments, as any turning on is.
+    let _held = api.core.gate.lock().await;
+    let routes = api.core.routes.read().unwrap().clone();
+    let note = format!("the proposal {}", proposal.id);
+    detections
+        .decide(
+            &routes,
+            &detection.id,
+            true,
+            by,
+            &note,
+            helios_types::now_micros(),
+        )
+        .map(|_| ())
+        .map_err(|refused| match refused {
+            crate::detect::Refused::Unknown => "the packs hold no such rule".to_string(),
+            crate::detect::Refused::Cannot(why) => why,
+            crate::detect::Refused::Failed(e) => format!("{e:#}"),
+        })
+}
+
+/// Writes a proposal's pack for a proposed rule: the pack there is, and the
+/// rule with its cases among its rules. Gives the pack's name and version,
+/// and whether it had a rule of that name.
+fn write_rule(dir: &Path, there: &Path, asked: &AskedDetection) -> Result<(String, String, bool)> {
+    #[derive(Deserialize)]
+    struct Named {
+        name: String,
+        version: String,
+    }
+    let was: Named = toml::from_str(&std::fs::read_to_string(there.join("pack.toml"))?)?;
+    let pack_dir = dir.join("pack");
+    copy_dir(there, &dir.join("against"))?;
+    copy_dir(there, &pack_dir)?;
+    let rules = pack_dir.join(RULES_DIR);
+    std::fs::create_dir_all(&rules)?;
+    let mut replaces = false;
+    // A rule is one file by one name, whichever ending it had.
+    for ending in ["yml", "yaml"] {
+        let path = rules.join(format!("{}.{ending}", asked.name));
+        if path.exists() {
+            replaces = true;
+            std::fs::remove_file(path)?;
+        }
+    }
+    std::fs::write(rules.join(format!("{}.yml", asked.name)), &asked.rule)?;
+    let mut cases = serde_json::to_vec_pretty(&asked.cases)?;
+    cases.push(b'\n');
+    std::fs::write(rules.join(format!("{}.json", asked.name)), cases)?;
+    // The trial is given no records: the mapping is the one there is.
+    std::fs::write(dir.join("recent.jsonl"), b"")?;
+    Ok((was.name, was.version, replaces))
 }
 
 /// What a pack for this dataset, taking these programs' syslog messages,
@@ -1087,13 +1555,15 @@ fn write_pack(
     std::fs::create_dir_all(pack_dir.join("samples"))?;
     // A pack that takes the place of another keeps its name and is the
     // next version of it.
-    let (name, version) = match there {
+    let (name, version, sigma) = match there {
         Some((there, _)) => {
             copy_dir(there, &dir.join("against"))?;
             #[derive(Deserialize)]
             struct Named {
                 name: String,
                 version: String,
+                #[serde(default)]
+                dataset: Vec<toml::Table>,
             }
             let text = std::fs::read_to_string(there.join("pack.toml"))?;
             let was: Named = toml::from_str(&text)?;
@@ -1101,9 +1571,20 @@ fn write_pack(
                 Ok(n) => (n + 1).to_string(),
                 Err(_) => format!("{}.1", was.version),
             };
-            (was.name, version)
+            // The pack's rules are not the mapping's to drop: they go with
+            // the pack that takes this one's place, and the trial says
+            // whether each still does as its cases say.
+            if there.join(RULES_DIR).is_dir() {
+                copy_dir(&there.join(RULES_DIR), &pack_dir.join(RULES_DIR))?;
+            }
+            let sigma = was
+                .dataset
+                .iter()
+                .find(|d| d.get("name").and_then(|n| n.as_str()) == Some(&asked.dataset))
+                .and_then(|d| d.get("sigma").cloned());
+            (was.name, version, sigma)
         }
-        None => (asked.dataset.clone(), "1".to_string()),
+        None => (asked.dataset.clone(), "1".to_string(), None),
     };
     let manifest = Manifest {
         name: &name,
@@ -1118,6 +1599,7 @@ fn write_pack(
             personal: &asked.personal,
             index: &asked.index,
             syslog_app: &asked.syslog_app,
+            sigma,
         }],
     };
     std::fs::write(pack_dir.join("pack.toml"), toml::to_string(&manifest)?)?;

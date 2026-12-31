@@ -460,3 +460,10 @@ is, over the events already stored. While writing one, `helios replay --rule
 <file>` does the same for a rule that is in no pack yet: `helios rule test` says
 whether it fires on the cases written for it, and a replay says how often it
 would have fired here. The README has the rest.
+
+A rule can also be proposed, over MCP with `propose_detection`, with its cases
+in the same form as the file beside a rule. Helios tries it with this pack,
+replays it, and keeps it for a person, who by accepting it puts it here under
+`rules/` and turns it on. A proposed mapping is tried with the pack's rules
+over their cases, so a mapping that breaks a rule says so before it is
+accepted.

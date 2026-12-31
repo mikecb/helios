@@ -92,6 +92,51 @@ pub struct Sample {
     pub event: serde_json::Value,
 }
 
+impl Report {
+    /// The report as it is given to a model, and kept in a proposal an
+    /// agent may read back: what a sender chose, the names of sources and
+    /// the events themselves, under names that say so.
+    pub fn for_a_model(&self) -> serde_json::Value {
+        let mut all = serde_json::to_value(self).expect("a report is JSON");
+        let sources: Vec<serde_json::Value> = self
+            .sources
+            .iter()
+            .map(|one| {
+                serde_json::json!({
+                    "untrusted_source": one.source,
+                    "events": one.events,
+                    "signals": one.signals,
+                })
+            })
+            .collect();
+        let samples: Vec<serde_json::Value> = self
+            .samples
+            .iter()
+            .map(|one| {
+                serde_json::json!({
+                    "time": one.time,
+                    "dataset": one.dataset,
+                    "untrusted_source": one.source,
+                    "untrusted_event": one.event,
+                })
+            })
+            .collect();
+        let object = all.as_object_mut().expect("a report is an object");
+        object.remove("samples");
+        object.insert("sources".to_string(), sources.into());
+        object.insert("untrusted_samples".to_string(), samples.into());
+        all
+    }
+
+    /// The most signals it would have made in one day, and the day.
+    pub fn busiest_day(&self) -> Option<(&str, u64)> {
+        self.days
+            .iter()
+            .max_by_key(|day| day.signals)
+            .map(|day| (day.day.as_str(), day.signals))
+    }
+}
+
 /// Why a replay gave nothing.
 #[derive(Debug)]
 pub enum NotReplayed {

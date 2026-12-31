@@ -236,14 +236,17 @@ the same token as the rest:
 | `propose_mapping` | Proposes a mapping for a dataset, and gives what trying it found |
 | `get_mapping` | The mapping a dataset goes by now: its manifest and its program |
 | `propose_source` | Proposes what a source is and how much to expect of it |
+| `list_detections`, `get_detection` | The rules there are to watch with, which are on, and which datasets nothing watches; one rule's text |
+| `replay_rule` | What a rule would have found in what is stored, without keeping anything |
+| `propose_detection` | Proposes a rule with its cases, and gives what trying and replaying it found |
 | `list_proposals`, `get_proposal` | What has been proposed, and where each stands |
 
 ```json
 {"mcpServers": {"helios": {"type": "http", "url": "http://127.0.0.1:8760/mcp"}}}
 ```
 
-All but two read, and those two change nothing by themselves: see the next two
-sections.
+All but three read, and those three change nothing by themselves: see the next
+two sections.
 Each POST carries one JSON-RPC message and
 gets one JSON answer, with no session and nothing streamed, as Nomos serves its
 own tools.
@@ -321,13 +324,14 @@ down as they gave it, since Helios does not yet know one caller from another.
 
 ### Helios's own agents
 
-The tools above are for any agent. Helios can also run two of its own, which
-do the two jobs that otherwise wait for a person to notice them:
+The tools above are for any agent. Helios can also run three of its own, which
+do the jobs that otherwise wait for a person to notice them:
 
 | Agent | Started when | Proposes |
 |---|---|---|
 | `schema` | A dataset has had 50 records and has no mapping; or a mapping begins to leave records as Base Events that it used to place | A mapping, through `propose_mapping`, as above |
 | `onboarding` | A source has been heard for an hour, has sent 20 records, and nobody has said what it is | What the source is, its format, the dataset it belongs in and how many records a day to expect, through `propose_source` |
+| `detection` | A mapped dataset has had 1,000 records and no detection is on for it; or a person asks, with a threat report or a rule written for another product to go by | A Sigma rule with its cases, through `propose_detection` |
 
 They are off unless asked for, because a run sends what it reads of your logs
 to the Claude API and is paid for there:
@@ -342,11 +346,12 @@ helios serve --data-dir ./data --packs ./packs --agents
 
 Then every fifteen minutes Helios looks for such work and starts the one run
 that matters most, a failing mapping before a missing one before an unnamed
-source. Or ask for one:
+source before a dataset nothing watches. Or ask for one:
 
 ```sh
 helios agent run schema okta
 helios agent run onboarding syslog --source fw-01
+helios agent run detection sshd --brief report.txt
 helios agent list
 helios agent show a000003             # every tool it called, what it sent and was told
 helios agent roles --instructions     # what each is told and may call
@@ -354,10 +359,14 @@ helios agent roles --instructions     # what each is told and may call
 
 The schema agent is told how to write a mapping by [packs/README.md](packs/README.md)
 and the `sshd` mapping, word for word: what is wrong there is wrong in what it
-writes.
+writes. The detection agent is told the same of rules, with one of the `sshd`
+pack's and its cases. What a person hands it with `--brief` reaches the model
+as text from outside, under `untrusted_brief`, and never as part of its
+instructions.
 
 An agent decides nothing. What it proposes is tried and waits like anybody's
-proposal, under its own name (`agent:schema`, `agent:onboarding`), and it has
+proposal, under its own name (`agent:schema`, `agent:onboarding`,
+`agent:detection`), and it has
 no tool that accepts one. What it can do is fixed in the program, not in its
 instructions:
 
@@ -374,7 +383,9 @@ instructions:
 - Every run is kept whole under `<data-dir>/agents/`: the task, each call with
   its arguments and its answer, what the model said, and the tokens used.
 - Helios does not go back to the same dataset or source within a day of a run,
-  nor while a proposal for it waits.
+  nor while a proposal for it waits. It goes back to a dataset nothing watches
+  after a week: a run that proposed nothing has said there was nothing sound
+  to propose, and asking daily would not change that.
 
 A description of a source is a proposal of the kind `source`. There is no
 program in it to try, so what Helios checks is that there is such a source, and
@@ -598,11 +609,49 @@ found after the event's hour has been removed.
 `GET /v1/detections` lists them; `POST /v1/detections/{pack}/{rule}/enable` and
 `/disable` take `{"by": "who", "note": "why"}`.
 
+**A proposed detection.** A rule need not be put in its pack by hand. Whoever
+may call the tools proposes one for a dataset with `propose_detection`: the
+rule, and records it should and should not fire on. Helios then does what a
+person would have done:
+
+1. The pack as it is, with the rule added, is tried in a process of its own.
+   A rule that cannot be read, cannot run on its dataset, or does not do as
+   its own cases say is refused with the reason, and no person sees it.
+2. It is replayed over the dataset's last seven days.
+3. The proposal waits with the rule, the cases and the replay:
+
+```sh
+helios proposal show p000004
+helios proposal accept p000004 --by sam --note "read the replay"
+```
+
+Accepting puts the rule and its cases in the pack and turns the detection on,
+on the replay the proposal holds, as the decision of whoever accepted. A rule
+proposed under the name of one the pack already has would replace it, which
+may lose what the old one found: such a proposal is of the tier `changes` and
+always waits. A new rule is `adds`, since a signal tells nobody; with
+`--apply-what-only-adds` it is turned on without waiting where its replay read
+some events and would have made no more than 1,000 signals in any day of them.
+A rule that fires more often than that, or one replayed over nothing, waits
+for a person whatever Helios is set to.
+
+A proposed mapping is held to the pack's rules too. They are tried with it,
+over their own cases, and a mapping that would stop one doing as its cases say
+is of the tier `changes` and says which.
+
 ### What it does not do yet
 
 - A replay is of one detection, takes ten minutes at most, and is not kept
   beyond its counts. It cannot yet be run over a derivation (there are none).
-- Nothing weighs a replay. A person reads it and decides.
+- Nothing weighs a replay but the one count that lets a new rule be turned on
+  unseen. A person reads it and decides.
+- A proposed detection is one Sigma rule for one dataset, in the pack that
+  maps it. There is no corpus of planted attacks yet, so a rule that replaces
+  another is not judged on what it would miss: it waits for a person, who is
+  told only that it replaces one.
+- The detection agent is not started by a technique nothing watches, a Sigma
+  release or a case no detection caught (DESIGN 12.1): there are no cases, and
+  Helios does not yet know which techniques its detections cover between them.
 - A signal names no entities, so signals do not accumulate on anything, and
   there are no alerts or cases (DESIGN 9.5).
 - A detection that fires on everything writes a signal for everything. Nothing
@@ -614,8 +663,8 @@ found after the event's hour has been removed.
   range. `has_word` and a column's whole value are what the indexes answer.
 - The word filters are asked a file at a time. At millions of files they will
   need a summary for each hour or day, asked first (DESIGN 8.2).
-- A proposal replaces a whole pack of one dataset. A pack that defines
-  several is changed by hand.
+- A proposal is for a pack of one dataset. A pack that defines several is
+  changed by hand.
 - The agents have been run only against a stand-in for the Claude API. How
   good a mapping a model writes with these tools, and what a run costs, are
   not measured: DESIGN 12.5's scenarios are not built.

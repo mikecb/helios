@@ -133,7 +133,24 @@ fn tried(args: &Try) -> Result<helios_map::Trial> {
         Some(path) => read_records(path)?,
         None => Vec::new(),
     };
-    helios_map::try_pack(&pack, against.as_ref(), &recent)
+    let mut trial = helios_map::try_pack(&pack, against.as_ref(), &recent)?;
+    // The pack's rules, each over its own cases as these mappings make
+    // them: a mapping that moves a field a rule reads shows here.
+    let kept = helios_detect::pack::load(&pack).map_err(|why| anyhow!(why))?;
+    trial.rules = helios_detect::pack::test(&pack, &kept)
+        .into_iter()
+        .map(|result| helios_map::TriedRule {
+            name: std::path::Path::new(&result.file)
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| result.file.clone()),
+            title: result.title,
+            runs_on: result.runs_on.into_iter().map(|(name, _)| name).collect(),
+            cases: result.cases,
+            failures: result.failures,
+        })
+        .collect();
+    Ok(trial)
 }
 
 fn measure(args: Measure) -> Result<()> {
