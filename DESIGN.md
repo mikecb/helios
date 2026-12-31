@@ -706,11 +706,49 @@ data. In between:
   reader, which asks filters only of top-level columns, and most of what is
   searched in OCSF lies inside an object (`src_endpoint.ip`). Only text is
   indexed, and nothing inside a list.
-- A token filter per file over chosen text columns, kept as a Puffin file beside the
-  table, so a search for a rare value opens only the files that can hold it. This is
-  the LogScale and Scanner approach, and the default. At a year of 20 TB a day there
-  are about three million files (8.4), so the filters are themselves summarized per
-  partition and a search opens the summaries first.
+- A token filter per file over the record as it came, kept as a Puffin file beside
+  the table, so a search for a rare value opens only the files that can hold it.
+  This is the LogScale and Scanner approach, and the default. *Built in step 2,
+  without the summaries.* `has_word(raw, 'needle')` finds text that begins and
+  ends where words do, a word being a run of letters and digits, in either case.
+  The filter holds each word of two bytes or more and each two words joined by
+  one of `. - _ : @ /`, in lower case; a needle can be in a file only if all of
+  its own words and joined pairs are, so the filter is never wrong in the
+  direction that loses rows, and that is a property test and a fuzz target. The
+  pairs are what tell `10.0.3.7` from the `10`, `0`, `3` and `7` every file has.
+  It is a split-block bloom filter: blocks of eight 32-bit words, a key setting
+  one bit in each word of one block, which XXH3 of the key chooses. It is not
+  Parquet's own filter, though it is the same kind, for two reasons that both
+  showed in measurement. A search must not read the filter, which runs to
+  megabytes a file: with a power of two of blocks and nothing else in the blob,
+  it reads the 32 bytes each key lies in. And making the filter must cost little
+  beside parsing the record: each key is hashed once, and a hash met a moment
+  ago (the words every record has) is passed over. The filter is made with room
+  for the text it is given, then folded in half for as long as it still says
+  "perhaps" of no more than one absent key in a hundred. It is written before
+  the commit that adds its data file, synced with it, made again by compaction
+  for the file compaction writes, and removed with its data file. A file without
+  one is read. No pack setting chooses the column: it is always the record, `raw`
+  or `raw_data`.
+
+  Its size goes with the distinct words in the file, about eleven bits each.
+  Records with an id of their own in each cost most: see the measurements in the
+  README. A filter is given room for at most 32 million keys (64 MB while it is
+  made); a file with more gets one that says "perhaps" more often.
+
+  Words and not substrings, because a filter of trigrams, which is what answers
+  `LIKE '%…%'`, is several times the size and says "perhaps" far more often for
+  short needles, and what is searched for in logs is nearly always a whole name,
+  address, hash or id. `LIKE` keeps working by reading the rows.
+
+  The filter is a file beside the data file and not a statistic of the snapshot
+  (where Iceberg puts Puffin files of its own), because a snapshot's statistics
+  describe the table as a whole and are rewritten whole, while these belong to
+  one data file each and must live and die with it.
+
+  Still to come: at a year of 20 TB a day there are about three million files
+  (8.4), so the filters are themselves to be summarized per partition and a
+  search will open the summaries first.
 - An optional full-text index per file (tantivy) for datasets where phrase search
   matters. Off unless the dataset asks for it.
 - The edge summaries (7), which are an index over entities.
@@ -1453,9 +1491,9 @@ Licence: MIT, as the siblings.
    to (8.1); stepping a table back from a commit that a power cut kept off the
    disk (16); compaction of an hour's small files, by a commit Helios writes
    itself and PyIceberg checks (8.1, 16); bloom filters on the columns a pack
-   names, asked before a file is opened (8.2). Next: the token filter for words
-   inside text; then coverage; and last the MCP tools, proposals and the two
-   agents, which need all of it to act on.*
+   names, asked before a file is opened (8.2); a filter of words beside every
+   data file and `has_word` to search by it (8.2). Next: coverage; and last the
+   MCP tools, proposals and the two agents, which need all of it to act on.*
 3. **Rules.** Sigma single-event rules, the combined matcher, signals, replay. The
    detection agent, and the corpus of planted attacks.
 4. **Derived events.** The operators; spans, aggregates and state changes first,
@@ -1534,6 +1572,7 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Reading committed files | Iceberg chooses the files and DataFusion's Parquet reader reads them, matching columns by name. Iceberg's Rust reader cannot read a file older than a column inside an object (8.1) | 2026-12-31 |
 | A commit that did not reach the disk | Found at start by checking each table's newest commit, and stepped back to the newest whole one for the log to replay. Only when the log holds what the dropped commit covered; otherwise the table is left as found, said to be damaged, and Helios starts all the same, since a SIEM that will not take records is worse than one with a table it cannot read (16) | 2026-12-31 |
 | Compaction | An hour at a time, once it has settled: its small files read in commit order and written as one, by a `replace` commit Helios writes itself, since the Rust library has none. Manifests are merged in the same commit. Checked in CI by PyIceberg reading every snapshot (8.1, 16) | 2026-12-31 |
+| Word index | A bloom filter of words and joined pairs beside each data file, over the record as it came; `has_word` searches by it. Words and not substrings; a file of its own and not a snapshot statistic; Helios's own layout so that a search reads a block and not the filter (8.2) | 2026-12-31 |
 | Value index | Parquet bloom filters on the columns a pack names, text only and outside lists; asked by Helios itself for `=` and `IN`, since the Parquet reader does not ask them of columns inside objects (8.2) | 2026-12-31 |
 | Snapshots | Kept six hours after being replaced, and the newest two always. A reader has that long; a table's metadata stops growing (8.1) | 2026-12-31 |
 | Removing files | Only on certain knowledge: of a kind Helios writes, in the table's directory, over an hour old, named by nothing kept; and not at all unless every manifest was read and every file named is present (8.1) | 2026-12-31 |

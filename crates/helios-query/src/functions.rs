@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use datafusion::arrow::array::{Array, ArrayRef, AsArray, StringBuilder};
+use datafusion::arrow::array::{Array, ArrayRef, AsArray, BooleanArray, StringBuilder};
 use datafusion::arrow::datatypes::DataType;
 use datafusion::common::cast::as_string_array;
 use datafusion::logical_expr::{ColumnarValue, ScalarUDF, Volatility, create_udf};
@@ -35,6 +35,42 @@ pub fn json_get() -> ScalarUDF {
                 }
             }
             Ok(ColumnarValue::Array(Arc::new(out.finish()) as ArrayRef))
+        }),
+    )
+}
+
+/// `has_word(text, 'needle')`: whether the text holds the needle, beginning
+/// and ending where words do. `has_word(raw, 'mallory')` is true of
+/// `for mallory from` and of `user=Mallory`, and not of `mallory2`;
+/// `has_word(raw, '10.0.0.7')` is not true of `110.0.0.7` or `10.0.0.70`.
+/// Letters match in either case. Null where the text is.
+///
+/// It is the search to use for a value that is somewhere in a record and in
+/// no column. Every data file has a filter of the words in its records, so
+/// only the files that could hold the needle are opened; `LIKE '%needle%'`
+/// asks for the needle inside longer words too, which no such filter can
+/// answer, and reads every row.
+pub fn has_word() -> ScalarUDF {
+    create_udf(
+        "has_word",
+        vec![DataType::Utf8, DataType::Utf8],
+        DataType::Boolean,
+        Volatility::Immutable,
+        Arc::new(|args: &[ColumnarValue]| {
+            let arrays = ColumnarValue::values_to_arrays(args)?;
+            let texts = as_string_array(&arrays[0])?;
+            let needles = arrays[1].as_string::<i32>();
+            let found: BooleanArray = (0..texts.len())
+                .map(|i| {
+                    (texts.is_valid(i) && needles.is_valid(i)).then(|| {
+                        helios_store::words::has_word(
+                            texts.value(i).as_bytes(),
+                            needles.value(i).as_bytes(),
+                        )
+                    })
+                })
+                .collect();
+            Ok(ColumnarValue::Array(Arc::new(found) as ArrayRef))
         }),
     )
 }

@@ -65,6 +65,9 @@ pub struct Needle {
 pub struct Skipped {
     pub asked: AtomicU64,
     pub skipped: AtomicU64,
+    /// The same for the filters of words (`words`).
+    pub words_asked: AtomicU64,
+    pub words_skipped: AtomicU64,
 }
 
 /// Whether the data file at `location` could hold a row that has, for every

@@ -112,3 +112,10 @@ path = "fuzz_targets/otlp_logs.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "word_filter"
+path = "fuzz_targets/word_filter.rs"
+test = false
+doc = false
+bench = false

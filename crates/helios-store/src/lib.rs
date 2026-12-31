@@ -21,6 +21,7 @@ mod manifests;
 mod recover;
 mod table;
 mod tidy;
+pub mod words;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -485,15 +486,33 @@ impl Store {
         let sorted = tokio::task::spawn_blocking(move || batch::sort_for_write(&schema, &batches))
             .await?
             .context("sorting the buffer")?;
+        // The words of each hour's records, for the filter kept beside
+        // each file (`words`). They are made while the files are written:
+        // each is the work of one core, and a flush is what ingest waits on.
+        let filters = words::column(&table).map(|column| {
+            let rows = sorted.clone();
+            tokio::task::spawn_blocking(move || words::by_hour(&rows, column))
+        });
         let files = table::write_files(&table, sorted)
             .await
             .context("writing data files")?;
+        let filters = match filters {
+            Some(made) => made.await?.context("making the word filters")?,
+            None => HashMap::new(),
+        };
         let bytes = files.iter().map(|f| f.file_size_in_bytes()).sum();
         let count = files.len();
-        let data_paths: Vec<PathBuf> = files
+        let mut data_paths: Vec<PathBuf> = files
             .iter()
             .map(|f| table::local_path(f.file_path()))
             .collect();
+        // Written before the commit and synced with it. One that is there
+        // without its data file is removed with other files nothing needs.
+        data_paths.extend(
+            words::write(&table, &files, &filters)
+                .await
+                .context("writing word filters")?,
+        );
 
         let committed = match table::commit(self.catalog.as_ref(), &table, files, wal_seq).await {
             Ok(committed) => committed,
@@ -694,7 +713,7 @@ impl Store {
             skip.insert(hour);
             let bytes_in: u64 = inputs.iter().map(|f| f.bytes).sum();
             *budget = budget.saturating_sub(bytes_in);
-            let outputs = compact::merge(&table, &schema, hour, &inputs).await?;
+            let (outputs, beside) = compact::merge(&table, &schema, hour, &inputs).await?;
 
             // Flushes have gone on meanwhile, so the commit is made on the
             // table as it is now. Only compaction takes files out of a
@@ -717,7 +736,11 @@ impl Store {
             let row = recover::CatalogRow::new(&self.db, self.catalog_name, current.identifier());
             let replaced = {
                 let mut manifests = self.manifests.lock().await;
-                compact::replace(&row, &current, &dir, &inputs, outputs, &mut manifests)
+                let new = compact::New {
+                    files: outputs,
+                    beside,
+                };
+                compact::replace(&row, &current, &dir, &inputs, new, &mut manifests)
                     .await
                     .with_context(|| format!("replacing the files of hour {hour}"))
             };

@@ -21,6 +21,36 @@ pub fn needles(filters: &[Expr]) -> Vec<Needle> {
     found
 }
 
+/// The words a row's record must hold: each `has_word(column, 'text')`
+/// among the filters, as the column and the text.
+pub fn words(filters: &[Expr]) -> Vec<(String, String)> {
+    fn collect(filter: &Expr, found: &mut Vec<(String, String)>) {
+        match filter {
+            Expr::BinaryExpr(BinaryExpr {
+                left,
+                op: Operator::And,
+                right,
+            }) => {
+                collect(left, found);
+                collect(right, found);
+            }
+            Expr::ScalarFunction(function) if function.name() == "has_word" => {
+                if let [of, needle] = &function.args[..]
+                    && let (Some(column), Some(needle)) = (column(of), text(needle))
+                {
+                    found.push((column, needle));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for filter in filters {
+        collect(filter, &mut found);
+    }
+    found
+}
+
 fn collect(filter: &Expr, found: &mut Vec<Needle>) {
     match filter {
         Expr::BinaryExpr(BinaryExpr { left, op, right }) => match op {

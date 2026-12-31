@@ -66,6 +66,7 @@ async fn context(store: &Store, events: &Fields, limits: &Limits) -> Result<Sess
     }
     let ctx = SessionContext::new_with_config_rt(config, runtime.build_arc()?);
     ctx.register_udf(functions::json_get());
+    ctx.register_udf(functions::has_word());
 
     // Each table's two halves, kept out of the way of the names queries use.
     let parts = Arc::new(MemorySchemaProvider::new());

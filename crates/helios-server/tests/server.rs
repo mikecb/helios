@@ -730,6 +730,21 @@ async fn records_of_a_dataset_with_a_mapping_become_events_in_its_table() {
     client.post("/v1/flush", "").send().await.unwrap();
     check(Client::new(&server)).await;
     assert_eq!(client.stats().await["wal_segments"], 0);
+
+    // A word of a record finds it, in an event or in a record kept as it
+    // came, and a word no record has opens no file.
+    let who = client
+        .query("SELECT \"user\".name AS who FROM sshd WHERE has_word(raw_data, '10.0.0.5')")
+        .await;
+    assert_eq!(who.len(), 1);
+    assert_eq!(who[0]["who"], "jo");
+    assert_eq!(client.count("WHERE has_word(raw, 'cron')").await, 1);
+    let before = client.stats().await;
+    assert_eq!(client.count("WHERE has_word(raw, 'mallory')").await, 0);
+    let after = client.stats().await;
+    let moved = |name: &str| after[name].as_u64().unwrap() - before[name].as_u64().unwrap();
+    assert!(moved("word_files_asked") >= 1);
+    assert_eq!(moved("word_files_asked"), moved("word_files_skipped"));
     server.shutdown().await.unwrap();
     let server = start(with_packs(dir.path())).await.unwrap();
     check(Client::new(&server)).await;

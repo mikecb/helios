@@ -360,6 +360,10 @@ pub async fn run(args: Bench) -> Result<()> {
                 ),
             ),
             (
+                "needle, as a word",
+                format!("SELECT raw_data FROM sshd WHERE has_word(raw_data, '{needle}')"),
+            ),
+            (
                 "needle, in the text",
                 format!("SELECT raw_data FROM sshd WHERE raw_data LIKE '%{needle}%'"),
             ),
@@ -388,6 +392,10 @@ pub async fn run(args: Bench) -> Result<()> {
         ]
     } else {
         vec![
+            (
+                "needle, a word",
+                format!("SELECT raw FROM records WHERE has_word(raw, '{needle}')"),
+            ),
             (
                 "needle, anywhere",
                 format!("SELECT raw FROM records WHERE raw LIKE '%{needle}%'"),

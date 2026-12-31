@@ -140,6 +140,39 @@ the filters of the files it makes. `index_files_asked` and `index_files_skipped`
 `/v1/stats` say how much is being saved. The filters are part of the Parquet file,
 so any engine that reads Parquet can use them too.
 
+### Finding a word
+
+Most of what a log says is in no column: it is somewhere in the text of the
+record. `has_word` searches there.
+
+```sql
+SELECT time, raw FROM records WHERE has_word(raw, '203.0.113.7')
+SELECT time, "user".name FROM sshd WHERE has_word(raw_data, 'invalid user')
+```
+
+It finds text that begins and ends where words do, a word being a run of letters
+and digits. `mallory` is found in `for mallory from` and in `user=Mallory`, and
+not in `mallory2`; `10.0.0.7` is not found in `110.0.0.7` or `10.0.0.70`. Letters
+match in either case.
+
+Beside every data file Helios keeps a filter of the words in its records, and of
+each two words joined by a single `.`, `-`, `_`, `:`, `@` or `/`, so that an
+address or a host name is told from its parts, which every file has. A file is
+opened only if its filter says every word and joined pair of the search could be
+there. Nothing is named in a pack for this: the record as it came is always
+covered (`raw` in `records`, `raw_data` in an event table).
+
+`raw LIKE '%mallory%'` still works and still reads every row in the time range,
+because it also asks for `mallory` inside longer words, which a filter of words
+cannot answer. Use `has_word` when the thing sought is a whole name, address, id
+or phrase, which is nearly always.
+
+The filters are Puffin files, Iceberg's format for such things, under the table's
+`index/` directory. A search reads 32 bytes of one for each word it asks about,
+never the whole filter. They are Helios's own: another engine reading the table
+does not see them and loses nothing but the speed. `word_files_asked` and
+`word_files_skipped` in `/v1/stats` say how much is being saved.
+
 ### Keeping it small
 
 Every flush writes a file for each hour of event time it holds, so an hour of a
@@ -218,8 +251,10 @@ syslog in. A pack that does not load stops Helios starting, and says why.
 
 - Compaction merges files and does not sort across them. Rows stay in the order
   they were committed, which is nearly the order of their times.
-- A search for a word somewhere in a record's text (`raw LIKE '%…%'`) still reads
-  every row in the time range. Only a column's whole value is indexed so far.
+- A search for part of a word (`raw LIKE '%allor%'`) reads every row in the time
+  range. `has_word` and a column's whole value are what the indexes answer.
+- The word filters are asked a file at a time. At millions of files they will
+  need a summary for each hour or day, asked first (DESIGN 8.2).
 - Records that arrived before their dataset had a pack are not made events
   afterwards.
 - `events` has only the columns every event has. Asking every source at once for
@@ -252,7 +287,8 @@ same one; `rustup` fetches it on first use.
 
 Everything that reads bytes from outside (the parsers, the syslog and HTTP framing,
 the write-ahead log's reader, `json_get`, and the records a mapping is run on) is
-also fuzzed, briefly on each pull
+also fuzzed, and so is the filter of words, which is trusted to say what a file
+does not hold, briefly on each pull
 request and for longer every night. [fuzz/README.md](fuzz/README.md) says what each
 target checks and how to run one:
 
@@ -316,6 +352,28 @@ builder or the flush; not yet profiled), not by the machine.
   the difference between one run and the next. With one file in 37 to open, this
   is the least it will ever save: the gain is in proportion to the files left
   shut.
+- **Finding a word.** The same 4 million `sshd` events, and 4 million JSON
+  records of 480 bytes kept as they came, each with ids of its own. One file
+  holds the needle. Two runs of each, against the same build without the
+  filters:
+
+  | | `sshd` events | JSON records |
+  |---|---|---|
+  | `has_word(…, needle)` | 21 to 34 ms | 126 to 132 ms |
+  | `LIKE '%needle%'` | 169 to 192 ms | 517 to 576 ms |
+  | A word no file has | 10 to 14 ms | 6 to 9 ms |
+  | Filters, beside the Parquet | 8.7 MB beside 200 MB | 53 to 60 MB beside 316 MB |
+  | Filters, as a share of what was sent | 2% | 3% |
+  | Ingest, records a second | 151,000 and 159,000 (149,000 and 153,000 without) | 227,000 and 229,000 (227,000 and 229,000 without) |
+  | Server CPU for the run | 81 and 84 core-seconds (82 and 84 without) | 28.7 and 28.6 (22.9 and 23.6 without) |
+
+  What is left of a search is reading the one file. The filters are made on
+  another core while a flush writes its Parquet, so they do not slow ingest
+  while a core is free; what they cost is CPU, a quarter more for the JSON
+  records, where every record brings some ten words no other has, and nothing I
+  could measure for the `sshd` lines. A core makes filters of about 290 MB of
+  such JSON a second. Their size goes with the distinct words: about eleven bits
+  each.
 - **Reaching into JSON.** A filter on two `json_get` calls takes 3.5 s over 5 million
   records, six times the cost of the string search, since each call parses the
   record. This is what a schema is for: the same question of 2 million mapped
