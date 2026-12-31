@@ -47,6 +47,9 @@ pub struct Target {
     pub apps: Vec<String>,
     /// The columns its data files keep filters for.
     pub index: Vec<String>,
+    /// The dataset as rules are compiled against it: the kinds of log it
+    /// is, and the columns its table has.
+    pub sigma: helios_detect::Dataset,
     pub counts: Arc<Counts>,
 }
 
@@ -140,6 +143,23 @@ pub struct Wanted {
     /// for. Unlike `apps` this changes nothing about where a record goes, so
     /// a pack's word is taken at once.
     pub index: Vec<String>,
+    /// What rules are told of the dataset. Its columns are the mapping's
+    /// here, and the table's once it has one.
+    pub sigma: helios_detect::Dataset,
+}
+
+/// A rule some pack has.
+#[derive(Clone)]
+pub struct KeptRule {
+    pub pack: String,
+    pub rule: helios_detect::PackRule,
+}
+
+/// What the packs hold.
+#[derive(Default)]
+pub struct Packs {
+    pub wanted: Vec<Wanted>,
+    pub rules: Vec<KeptRule>,
 }
 
 impl Wanted {
@@ -191,7 +211,7 @@ pub fn pack_of(dir: &Path, dataset: &str) -> Result<Option<(std::path::PathBuf, 
 /// Loads every pack under `dir`: each directory in it that holds a
 /// `pack.toml`. These are mappings whoever runs Helios put there, which is
 /// what makes them approved (DESIGN 5.2).
-pub fn load_packs(dir: &Path) -> Result<Vec<Wanted>> {
+pub fn load_packs(dir: &Path) -> Result<Packs> {
     let mut dirs = Vec::new();
     for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let entry = entry?;
@@ -218,8 +238,15 @@ pub fn load_packs(dir: &Path) -> Result<Vec<Wanted>> {
         .map_err(|_| anyhow!("compiling the mappings panicked"))??;
 
     let mut wanted: Vec<Wanted> = Vec::new();
+    let mut rules = Vec::new();
     let mut tables: HashMap<String, String> = HashMap::new();
     for pack in packs {
+        let kept = helios_detect::pack::load(&pack)
+            .map_err(|why| anyhow!("the rules of the pack {}: {why}", pack.name))?;
+        rules.extend(kept.into_iter().map(|rule| KeptRule {
+            pack: pack.name.clone(),
+            rule,
+        }));
         for dataset in pack.datasets {
             let table = table_name(&dataset.name);
             if RESERVED.contains(&table.as_str()) {
@@ -239,6 +266,7 @@ pub fn load_packs(dir: &Path) -> Result<Vec<Wanted>> {
                 tracing::warn!(pack = pack.name, dataset = dataset.name, "{warning}");
             }
             wanted.push(Wanted {
+                sigma: helios_detect::pack::dataset(&dataset),
                 dataset: dataset.name,
                 format: dataset.format,
                 mapping: Arc::new(dataset.mapping),
@@ -247,7 +275,7 @@ pub fn load_packs(dir: &Path) -> Result<Vec<Wanted>> {
             });
         }
     }
-    Ok(wanted)
+    Ok(Packs { wanted, rules })
 }
 
 /// Whether the tables there are differ from the ones wanted in where records
@@ -312,6 +340,16 @@ pub async fn of_tables(store: &Store, wanted: &[Wanted]) -> Result<Routes> {
                 );
                 let ocsf = was.unwrap_or_else(|| helios_ocsf::CURRENT.to_string());
                 Wanted {
+                    // No pack says what kind of log this is any more. A rule
+                    // written for the dataset by name still runs on it.
+                    sigma: helios_detect::Dataset {
+                        name: dataset.clone(),
+                        logsources: Vec::new(),
+                        fields: BTreeMap::new(),
+                        columns: Fields::empty(),
+                        raw_column: helios_detect::pack::RAW_COLUMN.to_string(),
+                        json: false,
+                    },
                     dataset,
                     format: None,
                     mapping: Arc::new(Mapping::base_events(&ocsf).map_err(|e| anyhow!(e))?),
@@ -346,6 +384,10 @@ pub async fn of_packs(store: &Store, before: &Routes, wanted: &[Wanted]) -> Resu
             index: match wanted.iter().find(|w| w.dataset == was.dataset) {
                 Some(w) => w.index.clone(),
                 None => was.index.clone(),
+            },
+            sigma: match wanted.iter().find(|w| w.dataset == was.dataset) {
+                Some(w) => w.sigma.clone(),
+                None => was.sigma.clone(),
             },
         };
         let counts = was.counts.clone();
@@ -384,7 +426,10 @@ async fn target(
         .ensure_table(table, &wanted.dataset, &fields, properties)
         .await
         .with_context(|| format!("the table for the dataset {}", wanted.dataset))?;
+    let mut sigma = wanted.sigma;
+    sigma.columns = schema.fields().clone();
     Ok(Target {
+        sigma,
         table: table.to_string(),
         dataset: wanted.dataset,
         format: wanted.format,

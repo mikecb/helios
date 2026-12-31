@@ -2059,3 +2059,281 @@ async fn an_agent_asks_through_the_model_context_protocol() {
     assert_eq!(client.mcp(ping).await.1["result"], json!({}));
     server.shutdown().await.unwrap();
 }
+
+impl Client {
+    async fn get(&self, path: &str) -> Value {
+        let mut request = self.http.get(format!("{}{path}", self.base));
+        if let Some(token) = &self.token {
+            request = request.bearer_auth(token);
+        }
+        request.send().await.unwrap().json().await.unwrap()
+    }
+
+    /// Turns a detection on or off, and says what came back.
+    async fn switch(&self, id: &str, on: bool) -> (reqwest::StatusCode, Value) {
+        let path = format!(
+            "/v1/detections/{id}/{}",
+            if on { "enable" } else { "disable" }
+        );
+        let response = self
+            .post(&path, r#"{"by":"ada","note":"trying it"}"#)
+            .send()
+            .await
+            .unwrap();
+        (response.status(), response.json().await.unwrap())
+    }
+
+    async fn wait_for_signals(&self, n: i64) {
+        for _ in 0..200 {
+            if self.count_in("signals").await == n {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!(
+            "expected {n} signals, found {}",
+            self.count_in("signals").await
+        );
+    }
+}
+
+const ROOT_IN: &str = "<38>Dec 31 03:00:09 web-1 sshd[815]: Accepted password for root from 203.0.113.9 port 4243 ssh2";
+
+#[tokio::test]
+async fn a_detection_that_is_on_makes_signals_of_events_as_they_arrive() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+
+    // The packs' rules are there, and none runs until someone says so.
+    let listed = client.get("/v1/detections").await;
+    let listed = listed["detections"].as_array().unwrap();
+    let one = listed
+        .iter()
+        .find(|one| one["id"] == "sshd/root_login_accepted")
+        .unwrap_or_else(|| panic!("{listed:?}"));
+    assert_eq!(one["enabled"], false);
+    assert_eq!(one["runs_on"], serde_json::json!(["sshd"]));
+    assert_eq!(one["severity"], "Medium");
+    assert_eq!(one["decided"], Value::Null);
+    assert!(listed.iter().all(|one| one["enabled"] == false));
+    client.syslog(&server, &[ROOT_IN]).await;
+    client.wait_for_counts(1, 0).await;
+    assert_eq!(client.count_in("signals").await, 0);
+
+    let (status, said) = client.switch("sshd/root_login_accepted", true).await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(said["enabled"], true);
+    assert_eq!(said["decided"]["by"], "ada");
+    // What came before it was on is not looked at again: that is a replay.
+    client
+        .syslog(&server, &[ACCEPTED, ROOT_IN, FAILED, CRON])
+        .await;
+    client.wait_for_counts(4, 1).await;
+    client.wait_for_signals(1).await;
+
+    let signals = client
+        .query(
+            "SELECT detection, title, version, kind, severity, severity_id, techniques, \
+             dataset, source, event, time, detected_at FROM signals",
+        )
+        .await;
+    let signal = &signals[0];
+    assert_eq!(signal["detection"], "sshd/root_login_accepted");
+    assert_eq!(signal["kind"], "rule");
+    assert_eq!(signal["severity"], "Medium");
+    assert_eq!(signal["severity_id"], 3);
+    assert_eq!(signal["dataset"], "sshd");
+    assert_eq!(signal["version"], one["version"]);
+    assert_eq!(signal["techniques"], one["techniques"]);
+    assert!(!one["techniques"].as_array().unwrap().is_empty());
+    // The event is carried whole, as what the mapping made of the line.
+    let event: Value = serde_json::from_str(signal["event"].as_str().unwrap()).unwrap();
+    assert_eq!(event["user"]["name"], "root");
+    assert_eq!(event["src_endpoint"]["ip"], "203.0.113.9");
+    assert!(
+        event["raw_data"]
+            .as_str()
+            .unwrap()
+            .contains("Accepted password for root")
+    );
+    // A signal is at its event's time, and says when it was found.
+    let times = client
+        .query(
+            "SELECT s.time = e.time AS same, s.detected_at > s.time AS after \
+             FROM signals s, sshd e WHERE e.\"user\".name = 'root' AND e.status_id = 1 \
+             ORDER BY e.time DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(times[0]["same"], true, "{times:?}");
+
+    // It is counted, and the table of detections says the same as the list.
+    assert_eq!(client.stats().await["signals"], 1);
+    let rows = client
+        .query(
+            "SELECT detection, enabled, decided_by, signals, runs_on FROM detections WHERE enabled",
+        )
+        .await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["detection"], "sshd/root_login_accepted");
+    assert_eq!(rows[0]["decided_by"], "ada");
+    assert_eq!(rows[0]["signals"], 1);
+
+    // Signals are flushed with everything else, and what is on stays on.
+    client.post("/v1/flush", "").send().await.unwrap();
+    server.shutdown().await.unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    assert_eq!(client.count_in("signals").await, 1);
+    client.syslog(&server, &[ROOT_IN]).await;
+    client.wait_for_signals(2).await;
+
+    // Off again, and nothing more is made.
+    let (status, said) = client.switch("sshd/root_login_accepted", false).await;
+    assert_eq!(
+        (status.as_u16(), &said["enabled"]),
+        (200, &Value::Bool(false))
+    );
+    client.syslog(&server, &[ROOT_IN]).await;
+    client.wait_for_counts(6, 1).await;
+    assert_eq!(client.count_in("signals").await, 2);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_crash_loses_no_signal_and_makes_none_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    let (status, _) = client.switch("sshd/root_login_accepted", true).await;
+    assert_eq!(status, 200);
+
+    // Acknowledged, in the log, never flushed: an event and its signal.
+    client.syslog(&server, &[ROOT_IN, ACCEPTED]).await;
+    client.wait_for_counts(2, 0).await;
+    client.wait_for_signals(1).await;
+    server.abort();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    assert_eq!(
+        (
+            client.count_in("sshd").await,
+            client.count_in("signals").await
+        ),
+        (2, 1)
+    );
+
+    // A crash after the commits and before the log is trimmed: every table
+    // has the segment's rows, the signals too.
+    client.post("/v1/flush", "").send().await.unwrap();
+    client.syslog(&server, &[ROOT_IN]).await;
+    client.wait_for_signals(2).await;
+    let wal = dir.path().join("wal");
+    let saved: Vec<(std::path::PathBuf, Vec<u8>)> = std::fs::read_dir(&wal)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = std::fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect();
+    assert!(!saved.is_empty());
+    client.post("/v1/flush", "").send().await.unwrap();
+    server.abort();
+    for (path, bytes) in &saved {
+        std::fs::write(path, bytes).unwrap();
+    }
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    assert_eq!(
+        (
+            client.count_in("sshd").await,
+            client.count_in("signals").await
+        ),
+        (3, 2)
+    );
+
+    // A power cut that the commit of the events survived and the commit of
+    // their signals did not: the table of signals is stepped back, and the
+    // log gives the segment again. The events are not kept twice, and the
+    // signal is made again from them.
+    client.syslog(&server, &[ROOT_IN, FAILED]).await;
+    client.wait_for_signals(3).await;
+    let kept = tempfile::tempdir().unwrap();
+    copy_dir(&wal, kept.path());
+    client.post("/v1/flush", "").send().await.unwrap();
+    server.abort();
+    std::fs::remove_dir_all(&wal).unwrap();
+    copy_dir(kept.path(), &wal);
+    let tables = dir.path().join("warehouse").join("helios");
+    std::fs::write(newest_metadata(&tables.join("signals")), b"").unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    assert_eq!(client.stats().await["stepped_back"], 1);
+    assert_eq!(
+        (
+            client.count_in("sshd").await,
+            client.count_in("signals").await
+        ),
+        (5, 3)
+    );
+    // And once more, from the disk alone.
+    server.shutdown().await.unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    assert_eq!(
+        (
+            client.count_in("sshd").await,
+            client.count_in("signals").await
+        ),
+        (5, 3)
+    );
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn turning_a_detection_on_is_refused_where_it_could_not_be_meant() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+
+    let (status, said) = client.switch("sshd/no_such_rule", true).await;
+    assert_eq!(status, 404, "{said}");
+    assert!(
+        said["error"]
+            .as_str()
+            .unwrap()
+            .contains("sshd/no_such_rule")
+    );
+
+    let response = client
+        .post("/v1/detections/sshd/root_login_accepted/enable", "{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    let response = client
+        .post(
+            "/v1/detections/sshd/root_login_accepted/enable",
+            r#"{"by":"  "}"#,
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    assert!(
+        client.get("/v1/detections").await["detections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|one| one["enabled"] == false)
+    );
+
+    // No table may be called what Helios keeps for itself.
+    let rows = client
+        .query("SELECT count(*) AS n FROM signals UNION ALL SELECT count(*) FROM detections")
+        .await;
+    assert_eq!(rows[0]["n"], 0);
+    assert!(rows[1]["n"].as_i64().unwrap() >= 5);
+    server.shutdown().await.unwrap();
+}

@@ -1010,6 +1010,24 @@ it, laid out as attempts and outcomes (7.5), and a statement of where it could g
 next (7.4): what its entities can now reach, and how near the closest critical
 system is. That distance raises a case's priority.
 
+*Built in step 3: the signal, and no more of this section.* A rule that is on
+is run on each batch of events as it is made, and each event it fires on is a
+row of the table `signals`: the event's time, when it was found, the detection
+and the version of its text, its level as OCSF numbers severity, the techniques
+it names, the dataset and source, and the event itself as JSON. The event is
+carried and not pointed at, because a signal outlives its events (8.3), and
+because an event has no identity of its own yet to be pointed at by. A signal
+has no entities until they are resolved (step 4), so it lands on nothing and
+combines into nothing. Because it carries its event, a signal holds what its
+dataset holds: whoever may not read a dataset may not read its signals, which
+access control has to know when there is any (14).
+
+Signals are rows of the log segment their events came in and are appended with
+them, so a query sees an event and its signal together and a crash loses or
+doubles neither. After one, a table of events that holds a segment is not given
+it again; if the table of signals does not hold it, the events are made again
+for the detections alone.
+
 A person or an agent disposes of a case (true, benign, expected). The disposition is
 recorded against the detections that contributed, and is the main measure of whether
 a detection earns its place. A case about people is handled under 14. How a case
@@ -1020,6 +1038,14 @@ relates to what Horae groups is in 13.3.
 `helios replay <definition> --from --to` runs a derivation or a detection over
 stored tables on event time and reports what it would have emitted. Enabling one, or
 a new version of one, requires a replay on record.
+
+*Built in step 3: turning on.* A detection is a rule of a pack, named by both
+(`sshd/root_login_accepted`). It does nothing until a person turns it on, and
+what is turned on is one text of it, known by a hash. A rule changed since is
+off until it is turned on again. The decision is kept with who made it, in a
+file beside the data. A rule that could not fire on any dataset here is not
+turned on, and says why: a detection that is on and cannot fire looks like
+cover. The replay that turning on requires is the next thing built.
 
 For each Nomos system, Helios knows which classes of event it is receiving, from
 which source, how recently, and at what rate against the usual. A source that stops
@@ -1657,7 +1683,8 @@ Licence: MIT, as the siblings.
    *In progress, in this order. Built: Sigma read as it is written, compiled for
    a dataset and run over batches of its events; rules kept in packs with the
    records that test them; all of a dataset's rules as one matcher, measured
-   (9.1).*
+   (9.1); detections turned on by a person, and their signals made on the way
+   in and kept in a table (9.5, 9.6).*
 4. **Derived events.** The operators; spans, aggregates and state changes first,
    then sequences and fusion. Sigma correlations. Deviations. The `events`,
    `detections` and `series` feeds, and Horae reading them.
@@ -1753,6 +1780,8 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | A rule's tests | Records, not events: each is read and mapped as it would be, so a case tests the mapping and the rule together. One it fires on and one it does not are both required (9.1) | 2026-12-31 |
 | The matcher | One automaton for the strings of each field, a lookup for whole values, sets for patterns; the plain evaluator kept beside it as what it must agree with (9.1) | 2026-12-31 |
 | A key written twice in a record | Read both times by rules. Whoever writes a record cannot hide a value behind a second copy of its key (9.1) | 2026-12-31 |
+| What a signal carries | The event whole, as JSON, and not a pointer to it: a signal outlives its events, and an event has no identity yet (9.5) | 2026-12-31 |
+| A rule that changes | Is off until turned on again. Turning on is a decision about one text (9.6) | 2026-12-31 |
 | Regular expressions in rules | Rust's, which take time in proportion to what they read. Lookaround and backreferences are not offered; a rule using them is refused (9.1) | 2026-12-31 |
 
 ## 19. Prior art and what was taken from it

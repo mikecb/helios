@@ -26,8 +26,9 @@ minute everything is committed to Apache Iceberg tables of Parquet files on loca
 disk, with a SQLite catalog beside them, and the small files of each hour are
 merged once the hour has settled. A search for one value in a column a pack has
 named opens only the files that could hold it. Agents can read all of it and
-propose mappings, and Helios can run two of its own. Rules can be written and
-tested; nothing runs them on what arrives yet, and there is no graph.
+propose mappings, and Helios can run two of its own. Rules a person has turned
+on run on events as they arrive and write what they find to a table of signals.
+Nothing gathers signals into alerts yet, and there is no graph.
 
 ```bash
 cargo build --release
@@ -88,6 +89,8 @@ Lines. Queries can only read. The tables:
 | one for each dataset with a mapping, named for it (`sshd`) | Its events, with every OCSF attribute its mapping fills. `.` and `-` in a dataset's name are `_` in its table's |
 | `events` | Every event from all of those, with the dataset and the columns every event has |
 | `records` | The records of datasets with no mapping, as they came |
+| `signals` | What detections found: see [Detections and signals](#detections-and-signals) |
+| `detections` | The rules the packs hold, and whether each runs |
 
 Every event has these columns, and `events` has these and `dataset`:
 
@@ -507,11 +510,64 @@ them:
 ./target/release/helios rule measure --pack packs/aws-cloudtrail --made-up 10000
 ```
 
+### Detections and signals
+
+A rule in a pack is a detection, named by both: `sshd/root_login_accepted` is
+`rules/root_login_accepted.yml` of the pack `sshd`. It does nothing until
+someone turns it on.
+
+```bash
+./target/release/helios detection list
+```
+
+```bash
+./target/release/helios detection enable sshd/root_login_accepted --note 'root logins are off here'
+```
+
+From then on it is run on every event of the datasets it is for, as the event
+is made and before it can be queried, and each event it fires on is a row of
+`signals`:
+
+```bash
+./target/release/helios query "SELECT time, detection, severity, source, json_get(event, 'src_endpoint.ip') AS ip FROM signals ORDER BY time DESC LIMIT 20"
+```
+
+| Column | |
+|---|---|
+| `time` | When what was found happened: the event's time |
+| `detected_at` | When it was found |
+| `detection`, `title`, `kind` | Which detection, and what kind it is (`rule`) |
+| `version` | Which text of the detection: a hash of its file |
+| `severity_id`, `severity` | The rule's level, numbered as OCSF numbers severity |
+| `techniques` | The ATT&CK techniques the rule's tags name |
+| `dataset`, `source` | Where the event came from |
+| `event` | The event, whole, as JSON |
+
+A signal carries its event and does not point at it, so it still says what was
+found after the event's hour has been removed.
+
+- **Turning one on is a decision about one text.** It is kept, with who made it
+  and why, in `detections.json` beside the data. If the rule's file changes, the
+  detection stops and is listed as `changed` until someone turns it on again:
+  what was agreed to is not what would now run.
+- **One that could never fire is not turned on.** A rule that is for no dataset
+  here, or reads a field its datasets do not have, is refused with the reason.
+- **A signal tells nobody.** It is a row. Most are weak on their own, and
+  gathering them into alerts and cases is a later step (DESIGN 9.5).
+- **A crash loses no signal and makes none twice.** Signals are written with the
+  events of the same log segment.
+
+`GET /v1/detections` lists them; `POST /v1/detections/{pack}/{rule}/enable` and
+`/disable` take `{"by": "who", "note": "why"}`.
+
 ### What it does not do yet
 
-- Rules are not run on what arrives. They are read, compiled against a pack's
-  datasets and tested on the pack's own records; signals, and replay over what
-  is stored, come next.
+- Turning a detection on asks for nothing first. The replay over what is stored
+  that DESIGN 9.6 requires, to show what it would have found, is next.
+- A signal names no entities, so signals do not accumulate on anything, and
+  there are no alerts or cases (DESIGN 9.5).
+- A detection that fires on everything writes a signal for everything. Nothing
+  bounds it yet but the count in `helios detection list`.
 - Sigma's correlation rules are refused: they need derived events (DESIGN 6).
 - Compaction merges files and does not sort across them. Rows stay in the order
   they were committed, which is nearly the order of their times.
@@ -713,6 +769,21 @@ builder or the flush; not yet profiled), not by the machine.
   Not measured: real rules in number. Rules from the public Sigma repository
   share strings and fields far more than made-up ones do, which should cost
   less, and lean on regular expressions more, which costs more.
+
+- **Detections on the way in.** `helios bench --sshd`, 2 million lines, two runs
+  of each:
+
+  | | Records a second | Server CPU, core-seconds |
+  |---|---|---|
+  | No detection on | 130,000 and 142,000 | 47 and 44 |
+  | The pack's two rules on, firing on nothing | 142,000 and 133,000 | 43 and 45 |
+  | And a rule that fires on one line in twelve | 134,000 and 136,000 | 45 and 44 |
+
+  No difference that can be told from the difference between two runs, which
+  agrees with matching costing a fiftieth of what mapping does. The last wrote
+  166,000 signals, 8 MB of Parquet beside the events' 100 MB: 48 bytes a
+  signal, about what an event takes, since a signal is mostly its event. A
+  signal was queryable 0.3 s after its event's time at the least.
 
 Not measured: real logs, syslog at a rate, a run of hours (so nothing is known
 about many small files or a long history of snapshots), and reads from a cold disk.

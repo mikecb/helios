@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 helios-agents.workspace = true
+helios-detect.workspace = true
 helios-ingest.workspace = true
 helios-map.workspace = true
 helios-ocsf.workspace = true

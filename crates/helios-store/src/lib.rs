@@ -45,7 +45,17 @@ pub const RECORDS: &str = "records";
 
 /// Names a table of events may not take: the tables Helios keeps, and the
 /// ones it works out when asked.
-pub const RESERVED: &[&str] = &[RECORDS, "events", "coverage", "sources"];
+pub const RESERVED: &[&str] = &[
+    RECORDS,
+    SIGNALS,
+    "events",
+    "coverage",
+    "sources",
+    "detections",
+];
+
+/// The table of what detections found. Helios fills it; no dataset does.
+pub const SIGNALS: &str = "signals";
 
 /// The table property naming the dataset a table of events holds.
 pub const DATASET_PROPERTY: &str = "helios.dataset";
@@ -294,11 +304,28 @@ impl Store {
         fields: &Fields,
         mut properties: HashMap<String, String>,
     ) -> Result<SchemaRef> {
-        let _one = self.flushing.lock().await;
         if RESERVED.contains(&name) {
             bail!("{name} is not a name a table of events may take");
         }
         properties.insert(DATASET_PROPERTY.to_string(), dataset.to_string());
+        self.ensure(name, Some(dataset), fields, properties).await
+    }
+
+    /// Makes the table of signals, or adds to it whichever of these columns
+    /// it lacks. It is a table like any other, written and read the same
+    /// way, that holds no dataset: it is not among the events.
+    pub async fn ensure_signals(&self, fields: &Fields) -> Result<SchemaRef> {
+        self.ensure(SIGNALS, None, fields, HashMap::new()).await
+    }
+
+    async fn ensure(
+        &self,
+        name: &str,
+        dataset: Option<&str>,
+        fields: &Fields,
+        properties: HashMap<String, String>,
+    ) -> Result<SchemaRef> {
+        let _one = self.flushing.lock().await;
         let existing = {
             let st = self.state.read().unwrap();
             match st.tables.get(name) {
@@ -311,12 +338,16 @@ impl Store {
         };
         let table = match existing {
             Some(table) => {
-                match dataset_of(&table) {
-                    Some(held) if held == dataset => {}
-                    other => bail!(
-                        "the table {name} holds {}, not the dataset {dataset}",
-                        other.map_or("something else".to_string(), |d| format!("the dataset {d}"))
-                    ),
+                let held = dataset_of(&table);
+                if held.as_deref() != dataset {
+                    let what = |held: Option<&str>| {
+                        held.map_or("no dataset".to_string(), |d| format!("the dataset {d}"))
+                    };
+                    bail!(
+                        "the table {name} holds {}, not {}",
+                        what(held.as_deref()),
+                        what(dataset)
+                    );
                 }
                 table::widen(self.catalog.as_ref(), table, fields, &properties).await?
             }
