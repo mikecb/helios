@@ -686,10 +686,12 @@ Nothing catches those yet, and the list says so.
 
 A pack can say what its events add up to (DESIGN 6;
 [packs/README.md](packs/README.md#derivations) has the form). The `sshd` pack has
-four: one address that failed under five names or more in ten minutes; one
+five: one address that failed under five names or more in ten minutes; one
 account failed for five times or more from one address in five; a session,
-from the login to the disconnect; and a login from an address the account has
-not used in thirty days. A rule may be written on any of them, and a Sigma
+from the login to the disconnect; a login from an address the account has
+not used in thirty days; and, read from the second of those and the logins, a
+burst of failures followed by a login that worked. A rule may be written on
+any of them, and a Sigma
 correlation among a pack's rules is read as one more: a count that is an
 event, and a rule on it. Each is an event in a table of its own, made as the
 records arrive:
@@ -731,11 +733,12 @@ What to know about it:
 - A session or anything else that needs its events in order is told of `wait`
   after it happened, thirty seconds unless its derivation says: that long is
   waited for an earlier event still on its way.
-- Aggregates, spans and two state changes (appeared, and gone silent) are built.
-  Sequences and fusion are not, nor running a derivation again over what is
-  stored when it changes.
-- No rule can yet be written on a derived event, so a derivation finds
-  something and nothing is told.
+- Aggregates, spans, two state changes (appeared, and gone silent), sequences
+  and fusions are built. Running a derivation again over what is stored when it
+  changes is not, nor a rate that left its usual range.
+- A fusion's accounts are of one thing by having the same values in the same
+  columns. Two logs that name a host differently are not fused until Helios
+  knows they are one host (DESIGN 7).
 
 ### What it does not do yet
 

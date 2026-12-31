@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::aggregate::{Counts, Group, Measured, Seen, Telling};
-use crate::define::{Change, Definition, Kind};
+use crate::aggregate::{Counts, Group, Measured, Part, Seen, Telling};
+use crate::define::{Change, Definition, Kind, SOURCES};
 
 /// The most events one derivation holds waiting for their turn. Past it
 /// they are left out, and counted.
@@ -45,6 +45,14 @@ pub enum Role {
     Start,
     Other,
     End,
+    /// For a sequence: which of its steps the event is, as a bit for each,
+    /// and the earliest of them. Of events of one instant, the earlier
+    /// step is taken first: what happened in the same second is taken to
+    /// have happened in the order the sequence asks for.
+    Step {
+        first: u8,
+        steps: u32,
+    },
 }
 
 /// One event waiting for its turn.
@@ -58,14 +66,29 @@ struct Waiting {
     arrived: u64,
     measured: Vec<Measured>,
     carried: Vec<Option<String>>,
+    /// Which of the datasets read it is from.
+    #[serde(default)]
+    source: usize,
 }
 
-/// What is held for one key: an open span, or something known.
+/// What is held for one key: an open span, something known, the
+/// beginnings of a sequence, or the accounts of one occurrence so far.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Held {
     group: Group,
     /// For silence: whether it has been told of as silent.
     silent: bool,
+    /// For a sequence: for each number of steps, the events that are its
+    /// first so many, in order: of all the ways there are to have come
+    /// that far, the one that began last, which has the longest left to
+    /// finish in. Empty where the key has not come that far.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    begun: Vec<Vec<Part>>,
+    /// For a sequence: when the key's last one ended. None begins in that
+    /// same instant, so that no two of a key begin together and each has
+    /// an id of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended: Option<i64>,
 }
 
 pub struct Ordered {
@@ -147,6 +170,7 @@ impl Ordered {
                 arrived: self.arrived,
                 measured: seen.measured.to_vec(),
                 carried: seen.carried.to_vec(),
+                source: seen.source,
             },
         );
     }
@@ -185,6 +209,8 @@ impl Ordered {
                     match definition.kind {
                         Kind::Span => self.span(definition, counts, event, &mut out),
                         Kind::StateChange => self.change(definition, counts, event, &mut out),
+                        Kind::Sequence => self.step(definition, counts, event, &mut out),
+                        Kind::Fusion => self.account(definition, counts, event),
                         Kind::Aggregate => {}
                     }
                 }
@@ -203,6 +229,12 @@ impl Ordered {
     ) {
         let told = event.time.saturating_add(definition.wait().0);
         match (event.role, self.held.contains_key(&event.key)) {
+            // Begun twice in one instant, it is begun once: a line logged
+            // twice is not two sessions, and two spans of one key that
+            // began together would be one id.
+            (Role::Start, true) if self.held[&event.key].group.window == event.time => {
+                self.add(definition, &event)
+            }
             (Role::Start, true) => {
                 self.end(definition, &event.key, outcome::REPLACED, told, out);
                 self.open(definition, counts, event, out);
@@ -218,6 +250,8 @@ impl Ordered {
                 self.open(definition, counts, event, out)
             }
             (Role::Other, false) => counts.outside += 1,
+            // A span's events are none of them steps.
+            (Role::Step { .. }, _) => {}
         }
     }
 
@@ -275,6 +309,131 @@ impl Ordered {
         }
     }
 
+    /// Takes an event that is one or more steps of a sequence.
+    ///
+    /// A sequence is found wherever its steps happened in order within
+    /// `within`, whatever else happened between them and however often a
+    /// step was repeated: an attacker who repeats the first step does not
+    /// throw it off. For that it is enough to keep, for each number of
+    /// steps, the one beginning that started last.
+    fn step(
+        &mut self,
+        definition: &Definition,
+        counts: &mut Counts,
+        event: Waiting,
+        out: &mut Vec<Telling>,
+    ) {
+        let Role::Step { steps, .. } = event.role else {
+            return;
+        };
+        let is = |at: usize| steps & (1 << at) != 0;
+        let last = definition.steps.len() - 1;
+        if !self.held.contains_key(&event.key) {
+            if !is(0) {
+                counts.outside += 1;
+                return;
+            }
+            if self.held.len() >= definition.most() {
+                counts.over += 1;
+                return;
+            }
+            let held = Held {
+                group: Group::new(definition, event.key.clone(), event.time, event.time),
+                silent: false,
+                begun: vec![Vec::new(); last],
+                ended: None,
+            };
+            self.due.insert((due(definition, &held), event.key.clone()));
+            self.held.insert(event.key.clone(), held);
+        }
+        let held = self.held.get_mut(&event.key).expect("it is held");
+        let begins = is(0) && held.ended != Some(event.time);
+        let part = Part {
+            time: event.time,
+            carried: event.carried.clone(),
+        };
+        let began = |so_far: &[Part]| so_far.first().map(|part| part.time);
+        let mut moved = false;
+        // The furthest step first, so that one event is not two steps.
+        for at in (0..=last).rev().filter(|at| is(*at)) {
+            let so_far = match at {
+                0 if !begins => continue,
+                0 => vec![part.clone()],
+                _ => {
+                    let before = &held.begun[at - 1];
+                    match began(before) {
+                        Some(first) if event.time.saturating_sub(first) <= definition.within.0 => {
+                            let mut so_far = before.clone();
+                            so_far.push(part.clone());
+                            so_far
+                        }
+                        _ => continue,
+                    }
+                }
+            };
+            if at == last {
+                // All of it. What the key had begun is used up, and it is
+                // remembered only for when this ended.
+                self.due.remove(&(due(definition, held), event.key.clone()));
+                held.begun = vec![Vec::new(); last];
+                held.ended = Some(event.time);
+                held.group.last = event.time;
+                self.due.insert((due(definition, held), event.key.clone()));
+                let key = event.key;
+                let mut group = Group::new(definition, key, so_far[0].time, so_far[0].time);
+                for part in &so_far {
+                    group.take(part.time, &[], &part.carried);
+                }
+                group.steps = so_far;
+                group.told = 1;
+                out.push(Telling {
+                    group,
+                    open: false,
+                    at: event.time.saturating_add(definition.wait().0),
+                });
+                return;
+            }
+            if began(&held.begun[at]) < began(&so_far) {
+                held.begun[at] = so_far;
+                moved = true;
+            }
+        }
+        if !moved {
+            counts.outside += 1;
+            return;
+        }
+        self.due.remove(&(due(definition, held), event.key.clone()));
+        held.group.last = held.group.last.max(event.time);
+        self.due.insert((due(definition, held), event.key));
+    }
+
+    /// Takes one dataset's account of something into the fusion of them.
+    /// The first account of a key opens it, and it takes what comes within
+    /// `within` of that: no longer, however many come, so that one thing
+    /// that goes on happening is not one event without end.
+    fn account(&mut self, definition: &Definition, counts: &mut Counts, event: Waiting) {
+        if !self.held.contains_key(&event.key) {
+            if self.held.len() >= definition.most() {
+                counts.over += 1;
+                return;
+            }
+            let held = Held {
+                group: Group::new(definition, event.key.clone(), event.time, event.time),
+                silent: false,
+                begun: Vec::new(),
+                ended: None,
+            };
+            self.due.insert((due(definition, &held), event.key.clone()));
+            self.held.insert(event.key.clone(), held);
+        }
+        let held = self.held.get_mut(&event.key).expect("it is held");
+        held.group.take(event.time, &event.measured, &event.carried);
+        held.group.sources.entry(event.source).or_insert(Part {
+            time: event.time,
+            carried: event.carried,
+        });
+    }
+
     /// What is held for a key has come due with no event of its own.
     fn fall_due(
         &mut self,
@@ -293,6 +452,21 @@ impl Ordered {
             return;
         }
         match (definition.kind, definition.change) {
+            (Kind::Fusion, _) => {
+                let said = held.group.sources.len() as f64;
+                let wanted = definition.when.get(SOURCES);
+                let Some(mut group) = self.forget(definition, key) else {
+                    return;
+                };
+                if wanted.is_none_or(|bound| bound.holds(said)) {
+                    group.told = 1;
+                    out.push(Telling {
+                        group,
+                        open: false,
+                        at: at.saturating_add(wait),
+                    });
+                }
+            }
             (Kind::Span, _) => {
                 let why = match definition.gap {
                     Some(gap) if held.group.last.saturating_add(gap.0) < at => outcome::QUIET,
@@ -365,6 +539,8 @@ impl Ordered {
         let held = Held {
             group,
             silent: false,
+            begun: Vec::new(),
+            ended: None,
         };
         self.due.insert((due(definition, &held), event.key.clone()));
         let held = self.held.entry(event.key).or_insert(held);
@@ -446,6 +622,7 @@ fn due(definition: &Definition, held: &Held) -> i64 {
     let group = &held.group;
     let within = definition.within.0;
     match (definition.kind, definition.change) {
+        (Kind::Fusion, _) => group.window.saturating_add(within).saturating_add(1),
         (Kind::Span, _) => {
             let longest = group.window.saturating_add(within);
             match definition.gap {
@@ -489,6 +666,7 @@ mod tests {
             logged: minute * MINUTE,
             measured: &[],
             carried: &[],
+            source: 0,
         }
     }
 
@@ -547,6 +725,26 @@ mod tests {
         assert!(!closed[0].open);
         assert_eq!(state.held(), 0);
         assert!(state.due.is_empty());
+    }
+
+    #[test]
+    fn a_span_begun_twice_in_one_instant_is_begun_once() {
+        let d = span(
+            "gap: 30m\nstarts:\n  s:\n    a: 1\n  condition: s\nends:\n  e:\n    a: 2\n  condition: e\n",
+        );
+        let mut state = Ordered::default();
+        let mut counts = Counts::default();
+        state.push(&d, &mut counts, at("jo", 10), Role::Start);
+        state.push(&d, &mut counts, at("jo", 10), Role::Start);
+        state.push(&d, &mut counts, at("jo", 12), Role::End);
+        let all = state.advance(&d, &mut counts, 20 * MINUTE);
+        assert_eq!(
+            told(&all),
+            [
+                row("jo", "open", 1, 10, 10, 1),
+                row("jo", "ended", 3, 10, 12, 2)
+            ]
+        );
     }
 
     #[test]
@@ -673,5 +871,313 @@ mod tests {
             told(&state.advance(&d, &mut counts, 60 * MINUTE))
         };
         assert_eq!(end(&mut halves), end(&mut whole));
+    }
+
+    fn sequence(steps: usize) -> Definition {
+        let steps: String = (0..steps)
+            .map(|at| {
+                format!(
+                    "  - name: s{at}\n    where:\n      is:\n        a: {at}\n      condition: is\n"
+                )
+            })
+            .collect();
+        Definition::read(&format!(
+            "title: t\nkind: sequence\ndataset: made\nreads: read\nkey:\n  user: user\n\
+             wait: 1m\nwithin: 30m\nsteps:\n{steps}emit: .class_uid = 0\n"
+        ))
+        .unwrap()
+    }
+
+    fn step(at: u8) -> Role {
+        Role::Step {
+            first: at,
+            steps: 1 << at,
+        }
+    }
+
+    /// The minutes of the steps of each sequence told of.
+    fn steps(tellings: &[Telling]) -> Vec<Vec<i64>> {
+        tellings
+            .iter()
+            .map(|telling| {
+                assert!(!telling.open);
+                assert_eq!(telling.group.told, 1);
+                assert_eq!(telling.group.count as usize, telling.group.steps.len());
+                telling
+                    .group
+                    .steps
+                    .iter()
+                    .map(|s| s.time / MINUTE)
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_sequence_is_its_steps_in_order_whatever_comes_between_or_arrives_first() {
+        let d = sequence(3);
+        let mut state = Ordered::default();
+        let mut counts = Counts::default();
+        // Arriving backwards, with a step out of its place among them.
+        state.push(&d, &mut counts, at("jo", 9), step(2));
+        state.push(&d, &mut counts, at("jo", 4), step(2));
+        state.push(&d, &mut counts, at("jo", 6), step(1));
+        state.push(&d, &mut counts, at("jo", 2), step(0));
+        // Another's steps are another's.
+        state.push(&d, &mut counts, at("sam", 3), step(1));
+        state.push(&d, &mut counts, at("sam", 5), step(2));
+        assert!(state.advance(&d, &mut counts, 9 * MINUTE).is_empty());
+        let made = state.advance(&d, &mut counts, 10 * MINUTE);
+        assert_eq!(steps(&made), [[2, 6, 9]]);
+        assert_eq!(made[0].group.key, ["jo"]);
+        assert_eq!(made[0].at, 10 * MINUTE);
+        // It is used up: nothing is told twice, and nothing is held once
+        // the key has been quiet as long as a sequence may take.
+        assert!(state.advance(&d, &mut counts, 600 * MINUTE).is_empty());
+        assert_eq!(state.held(), 0);
+        assert!(state.due.is_empty());
+        // What was no step of anything begun: sam's two, and jo's early last.
+        assert_eq!(counts.outside, 3);
+    }
+
+    #[test]
+    fn a_sequence_is_not_thrown_off_by_a_step_repeated_and_begins_as_late_as_it_can() {
+        let d = sequence(3);
+        let mut state = Ordered::default();
+        let mut counts = Counts::default();
+        // The first step at 0 has run out by the time the last comes at 35.
+        // The one at 10 has not, and the second step followed both.
+        for (minute, which) in [(0, 0), (10, 0), (12, 1), (35, 2)] {
+            state.push(&d, &mut counts, at("jo", minute), step(which));
+        }
+        let made = state.advance(&d, &mut counts, 60 * MINUTE);
+        assert_eq!(steps(&made), [[10, 12, 35]]);
+
+        // Longer than it may take, it is not the sequence.
+        for (minute, which) in [(100, 0), (110, 1), (131, 2)] {
+            state.push(&d, &mut counts, at("jo", minute), step(which));
+        }
+        assert!(state.advance(&d, &mut counts, 200 * MINUTE).is_empty());
+        // And what was begun is forgotten once it can no longer finish.
+        assert_eq!(state.held(), 0);
+        assert!(state.due.is_empty());
+    }
+
+    #[test]
+    fn one_event_is_one_step_and_one_instant_is_taken_in_the_order_asked_for() {
+        // Two steps that the same events are: it takes two of them.
+        let d = sequence(2);
+        let both = Role::Step { first: 0, steps: 3 };
+        let mut state = Ordered::default();
+        let mut counts = Counts::default();
+        state.push(&d, &mut counts, at("jo", 1), both);
+        assert!(state.advance(&d, &mut counts, 5 * MINUTE).is_empty());
+        state.push(&d, &mut counts, at("jo", 7), both);
+        assert_eq!(steps(&state.advance(&d, &mut counts, 9 * MINUTE)), [[1, 7]]);
+        // Four of them in one instant are one sequence and not two that
+        // began together: no second begins in the instant the first ended.
+        let mut state = Ordered::default();
+        for _ in 0..4 {
+            state.push(&d, &mut counts, at("jo", 3), both);
+        }
+        state.push(&d, &mut counts, at("jo", 4), both);
+        state.push(&d, &mut counts, at("jo", 5), both);
+        let made = state.advance(&d, &mut counts, 9 * MINUTE);
+        assert_eq!(steps(&made), [[3, 3], [4, 5]]);
+
+        // Steps of the same instant, the later of them arriving first.
+        let d = sequence(3);
+        let mut state = Ordered::default();
+        for which in [2, 1, 0] {
+            state.push(&d, &mut counts, at("jo", 20), step(which));
+        }
+        let made = state.advance(&d, &mut counts, 30 * MINUTE);
+        assert_eq!(steps(&made), [[20, 20, 20]]);
+    }
+
+    /// Whether the steps happened in order within `within`, ending with the
+    /// event at `last`: by trying every way.
+    fn in_order(events: &[(i64, usize)], last: usize, count: usize, within: i64) -> Option<i64> {
+        fn from(
+            events: &[(i64, usize)],
+            before: usize,
+            step: usize,
+            end: i64,
+            within: i64,
+        ) -> Option<i64> {
+            // The latest beginning of steps 0..=step among events[..before].
+            (0..before)
+                .filter(|at| events[*at].1 == step)
+                .filter_map(|at| match step {
+                    0 => Some(events[at].0),
+                    _ => from(events, at, step - 1, end, within),
+                })
+                .filter(|began| end - began <= within)
+                .max()
+        }
+        if events[last].1 != count - 1 {
+            return None;
+        }
+        from(events, last, count - 2, events[last].0, within)
+    }
+
+    #[test]
+    fn a_sequence_is_found_wherever_trying_every_way_finds_one() {
+        let d = sequence(3);
+        let within = 30;
+        // A plain generator: the same events every run.
+        let mut seed = 0x9e3779b97f4a7c15u64;
+        let mut next = |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        let mut found = 0;
+        for _ in 0..400 {
+            // Events a minute or more apart, each some step.
+            let mut minute = 0;
+            let events: Vec<(i64, usize)> = (0..10)
+                .map(|_| {
+                    minute += 1 + next(12) as i64;
+                    (minute, next(3) as usize)
+                })
+                .collect();
+            // The first sequence there is, by trying every way: where it
+            // ends, and the latest it could have begun.
+            let expected = (0..events.len())
+                .find_map(|last| Some((events[last].0, in_order(&events, last, 3, within)?)));
+            let mut state = Ordered::default();
+            let mut counts = Counts::default();
+            // Arriving in another order than they happened.
+            let mut order: Vec<usize> = (0..events.len()).collect();
+            for at in (1..order.len()).rev() {
+                order.swap(at, next(at as u64 + 1) as usize);
+            }
+            for at in order {
+                let (minute, which) = events[at];
+                state.push(&d, &mut counts, at_minute("jo", minute), step(which as u8));
+            }
+            let made = state.advance(&d, &mut counts, 1_000 * MINUTE);
+            let first = steps(&made).first().map(|s| (s[2], s[0]));
+            assert_eq!(first, expected, "{events:?}");
+            found += usize::from(expected.is_some());
+            assert_eq!(state.held(), 0);
+        }
+        // Enough of both to have tested either.
+        assert!((50..350).contains(&found), "{found}");
+    }
+
+    fn at_minute(key: &str, minute: i64) -> Seen<'static> {
+        at(key, minute)
+    }
+
+    fn fusion(more: &str) -> Definition {
+        Definition::read(&format!(
+            "title: t\nkind: fusion\ndataset: made\nreads: [wall, proxy, agent]\nkey:\n  \
+             to: to\nwait: 1m\nwithin: 2m\n{more}emit: .class_uid = 0\n"
+        ))
+        .unwrap()
+    }
+
+    fn from(key: &str, minute: i64, source: usize) -> Seen<'static> {
+        Seen {
+            source,
+            ..at(key, minute)
+        }
+    }
+
+    /// What was fused, as (first minute, last minute, accounts, the
+    /// datasets that gave one).
+    fn fused(tellings: &[Telling]) -> Vec<(i64, i64, u64, Vec<usize>)> {
+        tellings
+            .iter()
+            .map(|telling| {
+                let group = &telling.group;
+                assert!(!telling.open);
+                assert_eq!(group.told, 1);
+                (
+                    group.first / MINUTE,
+                    group.last / MINUTE,
+                    group.count,
+                    group.sources.keys().copied().collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn accounts_of_one_thing_are_one_event_and_what_goes_on_is_not_one_without_end() {
+        let d = fusion("");
+        let mut state = Ordered::default();
+        let mut counts = Counts::default();
+        // Three accounts of one connection, the last arriving first; then
+        // the same again every minute, which is other connections.
+        state.push(&d, &mut counts, from("db", 12, 2), Role::Other);
+        state.push(&d, &mut counts, from("db", 10, 0), Role::Other);
+        state.push(&d, &mut counts, from("db", 11, 1), Role::Other);
+        state.push(&d, &mut counts, from("db", 11, 1), Role::Other);
+        for minute in 13..=17 {
+            state.push(&d, &mut counts, from("db", minute, 0), Role::Other);
+        }
+        // Only one saw the other.
+        state.push(&d, &mut counts, from("mail", 10, 1), Role::Other);
+        // Told of once it can take no more: its two minutes, and the wait.
+        assert!(state.advance(&d, &mut counts, 13 * MINUTE).is_empty());
+        let made = state.advance(&d, &mut counts, 13 * MINUTE + 1);
+        assert_eq!(
+            fused(&made),
+            [(10, 12, 4, vec![0, 1, 2]), (10, 10, 1, vec![1])]
+        );
+        // The first account each gave is the one kept.
+        assert_eq!(made[0].group.sources[&1].time, 11 * MINUTE);
+        let rest = state.advance(&d, &mut counts, 60 * MINUTE);
+        assert_eq!(fused(&rest), [(13, 15, 3, vec![0]), (16, 17, 2, vec![0])]);
+        assert_eq!(state.held(), 0);
+        assert!(state.due.is_empty());
+    }
+
+    #[test]
+    fn a_fusion_may_ask_for_more_than_one_account() {
+        let d = fusion("when:\n  sources:\n    gte: 2\n");
+        let mut state = Ordered::default();
+        let mut counts = Counts::default();
+        state.push(&d, &mut counts, from("db", 10, 0), Role::Other);
+        state.push(&d, &mut counts, from("db", 11, 0), Role::Other);
+        state.push(&d, &mut counts, from("mail", 10, 0), Role::Other);
+        state.push(&d, &mut counts, from("mail", 12, 2), Role::Other);
+        let made = state.advance(&d, &mut counts, 60 * MINUTE);
+        assert_eq!(fused(&made), [(10, 12, 2, vec![0, 2])]);
+        assert_eq!(made[0].group.key, ["mail"]);
+        assert_eq!(state.held(), 0);
+    }
+
+    #[test]
+    fn a_sequence_begun_and_a_fusion_open_are_kept_and_read_back() {
+        let mut counts = Counts::default();
+        let d = sequence(3);
+        let mut state = Ordered::default();
+        state.push(&d, &mut counts, at("jo", 1), step(0));
+        state.push(&d, &mut counts, at("jo", 2), step(1));
+        state.push(&d, &mut counts, at("jo", 9), step(2));
+        state.advance(&d, &mut counts, 5 * MINUTE);
+        let kept = serde_json::to_vec(&state.keep()).unwrap();
+        let mut back = Ordered::default();
+        back.restore(&d, serde_json::from_slice(&kept).unwrap());
+        assert_eq!(
+            steps(&back.advance(&d, &mut counts, 20 * MINUTE)),
+            [[1, 2, 9]]
+        );
+
+        let d = fusion("");
+        let mut state = Ordered::default();
+        state.push(&d, &mut counts, from("db", 10, 0), Role::Other);
+        state.push(&d, &mut counts, from("db", 11, 2), Role::Other);
+        state.advance(&d, &mut counts, 11 * MINUTE + 1);
+        let kept = serde_json::to_vec(&state.keep()).unwrap();
+        let mut back = Ordered::default();
+        back.restore(&d, serde_json::from_slice(&kept).unwrap());
+        let made = back.advance(&d, &mut counts, 20 * MINUTE);
+        assert_eq!(fused(&made), [(10, 11, 2, vec![0, 2])]);
     }
 }

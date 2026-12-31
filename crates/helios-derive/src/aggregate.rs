@@ -11,7 +11,7 @@
 //! says what was known when `when` was first met; the telling when the
 //! window closes does not.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +29,17 @@ pub struct Seen<'a> {
     pub measured: &'a [Measured],
     /// A value for each carried column, likewise.
     pub carried: &'a [Option<String>],
+    /// Which of the datasets the derivation reads it is from, by number.
+    pub source: usize,
+}
+
+/// One event among those an event is made of: a step of a sequence, or
+/// one dataset's account in a fusion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    pub time: i64,
+    /// The carried columns' values in it.
+    pub carried: Vec<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +82,13 @@ pub struct Group {
     /// For a span, how it ended; for a state change, which.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
+    /// For a sequence: the steps that have happened, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Part>,
+    /// For a fusion: the datasets that gave an account, by their number
+    /// among those read, each with the first event of it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sources: BTreeMap<usize, Part>,
 }
 
 impl Group {
@@ -88,6 +106,8 @@ impl Group {
             carried: vec![Carried::default(); definition.carry.len()],
             told: 0,
             outcome: None,
+            steps: Vec::new(),
+            sources: BTreeMap::new(),
         }
     }
 
@@ -157,7 +177,9 @@ pub struct Telling {
     pub group: Group,
     /// Whether its window is still open.
     pub open: bool,
-    /// When it is told: for a window that closed, when it did.
+    /// When it is told, by the times of the events and not the clock they
+    /// were received by: for a window that closed, when it did; for one
+    /// still open, when its latest event happened.
     pub at: i64,
 }
 
@@ -261,10 +283,13 @@ impl State {
         group.take(seen.time, seen.measured, seen.carried);
         if group.told == 0 && definition.can_be_told_early() && group.holds(definition) {
             group.told = 1;
+            // Told as of its latest event, and not as of when that was
+            // received: what reads this in order, beside the events it is
+            // made of, has to find it among them where it happened.
             return Some(Telling {
                 group: group.clone(),
                 open: true,
-                at: seen.logged,
+                at: group.last,
             });
         }
         None
@@ -366,6 +391,7 @@ mod tests {
             logged: time,
             measured,
             carried,
+            source: 0,
         }
     }
 
@@ -459,6 +485,7 @@ mod tests {
             logged: 6 * MINUTE,
             measured: &[],
             carried: &[],
+            source: 0,
         };
         assert!(state.add(&d, late).is_none());
         assert_eq!(state.counts.late, 1);

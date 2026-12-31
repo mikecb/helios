@@ -501,6 +501,7 @@ title, level and tags, firing once when the count is first met. Its cases give
 | `event_count` | The events its rules fire on |
 | `value_count` | The different values of the condition's `field` among them |
 | `temporal` | How many of its rules fired: all of them, unless the condition says |
+| `temporal_ordered` | Nothing: its rules fired one after another, in the order given |
 
 A field in `group-by`, and a `value_count`'s field, is found as a rule's fields
 are: the column the dataset's `[dataset.sigma.fields]` says it is; a column,
@@ -520,8 +521,10 @@ What differs from Sigma, and what is not read:
   and not one. It may be `1d` at most.
 - **A correlation with no `group-by` is refused.** Helios counts for each of
   something.
-- **`temporal_ordered` is refused** until there are sequences, and so are
-  `aliases`, a correlation of correlations (write a derivation that reads the
+- **`temporal_ordered` is a [sequence](#sequences)** whose steps are the rules
+  in the order given, and not an aggregate: it is found whenever they fired in
+  that order within the `timespan`, wherever in the clock's windows that fell.
+- **Refused:** `aliases`, a correlation of correlations (write a derivation that reads the
   other's dataset), `neq`, and the sums, averages and percentiles of Sigma 2.1.
 - **The rules it counts are rules of the pack like any other,** with cases of
   their own, on or off as a person decides. The correlation counts what they
@@ -664,10 +667,13 @@ a window's edge are three in one group and two in the next, and a bound of five
 is met by neither. A case in `sshd/derivations/password_guessed.json` shows it.
 Sliding windows are not built.
 
-A derivation that reads what another makes is given its events when they are
-final, and counts each at the time it became so and not at the time what it
-tells of began: a session that ran from nine to five is one of five o'clock's.
-Derivations that read each other in a circle are refused.
+A derivation that reads what another makes is given each of its events once.
+Unless it says, that is when the event is final, counted at the time it became
+so and not at the time what it tells of began: a session that ran from nine to
+five is one of five o'clock's. With `takes: first` it is when the event is
+first told of instead, which for a burst is as its bound is met and for a
+session as it opens: sooner, and of something still open only as much as there
+was then. Derivations that read each other in a circle are refused.
 
 ### Spans
 
@@ -704,8 +710,9 @@ within: 1d
 A span is told of when it begins, open, and again when it ends, under one id.
 `.record.outcome` says how it ended: `ended` by an event, `quiet` for `gap`,
 `unfinished` at `within`, or `replaced` where another began for the same key
-before it ended. `when` is not for a span, which is told of before anything of
-it can be weighed.
+before it ended. (One begun twice in the same instant is begun once: a line
+logged twice is not two sessions.) `when` is not for a span, which is told of
+before anything of it can be weighed.
 
 An event that would end a span where none is open, and one that falls outside
 every span where spans begin by an event, are counted and left out.
@@ -740,9 +747,102 @@ told of, everything being new to what has only begun to look: as long as
 must have sent for its silence to be one: 2 unless said. Something silent for
 thirty times `within` is forgotten, and never returns.
 
+### Sequences
+
+A sequence is one named thing from different events in order.
+
+```yaml
+title: A password was guessed at, and then the login worked
+kind: sequence
+dataset: sshd.guessed_then_in
+reads: [sshd.password_guessed, sshd]
+takes: first
+key:
+  user: user.name
+  address: src_endpoint.ip
+within: 30m
+steps:
+  - name: guessed
+    in: sshd.password_guessed
+    where:
+      burst: { class_uid: 3002 }
+      condition: burst
+  - name: logged_in
+    in: sshd
+    where:
+      accepted: { class_uid: 3002, activity_id: 1, status_id: 1 }
+      condition: accepted
+carry:
+  host: dst_endpoint.hostname
+```
+
+Each step has a `name` and a `where`, and may say which dataset its events are
+`in` when the derivation reads several. There are from two to eight. The
+sequence is one event, told of once, when its last step happens: its `count`
+is its steps, it runs from the first to the last, and `.record.steps` has each
+by its name, with when it happened and what was carried from it
+(`.record.steps.logged_in.host`).
+
+- **It is found wherever its steps happened in order** for one key within
+  `within`, whatever else happened between them and however often a step was
+  repeated. Of the ways there are to find it, it is the one that began last. An
+  attacker who repeats the first step, or scatters other things between the
+  steps, does not throw it off.
+- **One event is one step.** Two steps that the same events could be take two
+  of them.
+- **Events of one instant are taken in the order the sequence asks for.** A log
+  that keeps time to the second says nothing of which of two came first.
+- **What made it is used up.** After a sequence, the next needs its first step
+  again: a second login after one burst is not a second sequence. And none
+  begins in the instant the last one ended, so no two of a key begin together.
+- **The key is the same columns in every dataset it reads.** What the firewall
+  calls `src_endpoint.ip` the proxy must too, which is what mapping to one
+  schema is for.
+
+A rule on it, and a planted attack that rule catches, are in the `sshd` pack:
+`rules/password_guessed_then_login.yml`.
+
+### Fusions
+
+A fusion is one event from several datasets' accounts of the same thing: the
+firewall, the proxy and the agent on the host each logged one connection.
+
+```yaml
+kind: fusion
+dataset: edge.connection
+reads: [edge.firewall, edge.proxy]
+key:
+  from: src_endpoint.ip
+  to: dst_endpoint.ip
+  port: dst_endpoint.port
+within: 5s
+carry:
+  product: metadata.product.name
+when:
+  sources:
+    gte: 2
+```
+
+It reads two datasets or more, and the key is what makes two accounts
+accounts of one thing. The first account of a key opens an event, which takes
+every account of that key in the `within` after it, an hour at most, and is
+then told of, once. It does not stretch: a connection made again every second
+is not one event without end.
+
+`.record.sources` has each dataset that gave an account, by its name, with
+when its first was and what was carried from it
+(`.record.sources."edge.proxy".time`), and `.record.missing` names those that
+gave none. `when` may say how many `sources` there must be; left out, what
+only one of them saw is an event too, and says who did not see it. That is
+often the one worth having: a connection the firewall passed and the proxy
+never saw did not go by the proxy.
+
+No pack kept here has two accounts of one thing yet, so there is no fusion
+among them: the one above is in `crates/helios-derive/tests/fusion.rs`.
+
 ### In order
 
-Spans and state changes take their events in the order they happened, whatever
+Every kind but the aggregate takes its events in the order they happened, whatever
 order they arrived in: a disconnect is no end to a session whose login has not
 been read. So an event waits until the records being received are `wait` past
 it, and is then taken in its turn. Two things follow. These kinds tell of

@@ -231,6 +231,7 @@ async fn a_detection_is_proposed_tried_replayed_accepted_and_turned_on() {
         ids,
         [
             "sshd/many_names_tried",
+            "sshd/password_guessed_then_login",
             "sshd/root_from_several_addresses",
             "sshd/root_login_accepted",
             "sshd/too_many_attempts"
@@ -583,7 +584,7 @@ async fn a_proposed_mapping_keeps_its_pack_s_rules_and_says_which_it_would_break
     assert_eq!(same["state"], "waiting", "{same}");
     assert_eq!(same["tier"], "adds", "{same}");
     let rules = same["trial"]["rules"].as_array().unwrap();
-    assert_eq!(rules.len(), 4);
+    assert_eq!(rules.len(), 5);
     assert!(
         rules.iter().all(|rule| rule["failures"] == json!([])),
         "{rules:?}"
@@ -593,13 +594,16 @@ async fn a_proposed_mapping_keeps_its_pack_s_rules_and_says_which_it_would_break
     assert_eq!(rules[0]["name"], "many_names_tried");
     assert_eq!(rules[0]["runs_on"], json!(["sshd.names_tried"]));
     // And one a Sigma correlation, on the count it is read as.
-    assert_eq!(rules[1]["name"], "root_from_several_addresses");
+    assert_eq!(rules[2]["name"], "root_from_several_addresses");
     assert_eq!(
-        rules[1]["runs_on"],
+        rules[2]["runs_on"],
         json!(["sshd.root_from_several_addresses"])
     );
-    assert_eq!(rules[2]["name"], "root_login_accepted");
-    assert_eq!(rules[2]["runs_on"], json!(["sshd"]));
+    // One on a sequence, which reads what another derivation makes.
+    assert_eq!(rules[1]["name"], "password_guessed_then_login");
+    assert_eq!(rules[1]["runs_on"], json!(["sshd.guessed_then_in"]));
+    assert_eq!(rules[3]["name"], "root_login_accepted");
+    assert_eq!(rules[3]["runs_on"], json!(["sshd"]));
 
     // Accepted, the pack that takes the old one's place has its rules and
     // what it says of the dataset for rules; and the detection is still on.
@@ -679,9 +683,14 @@ async fn what_would_lose_a_planted_attack_is_refused_before_a_person_sees_it() {
     );
     let guessed = &attacks[2];
     assert_eq!(guessed["caught_by"], json!([]));
+    // One of the three a rule on a sequence: the failures, then the login.
     assert_eq!(
         guessed["would_be_caught_by"],
-        json!(["sshd/root_login_accepted", "sshd/too_many_attempts"])
+        json!([
+            "sshd/password_guessed_then_login",
+            "sshd/root_login_accepted",
+            "sshd/too_many_attempts"
+        ])
     );
     assert_eq!(
         (&guessed["records"], &guessed["datasets"]),
@@ -793,7 +802,8 @@ async fn what_would_lose_a_planted_attack_is_refused_before_a_person_sees_it() {
     assert_eq!(
         rows[2],
         json!({"attack": "sshd/root_password_guessed", "caught_by": ["sshd/root_login_accepted"],
-            "would_be_caught_by": ["sshd/too_many_attempts"], "in_reach": true})
+            "would_be_caught_by": ["sshd/password_guessed_then_login", "sshd/too_many_attempts"],
+            "in_reach": true})
     );
     assert_eq!(rows[3]["caught_by"], json!(["sshd/root_login_accepted"]));
     assert_eq!(rows[0]["in_reach"], false);
@@ -818,7 +828,7 @@ async fn what_would_lose_a_planted_attack_is_refused_before_a_person_sees_it() {
     assert!(
         shown.contains(
             "        caught by sshd/root_login_accepted\n        and would be by \
-             sshd/too_many_attempts, which is off"
+             sshd/password_guessed_then_login, sshd/too_many_attempts, which are off\n"
         ),
         "{shown}"
     );

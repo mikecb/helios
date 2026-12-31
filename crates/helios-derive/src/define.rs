@@ -41,6 +41,39 @@ pub enum Kind {
     Span,
     /// An event the stream implies and no record states.
     StateChange,
+    /// One named activity from different events in order.
+    Sequence,
+    /// One event from several sources' accounts of the same occurrence.
+    Fusion,
+}
+
+/// Which telling of a derived event a derivation that reads it takes. An
+/// event may be told of twice, as it opens and as it ends, and is one
+/// event: so it is taken once, at one or the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Takes {
+    /// As it ends, whole. What is counted or summed over is all there.
+    #[default]
+    Final,
+    /// As it is first told of, which for what is told of once is the same.
+    /// Sooner, and of what is still open only as much as there was then.
+    First,
+}
+
+/// One step of a sequence.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    /// What the step is called, in what `emit` is given.
+    pub name: String,
+    /// Which events are this step: a Sigma detection, as `where` is.
+    #[serde(default, rename = "where")]
+    pub picks: Option<serde_yaml_ng::Value>,
+    /// The dataset its events are in, where the derivation reads several
+    /// and the step is of one.
+    #[serde(default, rename = "in")]
+    pub dataset: Option<String>,
 }
 
 /// Which change a state change tells of.
@@ -59,9 +92,23 @@ impl Kind {
             Kind::Aggregate => "aggregate",
             Kind::Span => "span",
             Kind::StateChange => "state_change",
+            Kind::Sequence => "sequence",
+            Kind::Fusion => "fusion",
         }
     }
+
+    /// Whether it takes its events in the order they happened, and so
+    /// only once the records received are `wait` past them.
+    pub fn in_order(self) -> bool {
+        self != Kind::Aggregate
+    }
 }
+
+/// In `when`, for a fusion: how many of the datasets it reads gave an
+/// account.
+pub const SOURCES: &str = "sources";
+/// The furthest apart two accounts of one occurrence may be.
+const LONGEST_FUSION: i64 = 3_600 * SECOND;
 
 /// A length of time, written `30s`, `5m`, `1h` or `1d`. Microseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -218,6 +265,12 @@ pub struct Definition {
     /// For a span: how long with no event ends one.
     #[serde(default)]
     pub gap: Option<Span>,
+    /// Which telling of the derived events it reads it takes.
+    #[serde(default)]
+    pub takes: Takes,
+    /// For a sequence: its steps, in the order they must happen.
+    #[serde(default)]
+    pub steps: Vec<Step>,
     /// For a state change: which.
     #[serde(default)]
     pub change: Option<Change>,
@@ -299,7 +352,7 @@ impl Definition {
             }
         }
         let (measures, counts) = match &of.counts {
-            Counts::Events => (BTreeMap::new(), COUNT),
+            Counts::Events | Counts::InOrder => (BTreeMap::new(), COUNT),
             Counts::Values(field) => (
                 BTreeMap::from([("values".to_string(), Measure::Distinct(field.clone()))]),
                 "values",
@@ -338,6 +391,21 @@ impl Definition {
                 "to_string!(.record.measures.rules) + \" rules fired, on \" + \
                  to_string!(.record.count) + \" events\""
             }
+            Counts::InOrder => "to_string!(.record.count) + \" rules fired, in order\"",
+        };
+        // Rules in order are a sequence, and each rule a step of it.
+        let in_order = of.counts == Counts::InOrder;
+        let steps: Vec<Step> = match in_order {
+            true => counted
+                .rules
+                .iter()
+                .map(|(rule, _, _)| Step {
+                    name: part(rule),
+                    picks: None,
+                    dataset: None,
+                })
+                .collect(),
+            false => Vec::new(),
         };
         let emit = format!(
             ".class_uid = 2004\n.activity_id = 1\n.severity_id = {severity}\n\
@@ -348,7 +416,10 @@ impl Definition {
         let definition = Definition {
             title: of.title.clone(),
             description: of.fires.description.clone().unwrap_or_default(),
-            kind: Kind::Aggregate,
+            kind: match in_order {
+                true => Kind::Sequence,
+                false => Kind::Aggregate,
+            },
             dataset: counted.dataset.clone(),
             reads: Reads::Many(reads.to_vec()),
             picks: None,
@@ -356,6 +427,8 @@ impl Definition {
             starts: None,
             ends: None,
             gap: None,
+            takes: Takes::Final,
+            steps,
             change: None,
             learn: None,
             after: None,
@@ -363,7 +436,10 @@ impl Definition {
             wait: None,
             measures,
             carry: BTreeMap::new(),
-            when: BTreeMap::from([(counts.to_string(), bound)]),
+            when: match in_order {
+                true => BTreeMap::new(),
+                false => BTreeMap::from([(counts.to_string(), bound)]),
+            },
             most: None,
             emit,
             counted: counted
@@ -454,7 +530,16 @@ impl Definition {
             ));
         }
         for (name, bound) in &self.when {
-            if name != COUNT && !self.measures.contains_key(name) {
+            let known = match self.kind {
+                Kind::Fusion => name == SOURCES,
+                _ => name == COUNT || self.measures.contains_key(name),
+            };
+            if !known && self.kind == Kind::Fusion {
+                return Err(format!(
+                    "when names {name}; of a fusion it may say how many {SOURCES} gave an account"
+                ));
+            }
+            if !known {
                 return Err(format!("when names {name}, which is not a measure"));
             }
             if !bound.says_something() {
@@ -465,8 +550,9 @@ impl Definition {
         }
         let longest = match self.kind {
             Kind::Aggregate => LONGEST_WINDOW,
-            Kind::Span => LONGEST_SPAN,
+            Kind::Span | Kind::Sequence => LONGEST_SPAN,
             Kind::StateChange => LONGEST_MEMORY,
+            Kind::Fusion => LONGEST_FUSION,
         };
         if !(SHORTEST_WINDOW..=longest).contains(&self.within.0) {
             return Err(format!(
@@ -512,13 +598,69 @@ impl Definition {
             not_for("learn", self.learn.is_some())?;
             not_for("after", self.after.is_some())?;
         }
-        if self.kind != Kind::Aggregate {
+        if !matches!(self.kind, Kind::Aggregate | Kind::Fusion) {
             // A span is told of when it opens, before anything of it can
             // be weighed.
             not_for("when", !self.when.is_empty())?;
         }
+        if self.kind != Kind::Sequence {
+            not_for("steps", !self.steps.is_empty())?;
+        }
         match self.kind {
             Kind::Aggregate => {}
+            Kind::Fusion => {
+                not_for("measures", !self.measures.is_empty())?;
+                if self.reads.all().len() < 2 {
+                    return Err(
+                        "a fusion is of several datasets' accounts of one thing: it reads two \
+                         or more"
+                            .to_string(),
+                    );
+                }
+            }
+            Kind::Sequence => {
+                not_for("measures", !self.measures.is_empty())?;
+                if !(2..=MOST_PARTS).contains(&self.steps.len()) {
+                    return Err(format!(
+                        "a sequence has from 2 to {MOST_PARTS} steps, and this has {}",
+                        self.steps.len()
+                    ));
+                }
+                for (at, step) in self.steps.iter().enumerate() {
+                    let plain = !step.name.is_empty()
+                        && step.name.len() <= 32
+                        && step.name.starts_with(|c: char| c.is_ascii_lowercase())
+                        && step
+                            .name
+                            .chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+                    if !plain {
+                        return Err(format!(
+                            "{:?} is not a name for a step: lower-case letters, digits and _, beginning with a letter",
+                            step.name
+                        ));
+                    }
+                    if self.steps[..at].iter().any(|other| other.name == step.name) {
+                        return Err(format!("two steps are called {}", step.name));
+                    }
+                    // Rules stand in for the steps of what was read from
+                    // Sigma.
+                    if step.picks.is_none() && self.counted.is_empty() {
+                        return Err(format!(
+                            "the step {} does not say which events it is: give it a where",
+                            step.name
+                        ));
+                    }
+                    if let Some(dataset) = &step.dataset
+                        && !self.reads.all().contains(&dataset.as_str())
+                    {
+                        return Err(format!(
+                            "the step {} is in {dataset}, which the derivation does not read",
+                            step.name
+                        ));
+                    }
+                }
+            }
             Kind::Span => {
                 if self.ends.is_none() && self.gap.is_none() {
                     return Err(
