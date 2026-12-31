@@ -154,13 +154,53 @@ pub fn table_name(dataset: &str) -> String {
     dataset.replace(['.', '-'], "_")
 }
 
+/// Where a dataset's pack is, among the packs under `dir`, and how many
+/// datasets that pack defines. Reads only the manifests.
+pub fn pack_of(dir: &Path, dataset: &str) -> Result<Option<(std::path::PathBuf, usize)>> {
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        #[serde(default)]
+        dataset: Vec<Named>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Named {
+        name: String,
+    }
+    let mut found = None;
+    for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(text) = std::fs::read_to_string(path.join("pack.toml")) else {
+            continue;
+        };
+        // A pack that cannot be read is no dataset's here. Whatever goes by
+        // the packs next reads them whole, and says what is wrong with it.
+        let Ok(manifest) = toml::from_str::<Manifest>(&text) else {
+            continue;
+        };
+        if manifest.dataset.iter().any(|d| d.name == dataset) {
+            found = Some((path, manifest.dataset.len()));
+        }
+    }
+    Ok(found)
+}
+
 /// Loads every pack under `dir`: each directory in it that holds a
 /// `pack.toml`. These are mappings whoever runs Helios put there, which is
 /// what makes them approved (DESIGN 5.2).
 pub fn load_packs(dir: &Path) -> Result<Vec<Wanted>> {
     let mut dirs = Vec::new();
     for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
-        let path = entry?.path();
+        let entry = entry?;
+        // A directory whose name begins with a dot is a pack on its way in
+        // or out, and not one to go by.
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
         if path.join("pack.toml").is_file() {
             dirs.push(path);
         }

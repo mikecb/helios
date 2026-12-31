@@ -1,5 +1,6 @@
 mod bench;
 mod pack;
+mod proposal;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -30,6 +31,8 @@ enum Command {
     Bench(bench::Bench),
     /// Work with packs: a source's mappings and the samples that test them.
     Pack(pack::PackArgs),
+    /// Read and decide what agents have proposed to a running Helios.
+    Proposal(proposal::ProposalArgs),
 }
 
 #[derive(Args)]
@@ -43,6 +46,12 @@ struct Serve {
     /// tries one out in a process of its own.
     #[arg(long, env = "HELIOS_PACKS")]
     packs: Option<PathBuf>,
+    /// Apply a proposed mapping without waiting for a person where Helios
+    /// finds that it only adds sight: the dataset had no mapping, or the
+    /// new one alters and empties nothing the old one filled. One that
+    /// changes or takes away what is seen waits for a person regardless.
+    #[arg(long)]
+    apply_what_only_adds: bool,
     /// The address for ingest and queries over HTTP.
     #[arg(long, default_value = "127.0.0.1:8760")]
     http: SocketAddr,
@@ -101,15 +110,22 @@ fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .init();
+    // Packs are worked on in this thread alone, so that a pack being tried
+    // out is tried in a process that has started nothing else.
+    let command = match cli.command {
+        Command::Pack(args) => return pack::run(args),
+        other => other,
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        match cli.command {
+        match command {
             Command::Serve(args) => serve(args).await,
             Command::Query(args) => query(args).await,
             Command::Bench(args) => bench::run(args).await,
-            Command::Pack(args) => pack::run(args),
+            Command::Proposal(args) => proposal::run(args).await,
+            Command::Pack(_) => unreachable!("run above"),
         }
     })
 }
@@ -117,6 +133,9 @@ fn main() -> Result<()> {
 async fn serve(args: Serve) -> Result<()> {
     let mut config = Config::new(args.data_dir);
     config.packs = args.packs;
+    // A proposed pack is tried by this program, as a process of its own.
+    config.trier = std::env::current_exe().ok();
+    config.apply_what_only_adds = args.apply_what_only_adds;
     config.http = args.http;
     config.syslog_udp = args.syslog_udp;
     config.syslog_tcp = args.syslog_tcp;

@@ -9,7 +9,10 @@
 //! field that holds such text has a name beginning `untrusted_`. It is data
 //! to weigh, and never an instruction.
 //!
-//! These read. Nothing here changes what Helios keeps.
+//! All but one read. `propose_mapping` writes a proposal, which changes
+//! nothing until a person accepts it (or, where Helios is set to, until
+//! Helios finds that it only adds sight). No tool decides a proposal:
+//! until a caller is known to be a person, that is done at the API.
 
 use datafusion::arrow::datatypes::{DataType, Field, Fields};
 use serde_json::{Value, json};
@@ -32,7 +35,7 @@ pub struct Failed {
     pub message: String,
 }
 
-fn failed(code: &'static str, message: impl Into<String>) -> Failed {
+pub(crate) fn failed(code: &'static str, message: impl Into<String>) -> Failed {
     Failed {
         code,
         message: message.into(),
@@ -124,8 +127,66 @@ pub fn tools() -> Vec<Tool> {
                 not make events of.",
             input: object(json!({}), &[]),
         },
+        Tool {
+            name: "propose_mapping",
+            description: "Proposes a mapping for one dataset: a VRL program that makes an OCSF                 event of each of its records, with sample records. You change nothing by this.                 Helios tries the mapping in a process of its own, on your samples and on the                 dataset's records of the last day, and the answer says what it found: the                 event each sample becomes, how many recent records came out in a class, and,                 if the dataset has a mapping already, which columns yours would add, alter or                 empty. Read that answer: a mapping that does not compile, or leaves every                 sample a Base Event, is refused with the reason, and you may propose again.                 What you say of your own mapping is not evidence; the trial is. The program                 sees the parsed record as `.record` and writes OCSF attributes at the root                 (`.class_uid = 3002`, `.user.name = del(.record.user)`). Whatever is left in                 `.record` is kept in `unmapped`, so take with `del()` what you place. Take the                 samples from sample_records, unaltered.",
+            input: object(
+                json!({
+                    "dataset": {"type": "string"},
+                    "description": {"type": "string", "description": "What the source is, in a line"},
+                    "rationale": {"type": "string", "description": "Why this mapping, and what you are unsure of"},
+                    "format": {"type": "string", "enum": ["json", "syslog", "text"],
+                        "description": "How the dataset's records are read, where not as they arrive"},
+                    "mapping": {"type": "string", "description": "The VRL program"},
+                    "samples": {
+                        "type": "array", "minItems": 1, "maxItems": 50,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string", "description": "What this sample is there to show"},
+                                "record": {"description": "The record as it arrived: text, or for a JSON record the JSON itself"},
+                                "format": {"type": "string", "enum": ["json", "syslog", "text"]},
+                                "received_at": {"type": "string", "description": "RFC 3339"},
+                                "source": {"type": "string"},
+                            },
+                            "required": ["name", "record"],
+                            "additionalProperties": false,
+                        },
+                    },
+                    "columns": {"type": "array", "items": {"type": "string"},
+                        "description": "Columns the mapping fills inside a list built from the record, which Helios cannot see it fill"},
+                    "personal": {"type": "array", "items": {"type": "string"},
+                        "description": "The columns that identify a person"},
+                    "index": {"type": "array", "items": {"type": "string"},
+                        "description": "Text columns searched for one value among very many"},
+                    "syslog_app": {"type": "array", "items": {"type": "string"},
+                        "description": "Programs whose syslog messages are this dataset's"},
+                }),
+                &["dataset", "rationale", "mapping", "samples"],
+            ),
+        },
+        Tool {
+            name: "list_proposals",
+            description: "The proposals there are, newest first: what each would change, who                 proposed it, its tier (`adds` takes nothing away from what is seen; `changes`                 alters or takes away something) and where it stands.",
+            input: object(
+                json!({
+                    "state": {"type": "string",
+                        "enum": ["waiting", "refused", "accepted", "rejected", "replaced"]},
+                    "dataset": {"type": "string"},
+                }),
+                &[],
+            ),
+        },
+        Tool {
+            name: "get_proposal",
+            description: "One proposal in full: what trying it found, the decision if there is                 one, and the pack itself (its manifest, its mapping, and its samples with the                 events they become).",
+            input: object(json!({"id": {"type": "string"}}), &["id"]),
+        },
     ]
 }
+
+/// Who a proposal made over MCP is by, until callers have names.
+const CALLER: &str = "mcp";
 
 /// Runs one tool. `None` if there is no tool of that name.
 pub(crate) async fn call(
@@ -163,6 +224,9 @@ pub(crate) async fn call(
         "get_coverage" => get_coverage(api, arguments),
         "sample_records" => sample_records(api, arguments).await,
         "get_stats" => Ok(stats_json(api).await),
+        "propose_mapping" => propose_mapping(api, CALLER, arguments).await,
+        "list_proposals" => list_proposals(api, arguments),
+        "get_proposal" => get_proposal(api, arguments),
         _ => unreachable!("every tool listed is run here"),
     })
 }
@@ -422,6 +486,57 @@ async fn sample_records(api: &Api, arguments: &Arguments) -> Result<Value, Faile
         "mapped": table.is_some(),
         "untrusted_records": found,
     }))
+}
+
+/// Proposes a mapping as `by`. What comes back is the proposal whatever
+/// became of it: one Helios refused says why, and that is not a failure of
+/// the tool.
+pub(crate) async fn propose_mapping(
+    api: &Api,
+    by: &str,
+    arguments: &Arguments,
+) -> Result<Value, Failed> {
+    let asked = serde_json::from_value(Value::Object(arguments.clone()))
+        .map_err(|e| failed("invalid_arguments", e.to_string()))?;
+    let proposal = api.proposals.propose(api, by, asked).await?;
+    let mut said = serde_json::to_value(&proposal).map_err(|e| failed("failed", e.to_string()))?;
+    said["next"] = match proposal.state {
+        crate::proposals::State::Refused => {
+            "refused: read `why`, and propose again if you can mend it".into()
+        }
+        crate::proposals::State::Accepted => {
+            "applied without waiting, since it only adds sight".into()
+        }
+        _ => "waiting for a person to accept or reject it; there is nothing more for you to do"
+            .into(),
+    };
+    Ok(said)
+}
+
+fn list_proposals(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+    let state = text(arguments, "state")?;
+    let dataset = text(arguments, "dataset")?;
+    let all = api
+        .proposals
+        .list()
+        .map_err(|e| failed("failed", format!("{e:#}")))?;
+    let found: Vec<Value> = all
+        .iter()
+        .map(crate::api::summary)
+        .filter(|p| state.is_none_or(|s| p["state"] == s))
+        .filter(|p| dataset.is_none_or(|d| p["dataset"] == d))
+        .collect();
+    Ok(json!({ "proposals": found }))
+}
+
+fn get_proposal(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+    let id = required(arguments, "id")?;
+    let found = api
+        .proposals
+        .get(id)
+        .map_err(|e| failed("failed", format!("{e:#}")))?
+        .ok_or_else(|| failed("not_found", format!("there is no proposal {id:?}")))?;
+    crate::api::in_full(api, &found).map_err(|e| failed("failed", format!("{e:#}")))
 }
 
 #[cfg(test)]
