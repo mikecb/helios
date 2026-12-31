@@ -23,6 +23,7 @@ helios-server = { path = "crates/helios-server" }
 helios-agents = { path = "crates/helios-agents" }
 helios-detect = { path = "crates/helios-detect" }
 
+aho-corasick = "1"
 anyhow = "1"
 # The official SDK for the Claude API. Only its client for the API itself.
 anthropic = { version = "0.5", default-features = false, features = ["rustls"] }

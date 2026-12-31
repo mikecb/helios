@@ -1,8 +1,9 @@
 //! A Sigma rule is text someone else wrote, and it is run on records anyone
 //! can send. Neither can make reading, compiling or running a rule panic. A
 //! rule that is refused leaves nothing behind, the same rule twice asks its
-//! questions once, and what a rule says of an event does not depend on the
-//! events beside it.
+//! questions once, what a rule says of an event does not depend on the
+//! events beside it, and the tests of all the rules made together say what
+//! each says made alone.
 //!
 //! The input is the rule's text, a zero byte, and what the events are made
 //! from, so that a rule file is a seed as it stands.
@@ -145,6 +146,19 @@ fuzz_target!(|data: &[u8]| {
     let whole = batch(events);
     let hits = matcher.matches(&whole);
     assert_eq!(hits.len(), matcher.len());
+    // The tests made together say what they say made one at a time. The
+    // slow way builds each record whole and cannot build one nested very
+    // deeply, where the fast way passes over the parts no rule reads.
+    let deep = events.iter().any(|event| {
+        let raw = event.raw.as_deref().unwrap_or_default();
+        raw.bytes()
+            .filter(|byte| matches!(byte, b'[' | b'{'))
+            .count()
+            > 100
+    });
+    if !deep {
+        assert_eq!(hits, matcher.matches_one_by_one(&whole));
+    }
     for rows in &hits {
         assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
         assert!(rows.iter().all(|row| (*row as usize) < events.len()));
