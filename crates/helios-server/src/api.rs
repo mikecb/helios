@@ -42,7 +42,11 @@ pub fn router(core: Arc<Core>, ingest: Ingest, config: &Config) -> Router {
         .route("/v1/flush", post(flush))
         .route("/v1/stats", get(stats))
         .with_state(api)
-        .merge(helios_ingest::http::router(ingest, config.max_body_bytes));
+        .merge(helios_ingest::http::router(
+            ingest.clone(),
+            config.max_body_bytes,
+        ))
+        .merge(helios_ingest::otlp::router(ingest, config.max_body_bytes));
     if let Some(token) = config.token.clone() {
         let token: Arc<str> = token.into();
         app = app.layer(middleware::from_fn(move |request: Request, next: Next| {
@@ -50,6 +54,8 @@ pub fn router(core: Arc<Core>, ingest: Ingest, config: &Config) -> Router {
             async move {
                 if authorized(request.headers(), &token) {
                     next.run(request).await
+                } else if helios_ingest::otlp::is_grpc(request.headers()) {
+                    helios_ingest::otlp::grpc_unauthenticated("missing or wrong token")
                 } else {
                     error(StatusCode::UNAUTHORIZED, "missing or wrong token")
                 }

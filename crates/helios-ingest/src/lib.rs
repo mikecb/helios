@@ -2,6 +2,7 @@
 //! makes a record durable before its sender is told it was received.
 
 pub mod http;
+pub mod otlp;
 mod pipeline;
 mod stats;
 pub mod syslog;

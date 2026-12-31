@@ -105,3 +105,10 @@ path = "fuzz_targets/map_records.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "otlp_logs"
+path = "fuzz_targets/otlp_logs.rs"
+test = false
+doc = false
+bench = false

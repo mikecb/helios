@@ -428,6 +428,25 @@ async fn requests_that_are_refused() {
         400
     );
     assert_eq!(client.ingest("a", &"x".repeat(2000)).await.status(), 413);
+    // An OTLP request over the limit, as sent and as it would decompress.
+    let otlp = |body: Vec<u8>| {
+        client
+            .post("/v1/logs", body)
+            .header("content-type", "application/x-protobuf")
+    };
+    assert_eq!(otlp(vec![0; 2000]).send().await.unwrap().status(), 413);
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    std::io::Write::write_all(&mut gz, &vec![0; 64 << 10]).unwrap();
+    let small = gz.finish().unwrap();
+    assert!(small.len() < 1024, "{}", small.len());
+    let reply = otlp(small)
+        .header("content-encoding", "gzip")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 400);
+    let said = String::from_utf8_lossy(&reply.bytes().await.unwrap()).into_owned();
+    assert!(said.contains("decompressed"), "{said}");
     assert_eq!(
         client
             .ingest("a", "\n\n")
@@ -1060,5 +1079,276 @@ async fn every_pack_here_takes_its_samples_and_events_reads_them_together() {
     for (dataset, counts) in stats["datasets"].as_object().unwrap() {
         assert_eq!(counts["unplaced"], 0, "{dataset}");
     }
+    server.shutdown().await.unwrap();
+}
+
+mod otlp {
+    pub use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest as Export;
+    pub use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceResponse as Exported;
+    pub use opentelemetry_proto::tonic::collector::logs::v1::logs_service_client::LogsServiceClient;
+    use opentelemetry_proto::tonic::common::v1::any_value::Value as Any;
+    use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue};
+    use opentelemetry_proto::tonic::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
+    use opentelemetry_proto::tonic::resource::v1::Resource;
+
+    fn text(key: &str, value: &str) -> KeyValue {
+        KeyValue {
+            key: key.into(),
+            value: Some(AnyValue {
+                value: Some(Any::StringValue(value.into())),
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// Sign-ins at a door, as a program instrumented with OpenTelemetry
+    /// would send them: `who` at the given hours after noon.
+    pub fn export(resource: &[(&str, &str)], who: &[&str]) -> Export {
+        let log_records = who
+            .iter()
+            .enumerate()
+            .map(|(hour, who)| LogRecord {
+                time_unix_nano: (1_798_632_000 + hour as u64 * 3600) * 1_000_000_000,
+                severity_number: 9,
+                body: Some(AnyValue {
+                    value: Some(Any::StringValue(format!("{who} came in"))),
+                }),
+                attributes: vec![text("who", who)],
+                ..Default::default()
+            })
+            .collect();
+        Export {
+            resource_logs: vec![ResourceLogs {
+                resource: Some(Resource {
+                    attributes: resource.iter().map(|(k, v)| text(k, v)).collect(),
+                    ..Default::default()
+                }),
+                scope_logs: vec![ScopeLogs {
+                    log_records,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        }
+    }
+}
+
+#[tokio::test]
+async fn otlp_logs_over_http_as_protobuf_and_as_json() {
+    use prost::Message;
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(config(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    let send = |content_type: &'static str, body: Vec<u8>| {
+        client
+            .post("/v1/logs", body)
+            .header("content-type", content_type)
+    };
+
+    // Protobuf, and the reply is protobuf: an empty response, all taken.
+    let request = otlp::export(&[("host.name", "door-1")], &["jo", "sam"]);
+    let reply = send("application/x-protobuf", request.encode_to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.headers()["content-type"], "application/x-protobuf");
+    let reply = otlp::Exported::decode(reply.bytes().await.unwrap()).unwrap();
+    assert_eq!(reply, otlp::Exported::default());
+
+    // The same compressed.
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut gz, &request.encode_to_vec()).unwrap();
+    let reply = send("application/x-protobuf", gz.finish().unwrap())
+        .header("content-encoding", "gzip")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+
+    // JSON as the protocol writes it: camelCase, 64-bit numbers as text,
+    // and a resource that says which dataset its records are for.
+    let json = r#"{"resourceLogs":[{
+        "resource":{"attributes":[{"key":"helios.dataset","value":{"stringValue":"gate.audit"}}]},
+        "scopeLogs":[{"scope":{"name":"gate"},"logRecords":[
+            {"timeUnixNano":"1798632000000000000","severityText":"WARN",
+             "body":{"stringValue":"held open"},
+             "attributes":[{"key":"seconds","value":{"intValue":"95"}}],
+             "traceId":"5b8efff798038103d269b633813fc60c","spanId":"eee19b7ec3c1b174"}
+        ]}]}]}"#;
+    let reply = send("application/json; charset=utf-8", json.into())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.text().await.unwrap(), "{}");
+
+    client.wait_for("", 5).await;
+    let rows = client
+        .query(
+            "SELECT dataset, source, time, json_get(raw, 'attributes.who') AS who, \
+             json_get(raw, 'body') AS body FROM records \
+             WHERE dataset = 'otlp' ORDER BY time, who LIMIT 1",
+        )
+        .await;
+    assert_eq!(rows[0]["source"], "door-1");
+    assert_eq!(rows[0]["who"], "jo");
+    assert_eq!(rows[0]["body"], "jo came in");
+    assert_eq!(rows[0]["time"], "2026-12-30T12:00:00Z");
+    assert_eq!(client.count("WHERE dataset = 'otlp'").await, 4);
+    let rows = client
+        .query(
+            "SELECT json_get(raw, 'severity_text') AS severity, \
+             json_get(raw, 'attributes.seconds') AS seconds, \
+             json_get(raw, 'trace_id') AS trace, json_get(raw, 'scope.name') AS scope \
+             FROM records WHERE dataset = 'gate.audit'",
+        )
+        .await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["severity"], "WARN");
+    assert_eq!(rows[0]["seconds"], "95");
+    assert_eq!(rows[0]["trace"], "5b8efff798038103d269b633813fc60c");
+    assert_eq!(rows[0]["scope"], "gate");
+
+    // What is refused, and how the protocol says so.
+    let reply = send("text/plain", b"hello".to_vec()).send().await.unwrap();
+    assert_eq!(reply.status(), 415);
+    let reply = send("application/x-protobuf", b"\xff\xff\xff".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 400);
+    assert_eq!(reply.headers()["content-type"], "application/x-protobuf");
+    let reply = send("application/json", b"{\"resourceLogs\":7}".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 400);
+    let said: Value = reply.json().await.unwrap();
+    assert!(
+        said["message"]
+            .as_str()
+            .unwrap()
+            .contains("not an OTLP logs request")
+    );
+    let reply = send("application/x-protobuf", b"not gzip".to_vec())
+        .header("content-encoding", "gzip")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 400);
+    let reply = send("application/x-protobuf", vec![])
+        .header("content-encoding", "br")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 415);
+    // Metrics and traces are not taken.
+    for path in ["/v1/metrics", "/v1/traces"] {
+        let reply = client.post(path, "").send().await.unwrap();
+        assert_eq!(reply.status(), 404, "{path}");
+    }
+    assert_eq!(client.count("").await, 5);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn otlp_logs_over_grpc_on_the_same_port_and_through_a_mapping() {
+    use tonic::codec::CompressionEncoding;
+    let dir = tempfile::tempdir().unwrap();
+    // A pack for what a program sends by OTLP: its attributes are the
+    // record's, like any other JSON.
+    let packs = dir.path().join("packs");
+    std::fs::create_dir_all(packs.join("door")).unwrap();
+    std::fs::write(
+        packs.join("door/pack.toml"),
+        "name = \"door\"\nversion = \"0.1.0\"\nocsf = \"1.9.0\"\n\n[[dataset]]\n\
+         name = \"door\"\nformat = \"json\"\nmapping = \"door.vrl\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        packs.join("door/door.vrl"),
+        ".class_uid = 3002\n.activity_id = 1\n.status_id = 1\n\
+         .user.name = del(.record.attributes.who)\n.message = del(.record.body)\n\
+         .device.hostname = del(.record.resource.attributes.\"host.name\")\n",
+    )
+    .unwrap();
+    let mut config = config(&dir.path().join("data"));
+    config.packs = Some(packs);
+    config.token = Some("s3cret".into());
+    let server = start(config).await.unwrap();
+    let mut client = Client::new(&server);
+    client.token = Some("s3cret".into());
+
+    let channel = tonic::transport::Channel::from_shared(format!("http://{}", server.http))
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let resource = [("helios.dataset", "door"), ("host.name", "door-1")];
+
+    // Without the token nothing is taken, and gRPC is told so in its own way.
+    let mut anyone = otlp::LogsServiceClient::new(channel.clone());
+    let refused = anyone
+        .export(otlp::export(&resource, &["mallory"]))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::Unauthenticated);
+
+    let token: tonic::metadata::MetadataValue<_> = "Bearer s3cret".parse().unwrap();
+    let mut grpc = otlp::LogsServiceClient::with_interceptor(
+        channel,
+        move |mut request: tonic::Request<()>| {
+            request
+                .metadata_mut()
+                .insert("authorization", token.clone());
+            Ok(request)
+        },
+    );
+    let reply = grpc
+        .export(otlp::export(&resource, &["jo", "sam"]))
+        .await
+        .unwrap();
+    assert_eq!(reply.into_inner(), otlp::Exported::default());
+    // And compressed, as a collector sends by default.
+    let mut grpc = grpc.send_compressed(CompressionEncoding::Gzip);
+    grpc.export(otlp::export(&resource, &["ali"]))
+        .await
+        .unwrap();
+    // Only logs, and of logs only Export.
+    let call = |path: &'static str| {
+        client
+            .post(path, "")
+            .header("content-type", "application/grpc")
+            .send()
+    };
+    let other = call("/opentelemetry.proto.collector.logs.v1.LogsService/Other")
+        .await
+        .unwrap();
+    assert_eq!(other.headers()["grpc-status"], "12");
+    let metrics = call("/opentelemetry.proto.collector.metrics.v1.MetricsService/Export")
+        .await
+        .unwrap();
+    assert_eq!(metrics.status(), 404);
+    // Records for no mapping are kept as they came.
+    grpc.export(otlp::export(&[], &["nobody"])).await.unwrap();
+
+    client.wait_for_counts(3, 1).await;
+    let rows = client
+        .query(
+            "SELECT \"user\".name AS who, message, device.hostname AS host, class_name, \
+             metadata.log_source AS source, time FROM door ORDER BY time",
+        )
+        .await;
+    let who: Vec<&str> = rows.iter().map(|r| r["who"].as_str().unwrap()).collect();
+    assert_eq!(who, ["jo", "ali", "sam"]);
+    assert_eq!(rows[0]["message"], "jo came in");
+    assert_eq!(rows[0]["host"], "door-1");
+    assert_eq!(rows[0]["class_name"], "Authentication");
+    assert_eq!(rows[0]["source"], "door-1");
+    assert_eq!(rows[2]["time"], "2026-12-30T13:00:00Z");
+    assert_eq!(client.count("WHERE dataset = 'otlp'").await, 1);
+    let stats = client.stats().await;
+    assert_eq!(stats["datasets"]["door"]["unplaced"], 0);
     server.shutdown().await.unwrap();
 }

@@ -60,7 +60,14 @@ sshd wrote is events:
 |---|---|
 | `POST /v1/ingest/{dataset}` | JSON Lines. `?format=text` for free text, `?source=` to name the sender |
 | `POST /services/collector/event` | Splunk HTTP Event Collector events, which most shippers can send. The dataset is the event's `index`, else its `sourcetype`, else `hec` |
+| `POST /v1/logs`, and gRPC `LogsService/Export` | OpenTelemetry logs (OTLP), on the same port: over HTTP as protobuf or JSON, over gRPC, gzip or not. The dataset is the resource's `helios.dataset` attribute, else `otlp` |
 | syslog, UDP and TCP | RFC 5424 and RFC 3164; over TCP, newline-ended or octet-counted |
+
+An OpenTelemetry Collector sends to Helios with its `otlp` or `otlphttp` exporter
+and nothing else. Each log record becomes one record, as JSON, with the resource
+and scope it came under written into it, so a mapping reads
+`.record.attributes`, `.record.body` and `.record.resource.attributes` like any
+other JSON. Metrics and traces are not taken.
 
 A `200` means the records are on disk. When Helios cannot keep up it answers `429`
 and the sender should try again; over TCP syslog it stops reading; over UDP, which
@@ -115,8 +122,8 @@ could not.
 ### Guarding it
 
 Helios listens on `127.0.0.1` unless told otherwise. Set `HELIOS_TOKEN` and every
-HTTP request must carry it (`Authorization: Bearer`, or `Splunk` as collector
-clients send). It refuses to listen beyond the machine without a token unless
+HTTP and gRPC request must carry it (`Authorization: Bearer`, or `Splunk` as
+collector clients send). It refuses to listen beyond the machine without a token unless
 `--allow-unauthenticated` is given. Syslog has no authentication and no TLS yet.
 
 ### Mappings
@@ -154,6 +161,8 @@ syslog in. A pack that does not load stops Helios starting, and says why.
 - `events` has only the columns every event has. Asking every source at once for
   `user.name` is not built yet; ask each dataset's table.
 - RFC 3164 syslog times carry no zone or year: UTC and the nearest year are assumed.
+- An OTLP request is taken whole or not at all: Helios never answers with the
+  protocol's partial success. How fast OTLP is taken has not been measured.
 - The write-ahead log and the table are on local disk; object storage comes with
   scale-out.
 
