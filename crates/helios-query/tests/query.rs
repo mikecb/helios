@@ -385,7 +385,9 @@ async fn each_mapped_dataset_is_a_table_and_events_is_all_of_them() {
     let net = table_for(
         &store,
         "net",
-        ".class_uid = 4001\n.src_endpoint.ip = del(.record.from)",
+        // With a column that sorts before the ones every event has, so
+        // that this table numbers those differently than the other does.
+        ".class_uid = 4001\n.action_id = 1\n.src_endpoint.ip = del(.record.from)",
     )
     .await;
     let at = |hour: i64, rest: &str| {
@@ -427,6 +429,37 @@ async fn each_mapped_dataset_is_a_table_and_events_is_all_of_them() {
     assert_eq!(
         count(&store, "SELECT count(*) FROM events WHERE dataset = 'net'").await,
         2
+    );
+    // Grouped, joined and sorted across tables, whose files number their
+    // columns differently: no table's own numbering may show in `events`.
+    assert_eq!(
+        texts(
+            &store,
+            "SELECT dataset || ' ' || class_name || ' ' || count(*) FROM events \
+             GROUP BY dataset, class_name ORDER BY dataset"
+        )
+        .await,
+        ["door Authentication 2", "net Network Activity 2"]
+    );
+    assert_eq!(
+        texts(
+            &store,
+            "SELECT a.dataset || ' ' || b.dataset || ' ' || a.metadata.log_format \
+             FROM events a JOIN events b ON a.time = b.time AND a.dataset <> b.dataset \
+             ORDER BY 1"
+        )
+        .await,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        texts(
+            &store,
+            "SELECT severity || ' ' || count(DISTINCT metadata.log_source) FROM events \
+             GROUP BY severity"
+        )
+        .await
+        .len(),
+        1
     );
     // What only one dataset has is in its own table,
     assert_eq!(

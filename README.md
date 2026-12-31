@@ -93,7 +93,7 @@ Every event has these columns, and `events` has these and `dataset`:
 
 A dataset's own table has these and what its mapping fills: `user.name`,
 `src_endpoint.ip`, `status_id` and so on for `sshd`. `user` is a word SQL keeps, so
-it is written `"user".name`.
+it is written in quotes wherever it comes: `"user".name`, `actor."user".uid`.
 
 `records` has:
 

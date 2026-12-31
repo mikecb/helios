@@ -14,7 +14,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use datafusion::arrow::array::RecordBatch;
-use datafusion::arrow::datatypes::{DataType, Field, Fields, Schema};
+use datafusion::arrow::compute::cast;
+use datafusion::arrow::datatypes::{DataType, Field, Fields, Schema, SchemaRef};
 use datafusion::catalog::{MemorySchemaProvider, SchemaProvider};
 use datafusion::datasource::MemTable;
 use datafusion::execution::SendableRecordBatchStream;
@@ -74,9 +75,15 @@ async fn context(store: &Store, events: &Fields, limits: &Limits) -> Result<Sess
     let mut every = Vec::new();
     for table in view.tables {
         let name = table.name;
-        let committed = committed::Committed::new(table.table, table.schema.clone());
+        let schema = plain(&table.schema);
+        let committed = committed::Committed::new(table.table, schema.clone());
         parts.register_table(format!("{name}_committed"), Arc::new(committed))?;
-        let buffered = MemTable::try_new(table.schema, vec![table.buffered])?;
+        let buffered = table
+            .buffered
+            .iter()
+            .map(|batch| recast(batch, &schema))
+            .collect::<Result<Vec<_>>>()?;
+        let buffered = MemTable::try_new(schema, vec![buffered])?;
         parts.register_table(format!("{name}_buffered"), Arc::new(buffered))?;
         ctx.sql(&format!(
             "CREATE VIEW \"{name}\" AS \
@@ -109,6 +116,44 @@ async fn context(store: &Store, events: &Fields, limits: &Limits) -> Result<Sess
         .await?;
     }
     Ok(ctx)
+}
+
+/// A table's columns as queries see them: names and types, without the
+/// number Iceberg gives each column, which rides along on every field and
+/// inside every object. Two tables number the same column differently, and
+/// DataFusion will not plan a union whose inputs differ even in that.
+fn plain(schema: &Schema) -> SchemaRef {
+    fn field(f: &Field) -> Field {
+        let data_type = match f.data_type() {
+            DataType::Struct(children) => {
+                DataType::Struct(children.iter().map(|c| field(c)).collect())
+            }
+            DataType::List(element) => DataType::List(Arc::new(field(element))),
+            other => other.clone(),
+        };
+        Field::new(f.name(), data_type, f.is_nullable())
+    }
+    Arc::new(Schema::new(
+        schema.fields().iter().map(|f| field(f)).collect::<Vec<_>>(),
+    ))
+}
+
+/// Rows still in memory, in the shape [`plain`] gives their table. Nothing
+/// is copied: only the types that name the columns change.
+fn recast(batch: &RecordBatch, schema: &SchemaRef) -> Result<RecordBatch> {
+    let columns = batch
+        .columns()
+        .iter()
+        .zip(schema.fields())
+        .map(|(column, field)| {
+            if column.data_type() == field.data_type() {
+                Ok(column.clone())
+            } else {
+                cast(column, field.data_type())
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(RecordBatch::try_new(schema.clone(), columns)?)
 }
 
 const CATALOG: &str = "datafusion";
