@@ -25,6 +25,7 @@ name = "sshd"
 format = "syslog"
 mapping = "sshd.vrl"
 personal = ["user.name", "src_endpoint.ip"]
+syslog_app = ["sshd", "sshd-session"]
 ```
 
 | Field | Meaning |
@@ -34,6 +35,35 @@ personal = ["user.name", "src_endpoint.ip"]
 | `dataset.format` | How its records are read, `json`, `syslog` or `text`, where that is not as they arrive. A syslog line sent over HTTP is still a syslog line |
 | `dataset.mapping` | The mapping, a file in the pack |
 | `dataset.personal` | The columns that identify a person (DESIGN 14). Each must be one the mapping fills |
+| `dataset.syslog_app` | Programs whose syslog messages are this dataset's, by the name each gives itself. A syslog listener hears every program on one port, and this is how a message finds its mapping. No two datasets may claim one program |
+
+## Using a pack
+
+```bash
+helios serve --packs ./packs
+```
+
+uses every pack in that directory: each directory in it that holds a `pack.toml`.
+Their mappings are compiled and run inside Helios, so the directory should hold
+only packs you have read; `helios pack test`, below, tries one out in a process of
+its own first.
+
+Each dataset a pack maps gets a table named for it (`.` and `-` become `_`), with a
+column for everything its mapping fills. From then on:
+
+- A record sent to the dataset is an event in that table. So is a syslog message
+  from one of the dataset's programs, whatever dataset the listener puts syslog in.
+- What arrived before the pack was there stays in `records`.
+- A new table is made only once everything Helios had already taken is written to
+  the tables it was bound for. If that fails at start, Helios logs why, carries on
+  without the new table, and tries again the next time it starts.
+- A new version of the mapping that fills more adds columns to the table, the next
+  time Helios starts. Columns are never removed, and none changes its type.
+- If the pack is taken away the table stays, and goes on taking the dataset's
+  records as Base Events: what the parser found, in `unmapped`.
+
+A pack that does not load, two datasets whose tables would have one name, and a
+dataset called `events` or `records`, each stop Helios starting, with the reason.
 
 ## A mapping
 

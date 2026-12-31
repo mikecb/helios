@@ -9,7 +9,7 @@ use arbitrary::Arbitrary;
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::{DataType, SchemaRef, TimestampMicrosecondType};
 use bytes::Bytes;
-use helios_store::{TimeBounds, build_batch, events_schema};
+use helios_store::{TimeBounds, build_batch, records_schema};
 use helios_types::{Format, Record};
 use libfuzzer_sys::fuzz_target;
 
@@ -22,7 +22,7 @@ struct Input {
 
 fn schema() -> &'static SchemaRef {
     static SCHEMA: OnceLock<SchemaRef> = OnceLock::new();
-    SCHEMA.get_or_init(|| events_schema().expect("the events schema"))
+    SCHEMA.get_or_init(|| records_schema().expect("the schema of the table of records"))
 }
 
 fuzz_target!(|inputs: Vec<Input>| {

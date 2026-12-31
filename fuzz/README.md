@@ -16,7 +16,7 @@ for a panic, a hang, or a broken promise.
 | `http_lines` | A JSON Lines request body | The records are the body's lines, in order, with only blank ones left out |
 | `http_collector` | A Splunk collector request body | Each event is an object, and is exactly the bytes sent for it. A body that is not all events yields none |
 | `events` | Records of any format, received at any time | Each becomes one row. The row holds the bytes that arrived. Its time is near the time received |
-| `map_records` | Records, run through the `sshd` mapping or through one that hands whatever a record holds to columns of every type | Each becomes one row that fits its table, in a class OCSF has, with a time near the time received and the record kept beside it, exactly. The same records are the same rows |
+| `map_records` | Records, run through the `sshd` mapping or through one that hands whatever a record holds to columns of every type | Each becomes one row that fits its table, in a class OCSF has, with a time near the time received and the record kept beside it, exactly. The rows can be arranged for a table that keeps its columns in another order and has one more. The same records are the same rows |
 
 Not fuzzed: SQL, which is DataFusion's parser and planner and has its own.
 

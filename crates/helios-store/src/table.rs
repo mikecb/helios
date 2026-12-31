@@ -1,21 +1,24 @@
-//! The Iceberg table: its schema, creation, writing and committing.
+//! The Iceberg tables: their schemas, creation, widening, writing and
+//! committing.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use arrow::array::RecordBatch;
-use arrow::datatypes::SchemaRef;
-use iceberg::arrow::{RecordBatchPartitionSplitter, schema_to_arrow_schema};
+use arrow::datatypes::{DataType, Fields, Schema as ArrowSchema, SchemaRef};
+use iceberg::arrow::{
+    RecordBatchPartitionSplitter, arrow_schema_to_schema_auto_assign_ids, schema_to_arrow_schema,
+};
 use iceberg::io::LocalFsStorageFactory;
 use iceberg::spec::{
     DataFile, DataFileFormat, NestedField, PrimitiveType, Schema, Transform, Type,
     UnboundPartitionSpec,
 };
 use iceberg::table::Table;
-use iceberg::transaction::{ApplyTransactionAction, Transaction};
+use iceberg::transaction::{AddColumn, ApplyTransactionAction, Transaction};
 use iceberg::writer::base_writer::data_file_writer::DataFileWriterBuilder;
 use iceberg::writer::file_writer::ParquetWriterBuilder;
 use iceberg::writer::file_writer::location_generator::{
@@ -32,14 +35,16 @@ use iceberg_catalog_sql::{
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
 
-use crate::WAL_SEQ_PROPERTY;
+use crate::{RECORDS, WAL_SEQ_PROPERTY};
 
 const NAMESPACE: &str = "helios";
-const TABLE: &str = "events";
+/// What the table of records was called before there were tables of events.
+const RECORDS_BEFORE: &str = "events";
 
-/// The columns of the events table. Phase 1 has no schema beyond what the
-/// parser finds: the raw record, the two clocks, and the parser's fields.
-fn schema() -> Result<Schema> {
+/// The columns of the table of records: what is kept of a record whose
+/// dataset has no mapping. The raw record, the two clocks, and the parser's
+/// fields.
+fn records() -> Result<Schema> {
     let string = || Type::Primitive(PrimitiveType::String);
     let time = || Type::Primitive(PrimitiveType::Timestamptz);
     Ok(Schema::builder()
@@ -65,14 +70,42 @@ fn schema() -> Result<Schema> {
         .build()?)
 }
 
-pub async fn open(dir: &Path) -> Result<(Arc<dyn Catalog>, Table)> {
+fn namespace() -> NamespaceIdent {
+    NamespaceIdent::new(NAMESPACE.to_string())
+}
+
+/// Every table is split into a part for each hour of event time.
+fn by_hour(schema: &Schema) -> Result<UnboundPartitionSpec> {
+    let time = schema
+        .field_by_name("time")
+        .context("a table needs a time column")?;
+    Ok(UnboundPartitionSpec::builder()
+        .add_partition_field(time.id, "time_hour", Transform::Hour)?
+        .build())
+}
+
+/// A path as the catalog's connection string takes it: that string ends the
+/// path at `?`, and reads `%` as the start of an escape.
+fn in_a_url(path: &Path) -> Result<String> {
+    let path = path
+        .to_str()
+        .with_context(|| format!("{} is not a name in UTF-8", path.display()))?;
+    Ok(path
+        .replace('%', "%25")
+        .replace('?', "%3F")
+        .replace('#', "%23"))
+}
+
+/// Opens the catalog and loads every table in it, making the table of records
+/// on first use.
+pub async fn open(dir: &Path) -> Result<(Arc<dyn Catalog>, Vec<Table>)> {
     let warehouse = dir.join("warehouse");
     std::fs::create_dir_all(&warehouse)?;
     let db = dir.join("catalog.sqlite");
     let props = HashMap::from([
         (
             SQL_CATALOG_PROP_URI.to_string(),
-            format!("sqlite:{}?mode=rwc", db.display()),
+            format!("sqlite:{}?mode=rwc", in_a_url(&db)?),
         ),
         (
             SQL_CATALOG_PROP_WAREHOUSE.to_string(),
@@ -89,39 +122,169 @@ pub async fn open(dir: &Path) -> Result<(Arc<dyn Catalog>, Table)> {
         .await
         .context("opening the catalog")?;
 
-    let namespace = NamespaceIdent::new(NAMESPACE.to_string());
+    let namespace = namespace();
     if !catalog.namespace_exists(&namespace).await? {
         catalog.create_namespace(&namespace, HashMap::new()).await?;
     }
-    let ident = TableIdent::new(namespace.clone(), TABLE.to_string());
-    let table = if catalog.table_exists(&ident).await? {
-        catalog.load_table(&ident).await?
-    } else {
-        let partition = UnboundPartitionSpec::builder()
-            .add_partition_field(1, "time_hour", Transform::Hour)?
-            .build();
-        let creation = TableCreation::builder()
-            .name(TABLE.to_string())
-            .schema(schema()?)
-            .partition_spec(partition)
-            .build();
-        catalog
-            .create_table(&namespace, creation)
-            .await
-            .context("creating the events table")?
-    };
-    Ok((Arc::new(catalog), table))
+    let ident = TableIdent::new(namespace.clone(), RECORDS.to_string());
+    if !catalog.table_exists(&ident).await? {
+        // A store made before events had tables of their own kept records in
+        // a table called `events`. It is the same table under its new name.
+        let before = TableIdent::new(namespace.clone(), RECORDS_BEFORE.to_string());
+        if catalog.table_exists(&before).await? {
+            catalog
+                .rename_table(&before, &ident)
+                .await
+                .context("renaming the table of records")?;
+        } else {
+            let schema = records()?;
+            let creation = TableCreation::builder()
+                .name(RECORDS.to_string())
+                .partition_spec(by_hour(&schema)?)
+                .schema(schema)
+                .build();
+            catalog
+                .create_table(&namespace, creation)
+                .await
+                .context("creating the table of records")?;
+        }
+    }
+    let mut tables = Vec::new();
+    for ident in catalog.list_tables(&namespace).await? {
+        tables.push(
+            catalog
+                .load_table(&ident)
+                .await
+                .with_context(|| format!("loading the table {}", ident.name()))?,
+        );
+    }
+    Ok((Arc::new(catalog), tables))
 }
 
-/// The Arrow schema a newly created events table has.
-pub fn new_arrow_schema() -> Result<SchemaRef> {
-    Ok(Arc::new(schema_to_arrow_schema(&schema()?)?))
+/// The Arrow schema a newly created table of records has.
+pub fn new_records_arrow_schema() -> Result<SchemaRef> {
+    Ok(Arc::new(schema_to_arrow_schema(&records()?)?))
 }
 
 pub fn arrow_schema(table: &Table) -> Result<SchemaRef> {
     Ok(Arc::new(schema_to_arrow_schema(
         table.metadata().current_schema(),
     )?))
+}
+
+/// Makes a table with these columns. Iceberg numbers them.
+pub async fn create(
+    catalog: &dyn Catalog,
+    name: &str,
+    fields: &Fields,
+    properties: HashMap<String, String>,
+) -> Result<Table> {
+    let schema = arrow_schema_to_schema_auto_assign_ids(&ArrowSchema::new(fields.clone()))
+        .context("a column has a type the table cannot hold")?;
+    let creation = TableCreation::builder()
+        .name(name.to_string())
+        .partition_spec(by_hour(&schema)?)
+        .schema(schema)
+        .properties(properties)
+        .build();
+    catalog
+        .create_table(&namespace(), creation)
+        .await
+        .with_context(|| format!("creating the table {name}"))
+}
+
+/// Adds to a table the columns of `fields` it does not have, at any depth,
+/// and sets `properties`. Nothing is removed and no column changes its type:
+/// files already written stay readable, and read as null where a column is
+/// newer than they are.
+pub async fn widen(
+    catalog: &dyn Catalog,
+    table: Table,
+    fields: &Fields,
+    properties: &HashMap<String, String>,
+) -> Result<Table> {
+    let have = arrow_schema(&table)?;
+    let mut adds = Vec::new();
+    missing(have.fields(), fields, "", &mut adds)?;
+    let changed: Vec<(&String, &String)> = properties
+        .iter()
+        .filter(|(key, value)| table.metadata().properties().get(*key) != Some(*value))
+        .collect();
+    if adds.is_empty() && changed.is_empty() {
+        return Ok(table);
+    }
+
+    let mut tx = Transaction::new(&table);
+    if !adds.is_empty() {
+        let mut update = tx.update_schema();
+        for add in adds {
+            update = update.add_column(add);
+        }
+        tx = update.apply(tx)?;
+    }
+    if !changed.is_empty() {
+        let mut update = tx.update_table_properties();
+        for (key, value) in changed {
+            update = update.set(key.clone(), value.clone());
+        }
+        tx = update.apply(tx)?;
+    }
+    let name = table.identifier().name().to_string();
+    tx.commit(catalog)
+        .await
+        .with_context(|| format!("adding columns to the table {name}"))
+}
+
+/// The columns of `want` that `have` lacks, as additions under `parent`.
+fn missing(have: &Fields, want: &Fields, parent: &str, adds: &mut Vec<AddColumn>) -> Result<()> {
+    for wanted in want {
+        let path = if parent.is_empty() {
+            wanted.name().clone()
+        } else {
+            format!("{parent}.{}", wanted.name())
+        };
+        let Some((_, has)) = have.find(wanted.name()) else {
+            // Iceberg numbers a new column's own columns itself, so the
+            // numbers given here only have to be there.
+            let one = ArrowSchema::new(vec![wanted.as_ref().clone().with_nullable(true)]);
+            let schema = arrow_schema_to_schema_auto_assign_ids(&one)
+                .with_context(|| format!("the column {path} has a type the table cannot hold"))?;
+            let kind = schema.as_struct().fields()[0].field_type.as_ref().clone();
+            let add = AddColumn::builder()
+                .name(wanted.name().clone())
+                .field_type(kind);
+            adds.push(if parent.is_empty() {
+                add.build()
+            } else {
+                add.parent(parent).build()
+            });
+            continue;
+        };
+        match (has.data_type(), wanted.data_type()) {
+            (DataType::Struct(has), DataType::Struct(wanted)) => missing(has, wanted, &path, adds)?,
+            (DataType::List(has), DataType::List(wanted)) => {
+                match (has.data_type(), wanted.data_type()) {
+                    // A column added to a list of objects is added to each.
+                    (DataType::Struct(has), DataType::Struct(wanted)) => {
+                        missing(has, wanted, &path, adds)?
+                    }
+                    (has, wanted) => same(&path, has, wanted)?,
+                }
+            }
+            (has, wanted) => same(&path, has, wanted)?,
+        }
+    }
+    Ok(())
+}
+
+fn same(path: &str, has: &DataType, wanted: &DataType) -> Result<()> {
+    if !has.equals_datatype(wanted) {
+        bail!(
+            "the column {path} is {has} in the table and would now be {wanted}; \
+             a column does not change its type"
+        );
+    }
+    Ok(())
 }
 
 /// The last log segment the table's current snapshot covers.

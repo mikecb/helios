@@ -54,6 +54,10 @@ pub struct Dataset {
     pub source: String,
     /// The columns that identify a person (DESIGN 14).
     pub personal: Vec<String>,
+    /// Programs whose syslog messages belong to this dataset, by the name
+    /// each gives itself. A syslog listener hears many programs on one port;
+    /// this is how a message finds its mapping.
+    pub syslog_app: Vec<String>,
     pub samples: Vec<Sample>,
     samples_path: PathBuf,
 }
@@ -99,6 +103,8 @@ struct DatasetFile {
     mapping: String,
     #[serde(default)]
     personal: Vec<String>,
+    #[serde(default)]
+    syslog_app: Vec<String>,
 }
 
 /// What one sample did.
@@ -206,12 +212,19 @@ impl Pack {
                     return Err(e).with_context(|| format!("reading {}", samples_path.display()));
                 }
             };
+            for app in &d.syslog_app {
+                // Kept as a list in one table property.
+                if app.is_empty() || app.contains(',') {
+                    bail!("dataset {}: {app:?} is not a program's name", d.name);
+                }
+            }
             datasets.push(Dataset {
                 name: d.name,
                 format,
                 mapping,
                 source,
                 personal: d.personal,
+                syslog_app: d.syslog_app,
                 samples,
                 samples_path,
             });

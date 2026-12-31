@@ -610,9 +610,60 @@ can fill.
 third format version has a variant type made for this, and they move to it when the
 Parquet writer and DataFusion that Helios is built on can both write and query it.
 
-A dataset with no mapping stays as phase 1 left it: one shared table of records
-with the parser's fields as JSON, which is where the onboarding agent looks for
-sources nobody has described yet (12.1).
+**The tables.** A dataset with a mapping has a table named for it, with `.` and
+`-` in the dataset's name written `_`. A dataset with none is kept in `records`, one
+shared table with the record, the two clocks and the parser's fields as JSON, which
+is where the onboarding agent looks for sources nobody has described yet (12.1).
+Two datasets whose names would make one table's, and a mapped dataset called
+`records` or `events`, are refused at start.
+
+**Where a record goes.** To its dataset's table, if the dataset has one. A syslog
+message in a dataset with none goes by the program that wrote it, since a syslog
+listener hears every program on one port: a pack says which programs' messages are
+its dataset's (`syslog_app = ["sshd", "sshd-session"]`).
+
+Where a record goes must not change while it is in the log. A table knows which of
+a log segment's records it has by the segment's number alone (below), so a record
+replayed to a different table than it first went to would be kept twice. So routes
+are part of the tables: the dataset a table holds and the programs it takes are its
+own properties, in the catalog. At start the log is replayed by the routes the
+tables record, written out, and only when the log is empty are new tables made and
+routes changed. Three things follow, and each is deliberate:
+
+- A pack added to a running store takes what arrives after it. What arrived before
+  stays in `records`; making events of it is replay (9.6), not start-up.
+- A pack taken away leaves its table, and the table goes on taking its dataset's
+  records, as Base Events that say only what the parser found. Nothing moves back.
+- A table gains columns at start, before it takes any rows: the ones a new version
+  of its mapping fills. That changes no route and needs no empty log.
+- If the log cannot be emptied at start, because some table cannot be written to,
+  Helios runs by the routes it had and says so. A new pack waiting for the next
+  start is better than no records taken.
+
+**The log and many tables.** One log segment can hold rows for several tables, and
+they are committed one table at a time. Each commit records, in its snapshot, the
+last log segment all of whose rows for that table it holds. A segment's rows for
+every table are appended together, and a flush takes every table's buffer at one
+moment, so that number is the same for every table a flush commits and none can
+claim a segment it has only part of. The log is trimmed through that segment only
+when every table with rows to write has committed. A table that fails does not
+hold the others up: they commit, it keeps its rows in memory, the log stays, and
+the next flush tries again. At start each table is given a segment's records only
+if it does not already have them, which is what makes a crash between two tables'
+commits, or between the commits and the trim, lose nothing and repeat nothing.
+
+**Reading.** Iceberg says which files a query needs, from the hours of event time
+and the range of each column that it keeps for every file. DataFusion's Parquet
+reader reads them: on every core, skipping the parts of a file a filter rules out,
+and counting rows without reading any. It is also what makes adding a column
+safe. A file written before a column existed must read as null there, and
+Iceberg's Rust reader, at 0.11, does that only for a column at the top of the
+table; asked for a file older than a column inside an object, it fails. DataFusion
+fills them in at any depth. It matches a table's columns to a file's by name where
+Iceberg would go by number. That is sound here because Helios is the only writer
+of its tables and never renames a column or removes one, so a name means in every
+file what it means in the table. Outside engines read by number, as the format
+says, and are unaffected.
 
 ### 8.2 Indexes
 
@@ -883,12 +934,23 @@ a second to recognise again.
 
 - **SQL** over events of every level, edges, signals and cases, through DataFusion,
   with functions for what logs need: token search, CIDR containment, time bucketing,
-  reading into `unmapped`, and table functions for graph walks.
+  reading into `unmapped`, and table functions for graph walks. The tables: one
+  for each dataset that has a mapping, named for it, with every column its mapping
+  fills; `events`, all of those together; and `records`, what has no mapping.
+  Each is what is committed and what is still in memory, as one table.
 - **Search**: a short form for the common case (`dataset:okta user:jo* failed last
   24h`) that compiles to the same plan.
 - **Live**: any filter can be tailed.
 - **As of**: any query over entities or the graph takes a time, and resolves as the
   record stood then.
+
+`events` has, for now, the columns every event has (8.1) and the dataset: enough
+to count, to search the raw record, and to ask what went wrong, across every
+source. A question about an attribute only some classes have (`user.name`,
+`src_endpoint.ip`) is asked of the dataset's own table. Reading every table as one
+with every attribute any of them has, null where a table lacks it, is what OCSF is
+for and is not built yet. Resolving entities (5.3) needs exactly that, so it comes
+no later than they do.
 
 SQL is the only query language for now. A pipeline language beside it, as SPL and
 KQL are, is a large thing to own and is not planned.
@@ -1274,14 +1336,14 @@ A Cargo workspace, split so the engine can be embedded and tested without a serv
 | `helios-ocsf` | The OCSF schema, by version: classes, objects, attributes, their types and enumerations |
 | `helios-map` | VRL mappings, the columns they imply, building those columns, packs and their tests |
 | `helios-resolve` | Bindings and entity resolution |
-| `helios-store` | Iceberg tables, data files, indexes, compaction, catalog |
+| `helios-store` | Iceberg tables and their columns, data files, the buffers and the flush, indexes, compaction, catalog |
 | `helios-derive` | The operators, derivations, checkpoints, replay |
 | `helios-graph` | Edge summaries, traversal, path questions |
 | `helios-detect` | Sigma front end, matcher, Rego patterns, model interface, signals and cases |
-| `helios-query` | DataFusion integration, search form, graph table functions |
+| `helios-query` | DataFusion integration, reading the tables' files, search form, graph table functions |
 | `helios-feeds` | Reading and publishing the family's feeds |
 | `helios-agents` | Role definitions, the proposal and autonomy rules, job runner, evaluation scenarios |
-| `helios-server` | API, MCP, roles, configuration |
+| `helios-server` | API, MCP, roles, configuration; which table a record goes to, and mapping on the way in |
 | `helios` | The binary |
 
 Expected dependencies: `tokio`, `arrow`, `parquet`, `datafusion`, `object_store`,
@@ -1300,9 +1362,12 @@ schema changes, Puffin files and the variant type. What it lacks bears on step 2
 - **Its local storage does not sync.** Helios syncs the files of each commit itself
   before the WAL is trimmed.
 - **Its scan is one stream**, so a query decodes Parquet on one core whatever the
-  machine has, and it reads every column when asked for none. Helios works round the
-  second. The first, and the page indexes and Bloom filters it does not use, are
-  reasons for Helios to plan its own scans over the table's file list in step 2.
+  machine has, and it reads every column when asked for none.
+- **Its reader fills in a missing column only at the top of a table.** A file
+  written before a column was added inside an object cannot be read by it at all.
+
+The last two are why, from step 2, Helios takes from Iceberg the list of files a
+query needs and reads them with DataFusion's Parquet reader (8.1).
 
 VRL was the second, at 0.41 in step 2. It is taken with its compiler and the
 functions that need nothing outside the process, and none of the rest: no network,
@@ -1332,10 +1397,11 @@ Licence: MIT, as the siblings.
    Indexes and compaction. Coverage. The MCP tools, proposals, and the onboarding and
    schema agents, since the first sources are the first test of them.
    *In progress, in this order. Built: the OCSF schema, mappings, the columns a
-   mapping implies, packs and their tests, and the `sshd` pack (5.2). Next: a table
-   for each mapped dataset, and mapping on the way in. Then the other three packs;
-   OTLP; compaction, indexes and Helios's own scan; coverage; and last the MCP
-   tools, proposals and the two agents, which need all of it to act on.*
+   mapping implies, packs and their tests, and the `sshd` pack (5.2); a table for
+   each mapped dataset, mapping on the way in, and reading the tables with
+   DataFusion's Parquet reader (8.1). Next: the other three packs. Then OTLP;
+   compaction and indexes; coverage; and last the MCP tools, proposals and the two
+   agents, which need all of it to act on.*
 3. **Rules.** Sigma single-event rules, the combined matcher, signals, replay. The
    detection agent, and the corpus of planted attacks.
 4. **Derived events.** The operators; spans, aggregates and state changes first,
@@ -1404,6 +1470,10 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | `unmapped` | JSON text until the variant type can be written and queried by the versions Helios is on (8.1) | 2026-12-31 |
 | Helios's own facts about a record | In OCSF's `metadata`: `logged_time`, `log_source`, `log_format`, and what went wrong in `debug`. A table of events has no columns that are not OCSF (5.2) | 2026-12-31 |
 | A dataset with no mapping | Stays in the shared table of records, as phase 1 | 2026-12-31 |
+| Tables of events | One for each dataset with a mapping, named for the dataset. `events` in SQL is all of them, with the columns every event has; `records` is what has no mapping (8.1, 10) | 2026-12-31 |
+| Where a record goes | By its dataset, or for syslog by the program that wrote it. Routes are properties of the tables and change only when the log is empty, so a pack added later takes what comes after it (8.1) | 2026-12-31 |
+| One log, many tables | Each table's commit records how far it covers the log. The log is trimmed when every table has committed, and at start a table is given only what it lacks (8.1) | 2026-12-31 |
+| Reading committed files | Iceberg chooses the files and DataFusion's Parquet reader reads them, matching columns by name. Iceberg's Rust reader cannot read a file older than a column inside an object (8.1) | 2026-12-31 |
 
 ## 19. Prior art and what was taken from it
 

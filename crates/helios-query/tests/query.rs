@@ -1,10 +1,11 @@
 use bytes::Bytes;
 use datafusion::arrow::array::{AsArray, RecordBatch};
-use datafusion::arrow::datatypes::Int64Type;
+use datafusion::arrow::datatypes::{Fields, Int64Type};
 use futures::TryStreamExt;
+use helios_map::{Columns, Mapper, Mapping};
 use helios_parse::parse;
 use helios_query::{Limits, query};
-use helios_store::{Store, TimeBounds, build_batch};
+use helios_store::{RECORDS, Store, TimeBounds, build_batch, conform};
 use helios_types::{Format, Record};
 
 const NOON: i64 = 1_798_632_000_000_000;
@@ -24,12 +25,20 @@ fn append(store: &Store, records: &[Record], seq: u64) {
         .iter()
         .map(|r| parse(r.format, &r.body, r.received_at))
         .collect();
-    let batch = build_batch(&store.schema(), records, &parsed, TimeBounds::default()).unwrap();
-    store.append(batch, Some(seq));
+    let schema = store.schema(RECORDS).unwrap();
+    let batch = build_batch(&schema, records, &parsed, TimeBounds::default()).unwrap();
+    store
+        .append(Some(seq), vec![(RECORDS.to_string(), batch)])
+        .unwrap();
+}
+
+/// The columns every event has.
+fn every_event() -> Fields {
+    Columns::base(helios_ocsf::schema(helios_ocsf::CURRENT).unwrap()).fields()
 }
 
 async fn rows(store: &Store, sql: &str) -> Vec<RecordBatch> {
-    query(store, sql, &Limits::default())
+    query(store, &every_event(), sql, &Limits::default())
         .await
         .unwrap()
         .try_collect()
@@ -63,7 +72,7 @@ async fn texts(store: &Store, sql: &str) -> Vec<String> {
 async fn events_are_seen_once_whether_buffered_or_committed() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).await.unwrap();
-    assert_eq!(count(&store, "SELECT count(*) FROM events").await, 0);
+    assert_eq!(count(&store, "SELECT count(*) FROM records").await, 0);
 
     append(
         &store,
@@ -73,19 +82,23 @@ async fn events_are_seen_once_whether_buffered_or_committed() {
         ],
         1,
     );
-    assert_eq!(count(&store, "SELECT count(*) FROM events").await, 2);
+    assert_eq!(count(&store, "SELECT count(*) FROM records").await, 2);
 
     store.flush().await.unwrap();
-    assert_eq!(count(&store, "SELECT count(*) FROM events").await, 2);
+    assert_eq!(count(&store, "SELECT count(*) FROM records").await, 2);
 
     append(&store, &[record("b", Format::Json, r#"{"n":3}"#)], 2);
-    assert_eq!(count(&store, "SELECT count(*) FROM events").await, 3);
+    assert_eq!(count(&store, "SELECT count(*) FROM records").await, 3);
     assert_eq!(
-        count(&store, "SELECT count(*) FROM events WHERE dataset = 'a'").await,
+        count(&store, "SELECT count(*) FROM records WHERE dataset = 'a'").await,
         2
     );
     assert_eq!(
-        texts(&store, "SELECT raw FROM events ORDER BY json_get(raw, 'n')").await,
+        texts(
+            &store,
+            "SELECT raw FROM records ORDER BY json_get(raw, 'n')"
+        )
+        .await,
         vec![r#"{"n":1}"#, r#"{"n":2}"#, r#"{"n":3}"#]
     );
 }
@@ -128,13 +141,13 @@ async fn fields_are_reached_with_json_get_and_time_is_a_timestamp() {
     );
 
     assert_eq!(
-        texts(&store, "SELECT json_get(raw, 'outcome') FROM events WHERE json_get(raw, 'actor.name') = 'jo' ORDER BY time").await,
+        texts(&store, "SELECT json_get(raw, 'outcome') FROM records WHERE json_get(raw, 'actor.name') = 'jo' ORDER BY time").await,
         vec!["FAILURE", "SUCCESS"]
     );
     assert_eq!(
         texts(
             &store,
-            "SELECT json_get(fields, 'app') FROM events WHERE dataset = 'sys'"
+            "SELECT json_get(fields, 'app') FROM records WHERE dataset = 'sys'"
         )
         .await,
         vec!["sshd"]
@@ -142,7 +155,7 @@ async fn fields_are_reached_with_json_get_and_time_is_a_timestamp() {
     assert_eq!(
         count(
             &store,
-            "SELECT count(*) FROM events WHERE time >= '2026-12-30T12:01:00Z'"
+            "SELECT count(*) FROM records WHERE time >= '2026-12-30T12:01:00Z'"
         )
         .await,
         2
@@ -150,7 +163,7 @@ async fn fields_are_reached_with_json_get_and_time_is_a_timestamp() {
     assert_eq!(
         count(
             &store,
-            "SELECT count(*) FROM events WHERE raw LIKE '%Failed password%'"
+            "SELECT count(*) FROM records WHERE raw LIKE '%Failed password%'"
         )
         .await,
         1
@@ -158,7 +171,7 @@ async fn fields_are_reached_with_json_get_and_time_is_a_timestamp() {
     assert_eq!(
         texts(
             &store,
-            "SELECT dataset FROM events GROUP BY dataset ORDER BY count(*) DESC, dataset"
+            "SELECT dataset FROM records GROUP BY dataset ORDER BY count(*) DESC, dataset"
         )
         .await,
         vec!["okta", "sys"]
@@ -182,19 +195,15 @@ async fn counting_needs_no_columns_and_still_counts_right() {
     store.flush().await.unwrap();
     append(&store, &records[3000..], 2);
 
-    assert_eq!(count(&store, "SELECT count(*) FROM events").await, 5000);
+    assert_eq!(count(&store, "SELECT count(*) FROM records").await, 5000);
     assert_eq!(
-        count(&store, "SELECT count(*) FROM events_committed").await,
-        3000
-    );
-    assert_eq!(
-        count(&store, "SELECT count(*) FROM events WHERE dataset = 'a'").await,
+        count(&store, "SELECT count(*) FROM records WHERE dataset = 'a'").await,
         1000
     );
     assert_eq!(
         count(
             &store,
-            "SELECT count(*) FROM (SELECT 1 FROM events LIMIT 1234)"
+            "SELECT count(*) FROM (SELECT 1 FROM records LIMIT 1234)"
         )
         .await,
         1234
@@ -202,13 +211,18 @@ async fn counting_needs_no_columns_and_still_counts_right() {
     assert_eq!(
         count(
             &store,
-            "SELECT count(*) FROM events a CROSS JOIN (SELECT 1 FROM events LIMIT 2) b"
+            "SELECT count(*) FROM records a CROSS JOIN (SELECT 1 FROM records LIMIT 2) b"
         )
         .await,
         10000
     );
-    // The plan reads one column of the table, not all nine.
-    let plan: String = rows(&store, "EXPLAIN SELECT count(*) FROM events_committed")
+    // Counting what is committed reads no column of it.
+    let plan = plan(&store, "SELECT count(*) FROM records").await;
+    assert!(plan.contains("projection=[]"), "{plan}");
+}
+
+async fn plan(store: &Store, sql: &str) -> String {
+    rows(store, &format!("EXPLAIN {sql}"))
         .await
         .iter()
         .flat_map(|b| {
@@ -219,10 +233,22 @@ async fn counting_needs_no_columns_and_still_counts_right() {
                 .map(str::to_string)
                 .collect::<Vec<_>>()
         })
-        .collect();
-    assert!(
-        plan.contains("IcebergTableScan projection:[format]"),
-        "{plan}"
+        .collect()
+}
+
+#[tokio::test]
+async fn a_data_directory_may_be_called_anything() {
+    // DataFusion reads some characters in a path as a pattern. A directory's
+    // name is not one.
+    let dir = tempfile::tempdir().unwrap();
+    let odd = dir.path().join("data [1]* ?#%20");
+    let store = Store::open(&odd).await.unwrap();
+    append(&store, &[record("a", Format::Json, r#"{"n":1}"#)], 1);
+    store.flush().await.unwrap();
+    assert_eq!(count(&store, "SELECT count(*) FROM records").await, 1);
+    assert_eq!(
+        texts(&store, "SELECT raw FROM records").await,
+        [r#"{"n":1}"#]
     );
 }
 
@@ -233,8 +259,9 @@ async fn nothing_but_reading_is_allowed() {
     for sql in [
         "CREATE TABLE t (a INT)",
         "DROP VIEW events",
-        "INSERT INTO events_buffered SELECT * FROM events_buffered",
-        "DELETE FROM events",
+        "DROP TABLE records",
+        "INSERT INTO records SELECT * FROM records",
+        "DELETE FROM records",
         "SET datafusion.execution.batch_size = 1",
         "COPY (SELECT 1) TO '/tmp/helios-should-not-exist.csv'",
         "CREATE EXTERNAL TABLE p STORED AS CSV LOCATION '/etc/passwd'",
@@ -242,18 +269,25 @@ async fn nothing_but_reading_is_allowed() {
         "SELECT * FROM read_csv('/etc/hostname')",
     ] {
         assert!(
-            query(&store, sql, &Limits::default()).await.is_err(),
+            query(&store, &every_event(), sql, &Limits::default())
+                .await
+                .is_err(),
             "{sql}"
         );
     }
     assert!(!std::path::Path::new("/tmp/helios-should-not-exist.csv").exists());
     assert!(
-        query(&store, "SELECT nonsense FROM events", &Limits::default())
-            .await
-            .is_err()
+        query(
+            &store,
+            &every_event(),
+            "SELECT nonsense FROM records",
+            &Limits::default()
+        )
+        .await
+        .is_err()
     );
     assert!(
-        query(&store, "not sql at all", &Limits::default())
+        query(&store, &every_event(), "not sql at all", &Limits::default())
             .await
             .is_err()
     );
@@ -273,11 +307,12 @@ async fn a_query_that_wants_too_much_memory_fails_and_does_not_take_it() {
         })
         .collect();
     append(&store, &records, 1);
-    let sql = "SELECT a.raw, b.raw FROM events a JOIN events b ON a.raw = b.raw ORDER BY 1";
+    let sql = "SELECT a.raw, b.raw FROM records a JOIN records b ON a.raw = b.raw ORDER BY 1";
     let tight = Limits {
         memory_bytes: Some(64 * 1024),
     };
-    let result: Result<Vec<RecordBatch>, _> = match query(&store, sql, &tight).await {
+    let result: Result<Vec<RecordBatch>, _> = match query(&store, &every_event(), sql, &tight).await
+    {
         Ok(stream) => stream.try_collect().await,
         Err(e) => panic!("planning failed: {e}"),
     };
@@ -287,11 +322,191 @@ async fn a_query_that_wants_too_much_memory_fails_and_does_not_take_it() {
     let roomy = Limits {
         memory_bytes: Some(512 << 20),
     };
-    let rows: Vec<RecordBatch> = query(&store, sql, &roomy)
+    let rows: Vec<RecordBatch> = query(&store, &every_event(), sql, &roomy)
         .await
         .unwrap()
         .try_collect()
         .await
         .unwrap();
     assert_eq!(rows.iter().map(|b| b.num_rows()).sum::<usize>(), 20_000);
+}
+
+// What follows is about events: datasets with a mapping, each in its table.
+
+/// Makes or widens the table for a dataset with this mapping, and returns
+/// what is needed to put events in it.
+async fn table_for(store: &Store, dataset: &str, source: &str) -> (Mapping, Columns) {
+    let mapping = Mapping::compile(source, helios_ocsf::CURRENT).unwrap();
+    let mut columns = Columns::base(mapping.schema());
+    columns.merge(mapping.columns());
+    store
+        .ensure_table(dataset, dataset, &columns.fields(), Default::default())
+        .await
+        .unwrap();
+    (mapping, columns)
+}
+
+fn map(store: &Store, table: &str, to: &(Mapping, Columns), bodies: &[&str], seq: u64) {
+    let mut mapper = Mapper::new(&to.0, &to.1, TimeBounds::default());
+    for body in bodies {
+        let r = record(table, Format::Json, body);
+        mapper.map(&r, &parse(r.format, &r.body, r.received_at));
+    }
+    let fields = mapper.fields().clone();
+    let batch = conform(&fields, &mapper.finish(), &store.schema(table).unwrap()).unwrap();
+    store
+        .append(Some(seq), vec![(table.to_string(), batch)])
+        .unwrap();
+}
+
+const DOOR: &str = r#"
+    .class_uid = 3002
+    .activity_id = 1
+    .user.name = del(.record.who)
+"#;
+
+#[tokio::test]
+async fn each_mapped_dataset_is_a_table_and_events_is_all_of_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    // Before any dataset has a mapping there are no events, and that is not
+    // an error.
+    assert_eq!(count(&store, "SELECT count(*) FROM events").await, 0);
+    assert_eq!(
+        texts(
+            &store,
+            "SELECT class_name FROM events WHERE dataset = 'door'"
+        )
+        .await,
+        Vec::<String>::new()
+    );
+
+    let door = table_for(&store, "door", DOOR).await;
+    let net = table_for(
+        &store,
+        "net",
+        ".class_uid = 4001\n.src_endpoint.ip = del(.record.from)",
+    )
+    .await;
+    let at = |hour: i64, rest: &str| {
+        let seconds = (NOON + hour * 3_600_000_000) / 1_000_000;
+        format!(r#"{{"ts":{seconds},{rest}}}"#)
+    };
+    map(&store, "door", &door, &[&at(0, r#""who":"jo""#)], 1);
+    map(&store, "net", &net, &[&at(1, r#""from":"10.0.0.5""#)], 2);
+    store.flush().await.unwrap();
+    // One committed and one still buffered in each.
+    map(
+        &store,
+        "door",
+        &door,
+        &[&at(2, r#""who":"sam","badge":7"#)],
+        3,
+    );
+    map(&store, "net", &net, &[&at(3, r#""from":"10.0.0.6""#)], 4);
+    append(&store, &[record("other", Format::Json, "{}")], 5);
+
+    assert_eq!(count(&store, "SELECT count(*) FROM events").await, 4);
+    assert_eq!(count(&store, "SELECT count(*) FROM door").await, 2);
+    assert_eq!(count(&store, "SELECT count(*) FROM records").await, 1);
+    // What every event has, from every table, in one order.
+    assert_eq!(
+        texts(
+            &store,
+            "SELECT dataset || ' ' || class_name || ' ' || type_uid || ' ' || metadata.log_format \
+             FROM events ORDER BY time"
+        )
+        .await,
+        [
+            "door Authentication 300201 json",
+            "net Network Activity 400100 json",
+            "door Authentication 300201 json",
+            "net Network Activity 400100 json",
+        ]
+    );
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM events WHERE dataset = 'net'").await,
+        2
+    );
+    // What only one dataset has is in its own table,
+    assert_eq!(
+        texts(&store, "SELECT \"user\".name FROM door ORDER BY time").await,
+        ["jo", "sam"]
+    );
+    assert_eq!(
+        texts(&store, "SELECT src_endpoint.ip FROM net ORDER BY time").await,
+        ["10.0.0.5", "10.0.0.6"]
+    );
+    assert_eq!(
+        texts(
+            &store,
+            "SELECT json_get(unmapped, 'badge') FROM door ORDER BY time"
+        )
+        .await,
+        ["NULL", "7"]
+    );
+    // and not in the table of them all.
+    let all = &every_event();
+    let limits = Limits::default();
+    let no_such = query(&store, all, "SELECT \"user\" FROM events", &limits).await;
+    assert!(no_such.is_err());
+    let no_such = query(&store, all, "SELECT metadata.product FROM events", &limits).await;
+    assert!(no_such.is_err());
+}
+
+#[tokio::test]
+async fn a_query_reads_only_the_hours_it_asks_for_and_old_files_after_a_column_is_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    let door = table_for(&store, "door", DOOR).await;
+    let at = |hour: i64, who: &str| {
+        let seconds = (NOON + hour * 3_600_000_000) / 1_000_000;
+        format!(r#"{{"ts":{seconds},"who":"{who}","of":"staff"}}"#)
+    };
+    let bodies: Vec<String> = (0..4).map(|hour| at(hour, &format!("u{hour}"))).collect();
+    let bodies: Vec<&str> = bodies.iter().map(String::as_str).collect();
+    map(&store, "door", &door, &bodies, 1);
+    store.flush().await.unwrap();
+
+    // Four hours, so four files, and a query for one hour is shown one.
+    let files = |plan: &str| plan.matches(".parquet").count();
+    assert_eq!(files(&plan(&store, "SELECT * FROM door").await), 4);
+    let one_hour = "SELECT \"user\".name FROM door \
+                    WHERE time >= '2026-12-30T14:00:00Z' AND time < '2026-12-30T15:00:00Z'";
+    assert_eq!(files(&plan(&store, one_hour).await), 1);
+    assert_eq!(texts(&store, one_hour).await, ["u2"]);
+    // The same through the table of every event.
+    let one_hour = "SELECT class_name FROM events WHERE time >= '2026-12-30T14:30:00Z'";
+    assert_eq!(files(&plan(&store, one_hour).await), 1);
+    assert_eq!(texts(&store, one_hour).await, ["Authentication"]);
+
+    // The mapping learns to fill more: a column of its own at the top, and
+    // one inside an object the table already had.
+    let wider = format!("{DOOR}\n.user.domain = del(.record.of)\n.status = \"ok\"");
+    let door = table_for(&store, "door", &wider).await;
+    map(&store, "door", &door, &[&at(4, "u4")], 2);
+    store.flush().await.unwrap();
+    map(&store, "door", &door, &[&at(5, "u5")], 3);
+    // Files from before the columns read as null there, at either depth.
+    assert_eq!(
+        texts(&store, "SELECT \"user\".domain FROM door ORDER BY time").await,
+        ["NULL", "NULL", "NULL", "NULL", "staff", "staff"]
+    );
+    assert_eq!(
+        texts(
+            &store,
+            "SELECT \"user\".name FROM door WHERE status = 'ok' ORDER BY time"
+        )
+        .await,
+        ["u4", "u5"]
+    );
+    assert_eq!(
+        count(
+            &store,
+            "SELECT count(*) FROM door WHERE \"user\".domain IS NULL"
+        )
+        .await,
+        4
+    );
+    assert_eq!(count(&store, "SELECT count(*) FROM events").await, 6);
 }

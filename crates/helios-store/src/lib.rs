@@ -1,54 +1,89 @@
-//! The event store (DESIGN 8).
+//! The store (DESIGN 8).
 //!
-//! Events live in one Apache Iceberg table of Parquet files, with a SQLite
-//! catalog beside it. The newest events are held in memory as Arrow batches,
-//! where queries can already see them, and are flushed to the table about once
-//! a minute in a single commit.
+//! What Helios keeps lives in Apache Iceberg tables of Parquet files, with a
+//! SQLite catalog beside them. There is a table of events for each dataset
+//! that has a mapping, with the columns its mapping fills, and one table of
+//! records, [`RECORDS`], for everything else. The newest rows of each are held
+//! in memory as Arrow batches, where queries can already see them, and are
+//! flushed about once a minute, a commit for each table that has any.
 //!
 //! Each commit records the number of the last write-ahead-log segment whose
-//! records it holds, in the snapshot's own summary. That makes "committed" and
-//! "safe to drop from the log" one atomic fact, and it is what start-up reads
-//! to know which segments to replay.
+//! rows for that table it holds, in the snapshot's own summary. That makes
+//! "committed" and "need not be replayed" one atomic fact for each table, and
+//! it is what start-up reads to know which of a segment's records a table
+//! already has. A segment may be dropped from the log once every table has
+//! what it held.
 
 mod batch;
 mod table;
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use arrow::array::RecordBatch;
-use arrow::datatypes::SchemaRef;
+use arrow::datatypes::{Fields, SchemaRef};
 use iceberg::Catalog;
 use iceberg::table::Table;
 
-pub use batch::build_batch;
+pub use batch::{build_batch, conform};
 pub use helios_types::TimeBounds;
 
-/// The Arrow schema of the events table, without opening a store.
-pub fn events_schema() -> Result<SchemaRef> {
-    table::new_arrow_schema()
-}
+/// The table of records whose dataset has no mapping.
+pub const RECORDS: &str = "records";
+
+/// Names a table of events may not take.
+pub const RESERVED: &[&str] = &[RECORDS, "events"];
+
+/// The table property naming the dataset a table of events holds.
+pub const DATASET_PROPERTY: &str = "helios.dataset";
 
 /// The snapshot property holding the last log segment a commit covers.
 pub const WAL_SEQ_PROPERTY: &str = "helios.wal-seq";
 
+/// The Arrow schema of the table of records, without opening a store.
+pub fn records_schema() -> Result<SchemaRef> {
+    table::new_records_arrow_schema()
+}
+
 pub struct Store {
     catalog: Arc<dyn Catalog>,
-    schema: SchemaRef,
-    table_dir: PathBuf,
     state: RwLock<State>,
-    /// One flush at a time.
+    /// One flush, and one change to the tables, at a time.
     flushing: tokio::sync::Mutex<()>,
 }
 
+#[derive(Default)]
 struct State {
+    tables: BTreeMap<String, Held>,
+    /// The last log segment whose rows have all been appended.
+    appended: Option<u64>,
+    /// The last log segment a flush has said is wholly committed.
+    covered: Option<u64>,
+}
+
+struct Held {
     /// The table as of the last commit this process made or loaded.
     table: Table,
+    schema: SchemaRef,
+    dir: PathBuf,
     /// Batches appended since the last flush began.
     active: Buffer,
     /// Batches a flush is writing now, or failed to write and will retry.
     frozen: Buffer,
+}
+
+impl Held {
+    fn new(table: Table) -> Result<Self> {
+        Ok(Self {
+            schema: table::arrow_schema(&table)?,
+            dir: table::local_path(table.metadata().location()),
+            table,
+            active: Buffer::default(),
+            frozen: Buffer::default(),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -56,32 +91,47 @@ struct Buffer {
     batches: Vec<RecordBatch>,
     rows: usize,
     bytes: usize,
-    /// The last log segment whose records are all in this buffer or behind it.
-    wal_seq: Option<u64>,
 }
 
 impl Buffer {
-    fn push(&mut self, batch: RecordBatch, wal_seq: Option<u64>) {
+    fn push(&mut self, batch: RecordBatch) {
         self.rows += batch.num_rows();
         self.bytes += batch.get_array_memory_size();
         self.batches.push(batch);
-        self.wal_seq = self.wal_seq.max(wal_seq);
     }
 
     fn absorb(&mut self, other: &mut Buffer) {
         self.batches.append(&mut other.batches);
         self.rows += std::mem::take(&mut other.rows);
         self.bytes += std::mem::take(&mut other.bytes);
-        self.wal_seq = self.wal_seq.max(other.wal_seq.take());
     }
 }
 
-/// A consistent picture for one query: the committed table and everything
-/// buffered that is not yet in it. Taken together they hold each event once.
+/// A consistent picture for one query: each table as committed and everything
+/// buffered that is not yet in it, all taken at one moment. Together they
+/// hold each row once.
 pub struct View {
+    pub tables: Vec<TableView>,
+}
+
+pub struct TableView {
+    pub name: String,
+    /// The dataset whose events this is, or `None` for the table of records.
+    pub dataset: Option<String>,
     pub table: Table,
     pub buffered: Vec<RecordBatch>,
     pub schema: SchemaRef,
+}
+
+/// What is known of one table.
+#[derive(Debug, Clone)]
+pub struct TableInfo {
+    pub name: String,
+    pub dataset: Option<String>,
+    pub schema: SchemaRef,
+    pub properties: HashMap<String, String>,
+    /// The last log segment whose rows for this table are committed.
+    pub wal_seq: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +139,7 @@ pub struct Flushed {
     pub rows: usize,
     pub files: usize,
     pub bytes: u64,
-    /// Log segments up to this one are now in the table and may be removed.
+    /// Log segments up to this one are in the tables and may be removed.
     pub wal_seq: Option<u64>,
 }
 
@@ -100,92 +150,239 @@ pub struct Buffered {
 }
 
 impl Store {
-    /// Opens the store under `dir`, creating the catalog and the table on first use.
+    /// Opens the store under `dir`, creating the catalog and the table of
+    /// records on first use.
     pub async fn open(dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let dir = dir.canonicalize()?;
-        let (catalog, table) = table::open(&dir).await?;
-        let schema = table::arrow_schema(&table)?;
-        let table_dir = table::local_path(table.metadata().location());
+        let (catalog, loaded) = table::open(&dir).await?;
+        let mut tables = BTreeMap::new();
+        for table in loaded {
+            tables.insert(table.identifier().name().to_string(), Held::new(table)?);
+        }
         Ok(Self {
             catalog,
-            schema,
-            table_dir,
             state: RwLock::new(State {
-                table,
-                active: Buffer::default(),
-                frozen: Buffer::default(),
+                tables,
+                ..State::default()
             }),
             flushing: tokio::sync::Mutex::new(()),
         })
     }
 
-    /// The Arrow schema of the events table. Batches given to [`Store::append`]
-    /// must have exactly this schema; [`build_batch`] makes them.
-    pub fn schema(&self) -> SchemaRef {
-        self.schema.clone()
+    /// Every table, by name.
+    pub fn tables(&self) -> Vec<TableInfo> {
+        let st = self.state.read().unwrap();
+        st.tables
+            .iter()
+            .map(|(name, held)| TableInfo {
+                name: name.clone(),
+                dataset: dataset_of(&held.table),
+                schema: held.schema.clone(),
+                properties: held.table.metadata().properties().clone(),
+                wal_seq: table::wal_seq(&held.table),
+            })
+            .collect()
     }
 
-    /// The last log segment the committed table covers, if it has any commits.
-    pub fn committed_wal_seq(&self) -> Option<u64> {
-        table::wal_seq(&self.state.read().unwrap().table)
+    /// The Arrow schema of a table. Batches given to [`Store::append`] must
+    /// have exactly this schema: [`build_batch`] makes them for the table of
+    /// records, and [`conform`] for a table of events.
+    pub fn schema(&self, table: &str) -> Option<SchemaRef> {
+        let st = self.state.read().unwrap();
+        st.tables.get(table).map(|held| held.schema.clone())
     }
 
-    /// Adds a batch to the in-memory buffer, where queries see it at once.
-    /// `wal_seq` says that every record of log segments up to that number has
-    /// now been appended.
-    pub fn append(&self, batch: RecordBatch, wal_seq: Option<u64>) {
-        debug_assert_eq!(batch.schema().fields(), self.schema.fields());
-        self.state.write().unwrap().active.push(batch, wal_seq);
+    /// The last log segment whose rows for this table are committed.
+    pub fn committed_wal_seq(&self, table: &str) -> Option<u64> {
+        let st = self.state.read().unwrap();
+        st.tables.get(table).and_then(|h| table::wal_seq(&h.table))
+    }
+
+    /// Makes the table of events for `dataset`, or adds to it whichever of
+    /// these columns it lacks, and sets `properties` on it. Returns its Arrow
+    /// schema as it now is.
+    ///
+    /// A table only grows: no column is removed or changes its type. A table
+    /// with rows buffered cannot be changed, since they have its old shape;
+    /// start-up changes tables before it takes any.
+    pub async fn ensure_table(
+        &self,
+        name: &str,
+        dataset: &str,
+        fields: &Fields,
+        mut properties: HashMap<String, String>,
+    ) -> Result<SchemaRef> {
+        let _one = self.flushing.lock().await;
+        if RESERVED.contains(&name) {
+            bail!("{name} is not a name a table of events may take");
+        }
+        properties.insert(DATASET_PROPERTY.to_string(), dataset.to_string());
+        let existing = {
+            let st = self.state.read().unwrap();
+            match st.tables.get(name) {
+                Some(held) if held.active.rows + held.frozen.rows > 0 => {
+                    bail!("the table {name} has rows waiting to be written and cannot be changed")
+                }
+                Some(held) => Some(held.table.clone()),
+                None => None,
+            }
+        };
+        let table = match existing {
+            Some(table) => {
+                match dataset_of(&table) {
+                    Some(held) if held == dataset => {}
+                    other => bail!(
+                        "the table {name} holds {}, not the dataset {dataset}",
+                        other.map_or("something else".to_string(), |d| format!("the dataset {d}"))
+                    ),
+                }
+                table::widen(self.catalog.as_ref(), table, fields, &properties).await?
+            }
+            None => table::create(self.catalog.as_ref(), name, fields, properties).await?,
+        };
+        let held = Held::new(table)?;
+        let schema = held.schema.clone();
+        // A new table's files are synced with its first commit.
+        self.state
+            .write()
+            .unwrap()
+            .tables
+            .insert(name.to_string(), held);
+        Ok(schema)
+    }
+
+    /// Adds batches to the in-memory buffers of the tables named, where
+    /// queries see them at once. `wal_seq` says that with these, every row of
+    /// log segments up to that number has been appended, to every table.
+    ///
+    /// One segment's rows for all its tables arrive in one call, so that no
+    /// flush can take some and say the segment is covered.
+    pub fn append(&self, wal_seq: Option<u64>, batches: Vec<(String, RecordBatch)>) -> Result<()> {
+        let mut st = self.state.write().unwrap();
+        for (name, batch) in &batches {
+            let Some(held) = st.tables.get(name) else {
+                bail!("there is no table {name}");
+            };
+            if batch.schema().fields() != held.schema.fields() {
+                bail!("a batch for the table {name} does not have its columns");
+            }
+        }
+        for (name, batch) in batches {
+            if batch.num_rows() > 0 {
+                st.tables.get_mut(&name).unwrap().active.push(batch);
+            }
+        }
+        st.appended = st.appended.max(wal_seq);
+        Ok(())
     }
 
     pub fn buffered(&self) -> Buffered {
         let st = self.state.read().unwrap();
-        Buffered {
-            rows: st.active.rows + st.frozen.rows,
-            bytes: st.active.bytes + st.frozen.bytes,
+        let mut buffered = Buffered { rows: 0, bytes: 0 };
+        for held in st.tables.values() {
+            buffered.rows += held.active.rows + held.frozen.rows;
+            buffered.bytes += held.active.bytes + held.frozen.bytes;
         }
+        buffered
     }
 
     pub fn view(&self) -> View {
         let st = self.state.read().unwrap();
-        let mut buffered = st.frozen.batches.clone();
-        buffered.extend(st.active.batches.iter().cloned());
-        View {
-            table: st.table.clone(),
-            buffered,
-            schema: self.schema.clone(),
-        }
+        let tables = st
+            .tables
+            .iter()
+            .map(|(name, held)| {
+                let mut buffered = held.frozen.batches.clone();
+                buffered.extend(held.active.batches.iter().cloned());
+                TableView {
+                    name: name.clone(),
+                    dataset: dataset_of(&held.table),
+                    table: held.table.clone(),
+                    buffered,
+                    schema: held.schema.clone(),
+                }
+            })
+            .collect();
+        View { tables }
     }
 
-    /// Writes everything buffered to the table in one commit. Returns `None`
-    /// if there was nothing to write.
+    /// Writes everything buffered to its table, a commit for each table that
+    /// has any. Returns `None` if there was nothing to write and nothing new
+    /// to say about the log.
     ///
-    /// If writing or committing fails, the batches stay buffered and visible,
-    /// and the next flush tries again. Files written by a failed attempt are
-    /// left unreferenced.
+    /// If writing or committing a table fails, its batches stay buffered and
+    /// visible, the log is not said to be covered, and the next flush tries
+    /// again. Files written by a failed attempt are left unreferenced.
     pub async fn flush(&self) -> Result<Option<Flushed>> {
         let _one = self.flushing.lock().await;
 
-        let (table, batches, wal_seq) = {
+        // Taken at one moment: what each table is to write, and the log
+        // segment that all of it together covers.
+        let (work, wal_seq, said) = {
             let mut guard = self.state.write().unwrap();
             let st = &mut *guard;
-            st.frozen.absorb(&mut st.active);
-            if st.frozen.rows == 0 {
-                return Ok(None);
+            let mut work = Vec::new();
+            for (name, held) in &mut st.tables {
+                held.frozen.absorb(&mut held.active);
+                if held.frozen.rows > 0 {
+                    work.push(Work {
+                        name: name.clone(),
+                        table: held.table.clone(),
+                        schema: held.schema.clone(),
+                        dir: held.dir.clone(),
+                        batches: held.frozen.batches.clone(),
+                    });
+                }
             }
-            (
-                st.table.clone(),
-                st.frozen.batches.clone(),
-                st.frozen.wal_seq,
-            )
+            (work, st.appended, st.covered)
         };
+        if work.is_empty() && wal_seq <= said {
+            return Ok(None);
+        }
+
+        let mut flushed = Flushed {
+            rows: 0,
+            files: 0,
+            bytes: 0,
+            wal_seq,
+        };
+        let mut failed = None;
+        for one in work {
+            let name = one.name.clone();
+            match self.flush_table(one, wal_seq).await {
+                Ok((rows, files, bytes)) => {
+                    flushed.rows += rows;
+                    flushed.files += files;
+                    flushed.bytes += bytes;
+                }
+                // Go on to the others: one table that cannot be written must
+                // not keep the rest in memory.
+                Err(e) => {
+                    failed.get_or_insert(e.context(format!("flushing the table {name}")));
+                }
+            }
+        }
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        self.state.write().unwrap().covered = wal_seq;
+        Ok(Some(flushed))
+    }
+
+    async fn flush_table(&self, work: Work, wal_seq: Option<u64>) -> Result<(usize, usize, u64)> {
+        let Work {
+            name,
+            table,
+            schema,
+            dir,
+            batches,
+        } = work;
         // A commit always says how far the log is covered, so carry the last
         // figure forward when this flush has none of its own.
         let wal_seq = wal_seq.max(table::wal_seq(&table));
 
         let rows = batches.iter().map(RecordBatch::num_rows).sum();
-        let schema = self.schema.clone();
         let sorted = tokio::task::spawn_blocking(move || batch::sort_for_write(&schema, &batches))
             .await?
             .context("sorting the buffer")?;
@@ -208,27 +405,34 @@ impl Store {
                 // duplicate them.
                 match table::reload(self.catalog.as_ref(), &table).await {
                     Ok(now) if table::snapshot_id(&now) != table::snapshot_id(&table) => now,
-                    _ => return Err(e.context("committing to the events table")),
+                    _ => return Err(e.context("committing")),
                 }
             }
         };
         {
             let mut st = self.state.write().unwrap();
-            st.table = committed;
-            st.frozen = Buffer::default();
+            let held = st.tables.get_mut(&name).expect("tables are not removed");
+            held.table = committed;
+            held.frozen = Buffer::default();
         }
 
         // The commit is in the catalog, but the files it names may still be in
         // the page cache. Sync them before anyone is told the log can go.
-        let table_dir = self.table_dir.clone();
-        tokio::task::spawn_blocking(move || table::sync_commit(&table_dir, &data_paths))
+        tokio::task::spawn_blocking(move || table::sync_commit(&dir, &data_paths))
             .await?
             .context("syncing committed files")?;
-        Ok(Some(Flushed {
-            rows,
-            files: count,
-            bytes,
-            wal_seq,
-        }))
+        Ok((rows, count, bytes))
     }
+}
+
+struct Work {
+    name: String,
+    table: Table,
+    schema: SchemaRef,
+    dir: PathBuf,
+    batches: Vec<RecordBatch>,
+}
+
+fn dataset_of(table: &Table) -> Option<String> {
+    table.metadata().properties().get(DATASET_PROPERTY).cloned()
 }

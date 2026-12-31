@@ -33,6 +33,12 @@ pub struct Bench {
     /// Single records sent one at a time afterwards, to time receipt to queryable.
     #[arg(long, default_value_t = 30)]
     probes: usize,
+    /// Send what sshd writes to syslog, to the dataset `sshd`, in place of
+    /// the cloud-audit records. Run the server with `--packs` and the sshd
+    /// pack and this measures mapping to OCSF on the way in; without, the
+    /// same lines kept as records.
+    #[arg(long)]
+    sshd: bool,
 }
 
 #[derive(Clone)]
@@ -108,7 +114,7 @@ pub async fn run(args: Bench) -> Result<()> {
             retries.clone(),
             needle.clone(),
         );
-        let (batch_size, total) = (args.batch.max(1), args.records);
+        let (batch_size, total, sshd) = (args.batch.max(1), args.records, args.sshd);
         workers.push(tokio::spawn(async move {
             let mut rng = Rng::seeded_with(worker as u64);
             let mut latencies = Vec::new();
@@ -118,16 +124,24 @@ pub async fn run(args: Bench) -> Result<()> {
                     return anyhow::Ok(latencies);
                 }
                 let count = batch_size.min(total - n * batch_size);
-                let dataset = DATASETS[(n % DATASETS.len() as u64) as usize];
-                let body = generate(&mut rng, count, (n == needle_batch).then_some(&needle));
+                let needle = (n == needle_batch).then_some(&needle);
+                let (path, body) = if sshd {
+                    (
+                        SSHD_PATH.to_string(),
+                        generate_sshd(&mut rng, count, needle),
+                    )
+                } else {
+                    let dataset = DATASETS[(n % DATASETS.len() as u64) as usize];
+                    (
+                        format!("/v1/ingest/{dataset}?source=bench"),
+                        generate(&mut rng, count, needle),
+                    )
+                };
                 raw_bytes.fetch_add(body.len() as u64, Ordering::Relaxed);
                 let body = bytes::Bytes::from(body);
                 loop {
                     let sent = Instant::now();
-                    let response = target
-                        .post(&format!("/v1/ingest/{dataset}?source=bench"), body.clone())
-                        .send()
-                        .await?;
+                    let response = target.post(&path, body.clone()).send().await?;
                     match response.status().as_u16() {
                         200 => {
                             latencies.push(sent.elapsed());
@@ -197,6 +211,25 @@ pub async fn run(args: Bench) -> Result<()> {
         "  parse errors            {}",
         number(&after, "parse_errors") - number(&before, "parse_errors")
     );
+    // Whether the lines were mapped is the server's to say: it is if it was
+    // started with the pack.
+    let mapped = &after["datasets"]["sshd"];
+    let table = match (args.sshd, mapped.is_object()) {
+        (true, true) => "sshd",
+        _ => "records",
+    };
+    if args.sshd && mapped.is_object() {
+        let was = &before["datasets"]["sshd"];
+        let since = |key: &str| number(mapped, key) - number(was, key);
+        println!(
+            "  mapped to OCSF          {} events, {} kept as Base Events, {} with something noted",
+            since("mapped"),
+            since("base_events"),
+            since("with_notes")
+        );
+    } else if args.sshd {
+        println!("  mapped to OCSF          no: the server has no mapping for sshd");
+    }
     let cpu = number(&after, "process_cpu_seconds") - number(&before, "process_cpu_seconds");
     if cpu > 0.0 {
         println!("\nserver CPU while ingesting (includes any flushes that fell in the run)");
@@ -261,17 +294,22 @@ pub async fn run(args: Bench) -> Result<()> {
         let mut rng = Rng::seeded();
         for _ in 0..args.probes {
             let marker = format!("probe-{:016x}", rng.next());
-            let sql =
-                format!("SELECT count(*) AS n FROM events_buffered WHERE raw LIKE '%{marker}%'");
-            let sent = Instant::now();
-            target
-                .post(
+            // The half of the table that is still in memory.
+            let raw = if table == "sshd" { "raw_data" } else { "raw" };
+            let sql = format!(
+                "SELECT count(*) AS n FROM parts.{table}_buffered WHERE {raw} LIKE '%{marker}%'"
+            );
+            let (path, body) = if args.sshd {
+                let line = sshd_line(micros_now(), "Accepted password for", &marker, 1);
+                (SSHD_PATH, format!("{line}\n"))
+            } else {
+                (
                     "/v1/ingest/probe?source=bench",
                     format!("{{\"marker\":\"{marker}\"}}\n"),
                 )
-                .send()
-                .await?
-                .error_for_status()?;
+            };
+            let sent = Instant::now();
+            target.post(path, body).send().await?.error_for_status()?;
             let acked = sent.elapsed();
             loop {
                 let (_, body) = target.query(&sql).await?;
@@ -304,45 +342,92 @@ pub async fn run(args: Bench) -> Result<()> {
     }
 
     // ---- queries over the committed table ----
-    let total = number(&count(&target, "").await?, "n");
-    println!("\nqueries over {total} events (each run three times, milliseconds)");
+    let total = number(&count(&target, table).await?, "n");
+    println!("\nqueries over {total} rows of {table} (each run three times, milliseconds)");
     let now = micros_now();
     let hour_ago = rfc3339(now - 3_600_000_000);
     let user = "user-000042";
-    let queries = [
-        (
-            "needle, anywhere",
-            format!("SELECT raw FROM events WHERE raw LIKE '%{needle}%'"),
-        ),
-        (
-            "needle, last hour",
-            format!("SELECT raw FROM events WHERE time >= '{hour_ago}' AND raw LIKE '%{needle}%'"),
-        ),
-        (
-            "needle, one dataset",
-            format!(
-                "SELECT raw FROM events WHERE dataset = '{}' AND raw LIKE '%{needle}%'",
-                DATASETS[(needle_batch % DATASETS.len() as u64) as usize]
+    let queries = if table == "sshd" {
+        vec![
+            (
+                "needle, by user",
+                format!("SELECT raw_data FROM sshd WHERE \"user\".name = '{needle}'"),
             ),
-        ),
-        ("count all", "SELECT count(*) FROM events".to_string()),
-        (
-            "count by dataset",
-            "SELECT dataset, count(*) FROM events GROUP BY dataset".to_string(),
-        ),
-        (
-            "one user's failures",
-            format!(
-                "SELECT count(*) FROM events WHERE json_get(raw, 'user.name') = '{user}' \
-                 AND json_get(raw, 'outcome') = 'Failure'"
+            (
+                "needle, last hour",
+                format!(
+                    "SELECT raw_data FROM sshd WHERE time >= '{hour_ago}' AND \"user\".name = '{needle}'"
+                ),
             ),
-        ),
-        (
-            "events a minute",
-            "SELECT date_trunc('minute', time) AS m, count(*) FROM events GROUP BY m ORDER BY m"
-                .to_string(),
-        ),
-    ];
+            (
+                "needle, in the text",
+                format!("SELECT raw_data FROM sshd WHERE raw_data LIKE '%{needle}%'"),
+            ),
+            ("count all", "SELECT count(*) FROM sshd".to_string()),
+            (
+                "count all events",
+                "SELECT dataset, count(*) FROM events GROUP BY dataset".to_string(),
+            ),
+            (
+                "one user's failures",
+                format!(
+                    "SELECT count(*) FROM sshd WHERE \"user\".name = '{user}' AND status_id = 2"
+                ),
+            ),
+            (
+                "most failures, by address",
+                "SELECT src_endpoint.ip, count(*) AS n FROM sshd WHERE status_id = 2 \
+                 GROUP BY 1 ORDER BY n DESC LIMIT 10"
+                    .to_string(),
+            ),
+            (
+                "events a minute",
+                "SELECT date_trunc('minute', time) AS m, count(*) FROM sshd GROUP BY m ORDER BY m"
+                    .to_string(),
+            ),
+        ]
+    } else {
+        vec![
+            (
+                "needle, anywhere",
+                format!("SELECT raw FROM records WHERE raw LIKE '%{needle}%'"),
+            ),
+            (
+                "needle, last hour",
+                format!(
+                    "SELECT raw FROM records WHERE time >= '{hour_ago}' AND raw LIKE '%{needle}%'"
+                ),
+            ),
+            (
+                "needle, one dataset",
+                format!(
+                    "SELECT raw FROM records WHERE dataset = '{}' AND raw LIKE '%{needle}%'",
+                    if args.sshd {
+                        "sshd"
+                    } else {
+                        DATASETS[(needle_batch % DATASETS.len() as u64) as usize]
+                    }
+                ),
+            ),
+            ("count all", "SELECT count(*) FROM records".to_string()),
+            (
+                "count by dataset",
+                "SELECT dataset, count(*) FROM records GROUP BY dataset".to_string(),
+            ),
+            (
+                "one user's failures",
+                format!(
+                    "SELECT count(*) FROM records WHERE json_get(raw, 'user.name') = '{user}' \
+                     AND json_get(raw, 'outcome') = 'Failure'"
+                ),
+            ),
+            (
+                "events a minute",
+                "SELECT date_trunc('minute', time) AS m, count(*) FROM records GROUP BY m ORDER BY m"
+                    .to_string(),
+            ),
+        ]
+    };
     for (name, sql) in &queries {
         let mut times = Vec::new();
         let mut rows = 0;
@@ -359,9 +444,9 @@ pub async fn run(args: Bench) -> Result<()> {
     Ok(())
 }
 
-async fn count(target: &Target, filter: &str) -> Result<Value> {
+async fn count(target: &Target, table: &str) -> Result<Value> {
     let (_, body) = target
-        .query(&format!("SELECT count(*) AS n FROM events {filter}"))
+        .query(&format!("SELECT count(*) AS n FROM {table}"))
         .await?;
     Ok(serde_json::from_str(body.lines().next().unwrap_or("{}"))?)
 }
@@ -452,6 +537,53 @@ fn generate(rng: &mut Rng, count: u64, needle: Option<&String>) -> String {
             bytes = rng.next() % 1_000_000,
             duration = rng.next() % 2_000,
         );
+    }
+    out
+}
+
+const SSHD_PATH: &str = "/v1/ingest/sshd?source=bench&format=text";
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// One line as sshd writes it to syslog.
+fn sshd_line(micros: i64, what: &str, user: &str, r: u64) -> String {
+    // 2026-12-31T05:53:00.000000Z, as syslog's older form has it.
+    let t = rfc3339(micros);
+    let month = MONTHS[t[5..7].parse::<usize>().unwrap_or(1) - 1];
+    let day: u32 = t[8..10].parse().unwrap_or(1);
+    format!(
+        "<38>{month} {day:>2} {clock} web-{host} sshd[{pid}]: {what} {user} from 10.{a}.{b}.{c} port {port} ssh2",
+        clock = &t[11..19],
+        host = r % 40,
+        pid = 1000 + (r >> 8) % 60_000,
+        a = (r >> 24) % 16,
+        b = (r >> 32) % 256,
+        c = (r >> 40) % 256,
+        port = 1024 + (r >> 48) % 60_000,
+    )
+}
+
+/// Builds a request body of sshd's lines: three in four a login, the rest
+/// failures, a third of those for a user the machine does not have.
+fn generate_sshd(rng: &mut Rng, count: u64, needle: Option<&String>) -> String {
+    let mut out = String::with_capacity(count as usize * 110);
+    let needle_at = needle.map(|_| rng.next() % count);
+    let mut now = micros_now();
+    for i in 0..count {
+        now += (rng.next() % 50) as i64;
+        let r = rng.next();
+        let user = match (needle, needle_at) {
+            (Some(needle), Some(at)) if at == i => needle.clone(),
+            _ => format!("user-{:06}", r % 5000),
+        };
+        let what = match r % 12 {
+            0..=8 => "Accepted password for",
+            9 | 10 => "Failed password for",
+            _ => "Failed password for invalid user",
+        };
+        out.push_str(&sshd_line(now, what, &user, rng.next()));
+        out.push('\n');
     }
     out
 }

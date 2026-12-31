@@ -1,10 +1,17 @@
-use arrow::array::{Array, AsArray, RecordBatch};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use arrow::array::{
+    Array, ArrayRef, AsArray, Int32Array, ListArray, RecordBatch, StringArray, StructArray,
+    TimestampMicrosecondArray,
+};
+use arrow::buffer::OffsetBuffer;
 use arrow::compute::concat_batches;
-use arrow::datatypes::TimestampMicrosecondType;
+use arrow::datatypes::{DataType, Field, Fields, TimeUnit, TimestampMicrosecondType};
 use bytes::Bytes;
 use futures::TryStreamExt;
 use helios_parse::parse;
-use helios_store::{Flushed, Store, TimeBounds, build_batch};
+use helios_store::{Flushed, RECORDS, Store, TimeBounds, build_batch, conform};
 use helios_types::{Format, Record};
 
 // 2026-12-30T12:00:00Z
@@ -26,12 +33,25 @@ fn batch(store: &Store, records: &[Record]) -> RecordBatch {
         .iter()
         .map(|r| parse(r.format, &r.body, r.received_at))
         .collect();
-    build_batch(&store.schema(), records, &parsed, TimeBounds::default()).unwrap()
+    let schema = store.schema(RECORDS).unwrap();
+    build_batch(&schema, records, &parsed, TimeBounds::default()).unwrap()
 }
 
-/// Everything in the committed table, by Iceberg's own reader.
+/// Appends records to the table of records.
+fn append(store: &Store, records: &[Record], wal_seq: Option<u64>) {
+    store
+        .append(wal_seq, vec![(RECORDS.to_string(), batch(store, records))])
+        .unwrap();
+}
+
+/// Everything in the committed table of records, by Iceberg's own reader.
 async fn committed(store: &Store) -> RecordBatch {
+    committed_in(store, RECORDS).await
+}
+
+async fn committed_in(store: &Store, table: &str) -> RecordBatch {
     let view = store.view();
+    let view = view.tables.into_iter().find(|t| t.name == table).unwrap();
     let batches: Vec<RecordBatch> = view
         .table
         .scan()
@@ -68,17 +88,18 @@ fn times(batch: &RecordBatch, column: &str) -> Vec<i64> {
 async fn buffered_then_committed_and_never_both() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).await.unwrap();
-    assert_eq!(store.committed_wal_seq(), None);
+    assert_eq!(store.committed_wal_seq(RECORDS), None);
     assert_eq!(store.flush().await.unwrap(), None);
 
     let records = vec![
         json("a", NOON, r#"{"n":1}"#),
         json("a", NOON + 1, r#"{"n":2}"#),
     ];
-    store.append(batch(&store, &records), Some(4));
+    append(&store, &records, Some(4));
 
     let view = store.view();
-    assert_eq!(view.buffered.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
+    let buffered = &view.tables[0].buffered;
+    assert_eq!(buffered.iter().map(|b| b.num_rows()).sum::<usize>(), 2);
     assert_eq!(committed(&store).await.num_rows(), 0);
     assert_eq!(store.buffered().rows, 2);
 
@@ -88,7 +109,7 @@ async fn buffered_then_committed_and_never_both() {
     assert_eq!(flushed.wal_seq, Some(4));
     assert!(flushed.bytes > 0);
 
-    assert!(store.view().buffered.is_empty());
+    assert!(store.view().tables[0].buffered.is_empty());
     assert_eq!(store.buffered().rows, 0);
     let all = committed(&store).await;
     assert_eq!(all.num_rows(), 2);
@@ -96,7 +117,9 @@ async fn buffered_then_committed_and_never_both() {
         strings(&all, "raw"),
         vec![Some(r#"{"n":1}"#.into()), Some(r#"{"n":2}"#.into())]
     );
-    assert_eq!(store.committed_wal_seq(), Some(4));
+    assert_eq!(store.committed_wal_seq(RECORDS), Some(4));
+    // Nothing more to write, and nothing new to say about the log.
+    assert_eq!(store.flush().await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -104,20 +127,20 @@ async fn reopening_finds_the_table_and_how_far_the_log_was_covered() {
     let dir = tempfile::tempdir().unwrap();
     {
         let store = Store::open(dir.path()).await.unwrap();
-        store.append(batch(&store, &[json("a", NOON, r#"{"n":1}"#)]), Some(9));
+        append(&store, &[json("a", NOON, r#"{"n":1}"#)], Some(9));
         store.flush().await.unwrap();
         // Appended but never flushed: lost with the process, as the buffer is.
-        store.append(batch(&store, &[json("a", NOON, r#"{"n":2}"#)]), Some(10));
+        append(&store, &[json("a", NOON, r#"{"n":2}"#)], Some(10));
     }
     let store = Store::open(dir.path()).await.unwrap();
-    assert_eq!(store.committed_wal_seq(), Some(9));
+    assert_eq!(store.committed_wal_seq(RECORDS), Some(9));
     assert_eq!(committed(&store).await.num_rows(), 1);
 
     // A flush with no log position of its own carries the last one forward.
-    store.append(batch(&store, &[json("a", NOON, r#"{"n":3}"#)]), None);
+    append(&store, &[json("a", NOON, r#"{"n":3}"#)], None);
     let flushed = store.flush().await.unwrap().unwrap();
-    assert_eq!(flushed.wal_seq, Some(9));
-    assert_eq!(store.committed_wal_seq(), Some(9));
+    assert_eq!(flushed.wal_seq, None);
+    assert_eq!(store.committed_wal_seq(RECORDS), Some(9));
     assert_eq!(committed(&store).await.num_rows(), 2);
 }
 
@@ -132,7 +155,7 @@ async fn one_file_per_hour_of_event_time_sorted_within() {
         json("a", NOON + HOUR, &at(NOON - HOUR + 5_000_000)),
         json("a", NOON + HOUR, &at(NOON + 5_000_000)),
     ];
-    store.append(batch(&store, &records), Some(1));
+    append(&store, &records, Some(1));
     let flushed: Flushed = store.flush().await.unwrap().unwrap();
     assert_eq!(flushed.files, 2, "11:00 and 12:00");
 
@@ -216,7 +239,7 @@ async fn bytes_that_are_not_utf8_are_kept_exactly() {
             body: Bytes::from_static(b"<13>plain"),
         },
     ];
-    store.append(batch(&store, &records), Some(1));
+    append(&store, &records, Some(1));
     store.flush().await.unwrap();
     let all = committed(&store).await;
 
@@ -230,4 +253,380 @@ async fn bytes_that_are_not_utf8_are_kept_exactly() {
     let fields: serde_json::Value =
         serde_json::from_str(strings(&all, "fields")[1].as_ref().unwrap()).unwrap();
     assert_eq!(fields["message"], "plain");
+}
+
+// What follows is about tables of events: one for each dataset with a mapping.
+
+fn utf8(name: &str) -> Field {
+    Field::new(name, DataType::Utf8, true)
+}
+
+fn time_field() -> Field {
+    let zoned = DataType::Timestamp(TimeUnit::Microsecond, Some("+00:00".into()));
+    Field::new("time", zoned, false)
+}
+
+/// Columns as something that builds events would give them: by name, in its
+/// own order, with no numbers on them.
+fn door_fields(with_more: bool) -> Fields {
+    let mut user = vec![utf8("name")];
+    let mut tag = vec![utf8("name")];
+    let mut fields = vec![
+        Field::new("class_uid", DataType::Int32, false),
+        time_field(),
+    ];
+    if with_more {
+        user.insert(0, utf8("domain"));
+        tag.push(utf8("value"));
+        fields.insert(0, Field::new("activity_id", DataType::Int32, true));
+    }
+    let tag = Field::new("element", DataType::Struct(tag.into()), true);
+    fields.push(Field::new("tags", DataType::List(Arc::new(tag)), true));
+    fields.push(Field::new("user", DataType::Struct(user.into()), true));
+    fields.into()
+}
+
+/// Two events in those columns.
+fn door_columns(fields: &Fields, times: [i64; 2]) -> Vec<ArrayRef> {
+    fn build(field: &Field, times: [i64; 2]) -> ArrayRef {
+        match field.data_type() {
+            DataType::Int32 => Arc::new(Int32Array::from(vec![3002, 3002])),
+            DataType::Utf8 => Arc::new(StringArray::from(vec![
+                format!("{} 1", field.name()),
+                format!("{} 2", field.name()),
+            ])),
+            DataType::Timestamp(_, zone) => Arc::new(
+                TimestampMicrosecondArray::from(times.to_vec()).with_timezone_opt(zone.clone()),
+            ),
+            DataType::Struct(children) => {
+                let columns = children.iter().map(|c| build(c, times)).collect();
+                Arc::new(StructArray::new(children.clone(), columns, None))
+            }
+            // One element in each row's list.
+            DataType::List(element) => Arc::new(ListArray::new(
+                element.clone(),
+                OffsetBuffer::from_lengths([1, 1]),
+                build(element, times),
+                None,
+            )),
+            other => panic!("{other}"),
+        }
+    }
+    fields.iter().map(|f| build(f, times)).collect()
+}
+
+fn door(store: &Store, fields: &Fields, times: [i64; 2]) -> RecordBatch {
+    let schema = store.schema("door").unwrap();
+    conform(fields, &door_columns(fields, times), &schema).unwrap()
+}
+
+fn json_rows(batch: &RecordBatch) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    let mut writer = arrow::json::ArrayWriter::new(&mut out);
+    writer.write(batch).unwrap();
+    writer.finish().unwrap();
+    serde_json::from_slice(&out).unwrap()
+}
+
+/// The rows of a table's data files, oldest file first, each file read as
+/// what it holds. Iceberg's reader does not read a file written before a
+/// column was added inside an object; queries read by name (the query
+/// crate's tests cover that), and this looks at what was written.
+async fn rows_of_files(store: &Store, table: &str) -> Vec<serde_json::Value> {
+    let view = store.view();
+    let view = view.tables.into_iter().find(|t| t.name == table).unwrap();
+    let mut files: Vec<String> = view
+        .table
+        .scan()
+        .build()
+        .unwrap()
+        .plan_files()
+        .await
+        .unwrap()
+        .map_ok(|task| task.data_file_path().to_string())
+        .try_collect()
+        .await
+        .unwrap();
+    // Names begin with a UUID of version 7, which sorts by when it was made.
+    files.sort_by_key(|path| path.rsplit('/').next().unwrap().to_string());
+    let mut rows = Vec::new();
+    for file in files {
+        let file = std::fs::File::open(file.trim_start_matches("file://")).unwrap();
+        let reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
+            .unwrap()
+            .build()
+            .unwrap();
+        for batch in reader {
+            rows.extend(json_rows(&batch.unwrap()));
+        }
+    }
+    rows
+}
+
+#[tokio::test]
+async fn a_dataset_with_a_mapping_has_a_table_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    let fields = door_fields(false);
+    let props = HashMap::from([("helios.ocsf".to_string(), "1.9.0".to_string())]);
+    store
+        .ensure_table("door", "door", &fields, props)
+        .await
+        .unwrap();
+
+    // One segment of the log had rows for both tables. They arrive together.
+    store
+        .append(
+            Some(7),
+            vec![
+                ("door".to_string(), door(&store, &fields, [NOON + 1, NOON])),
+                (
+                    RECORDS.to_string(),
+                    batch(&store, &[json("a", NOON, r#"{"n":1}"#)]),
+                ),
+            ],
+        )
+        .unwrap();
+    assert_eq!(store.buffered().rows, 3);
+    let flushed = store.flush().await.unwrap().unwrap();
+    assert_eq!((flushed.rows, flushed.files), (3, 2));
+    assert_eq!(flushed.wal_seq, Some(7));
+    assert_eq!(store.committed_wal_seq("door"), Some(7));
+    assert_eq!(store.committed_wal_seq(RECORDS), Some(7));
+
+    // Sorted by time, and read back as it was built.
+    let rows = json_rows(&committed_in(&store, "door").await);
+    assert_eq!(
+        rows[0],
+        serde_json::json!({
+            "class_uid": 3002,
+            "time": "2026-12-30T12:00:00Z",
+            "tags": [{"name": "name 2"}],
+            "user": {"name": "name 2"}
+        })
+    );
+    assert_eq!(rows[1]["user"]["name"], "name 1");
+
+    // A segment with rows for one table only. The other has nothing to
+    // commit, and the log is still covered: it had nothing of that segment.
+    store
+        .append(
+            Some(8),
+            vec![("door".to_string(), door(&store, &fields, [NOON, NOON]))],
+        )
+        .unwrap();
+    assert_eq!(store.flush().await.unwrap().unwrap().wal_seq, Some(8));
+    assert_eq!(store.committed_wal_seq("door"), Some(8));
+    assert_eq!(store.committed_wal_seq(RECORDS), Some(7));
+
+    // A segment whose every row was already in its table still moves the log.
+    store.append(Some(9), Vec::new()).unwrap();
+    let flushed = store.flush().await.unwrap().unwrap();
+    assert_eq!((flushed.rows, flushed.wal_seq), (0, Some(9)));
+    assert_eq!(store.flush().await.unwrap(), None);
+
+    // The tables are found again, with what each knows of itself.
+    drop(store);
+    let store = Store::open(dir.path()).await.unwrap();
+    let tables = store.tables();
+    let names: Vec<&str> = tables.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["door", "records"]);
+    assert_eq!(tables[0].dataset.as_deref(), Some("door"));
+    assert_eq!(tables[0].properties["helios.ocsf"], "1.9.0");
+    assert_eq!(tables[0].wal_seq, Some(8));
+    assert_eq!(tables[1].dataset, None);
+    assert_eq!(committed_in(&store, "door").await.num_rows(), 4);
+}
+
+#[tokio::test]
+async fn a_table_gains_columns_and_keeps_what_it_had() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    let narrow = door_fields(false);
+    store
+        .ensure_table("door", "door", &narrow, HashMap::new())
+        .await
+        .unwrap();
+    store
+        .append(
+            Some(1),
+            vec![("door".to_string(), door(&store, &narrow, [NOON, NOON]))],
+        )
+        .unwrap();
+    // Not while rows of the old shape are waiting.
+    let wide = door_fields(true);
+    let refused = store
+        .ensure_table("door", "door", &wide, HashMap::new())
+        .await;
+    assert!(format!("{:#}", refused.unwrap_err()).contains("rows waiting"));
+    store.flush().await.unwrap();
+
+    // A column at the top, one inside an object, one inside each of a list.
+    let props = HashMap::from([("helios.syslog-app".to_string(), "door".to_string())]);
+    store
+        .ensure_table("door", "door", &wide, props)
+        .await
+        .unwrap();
+    // Asking again for what is there changes nothing.
+    let before = store.view().tables[0].table.metadata().last_updated_ms();
+    store
+        .ensure_table("door", "door", &narrow, HashMap::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        store.view().tables[0].table.metadata().last_updated_ms(),
+        before
+    );
+    assert_eq!(store.tables()[0].properties["helios.syslog-app"], "door");
+
+    // Columns built for the old shape still fit: the new ones are null.
+    store
+        .append(
+            Some(2),
+            vec![
+                (
+                    "door".to_string(),
+                    door(&store, &narrow, [NOON + 1, NOON + 1]),
+                ),
+                (
+                    "door".to_string(),
+                    door(&store, &wide, [NOON + 2, NOON + 2]),
+                ),
+            ],
+        )
+        .unwrap();
+    store.flush().await.unwrap();
+    let rows = rows_of_files(&store, "door").await;
+    assert_eq!(rows.len(), 6);
+    let old = serde_json::json!({
+        "class_uid": 3002,
+        "tags": [{"name": "name 1"}],
+        "user": {"name": "name 1"}
+    });
+    let strip = |row: &serde_json::Value| {
+        let mut row = row.clone();
+        row.as_object_mut().unwrap().remove("time");
+        row
+    };
+    // Written before the columns were, and after without them.
+    assert_eq!(strip(&rows[0]), old);
+    assert_eq!(strip(&rows[2]), old);
+    assert_eq!(
+        strip(&rows[4]),
+        serde_json::json!({
+            "activity_id": 3002,
+            "class_uid": 3002,
+            "tags": [{"name": "name 1", "value": "value 1"}],
+            "user": {"domain": "domain 1", "name": "name 1"}
+        })
+    );
+
+    // A column does not change its type, and a table keeps its dataset.
+    let mut other: Vec<Field> = narrow.iter().map(|f| f.as_ref().clone()).collect();
+    other[0] = Field::new("class_uid", DataType::Utf8, false);
+    let refused = store
+        .ensure_table("door", "door", &other.into(), HashMap::new())
+        .await;
+    let why = format!("{:#}", refused.unwrap_err());
+    assert!(
+        why.contains("class_uid") && why.contains("does not change its type"),
+        "{why}"
+    );
+    let refused = store
+        .ensure_table("door", "window", &narrow, HashMap::new())
+        .await;
+    assert!(format!("{:#}", refused.unwrap_err()).contains("not the dataset window"));
+    for reserved in ["records", "events"] {
+        let refused = store
+            .ensure_table(reserved, "x", &narrow, HashMap::new())
+            .await;
+        assert!(refused.is_err(), "{reserved}");
+    }
+}
+
+#[tokio::test]
+async fn columns_that_do_not_fit_a_table_are_refused_not_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    let narrow = door_fields(false);
+    let schema = store
+        .ensure_table("door", "door", &narrow, HashMap::new())
+        .await
+        .unwrap();
+    // A column the table does not have.
+    let wide = door_fields(true);
+    let why = conform(&wide, &door_columns(&wide, [NOON, NOON]), &schema).unwrap_err();
+    assert!(why.to_string().contains("no column"), "{why}");
+    // A column the table must have.
+    let fewer: Fields = narrow.iter().skip(1).cloned().collect();
+    let why = conform(&fewer, &door_columns(&fewer, [NOON, NOON]), &schema).unwrap_err();
+    assert!(
+        why.to_string()
+            .contains("nothing was given for the column class_uid")
+    );
+    // A batch for a table there is not, or in another table's shape.
+    let batch = door(&store, &narrow, [NOON, NOON]);
+    assert!(
+        store
+            .append(None, vec![("window".to_string(), batch.clone())])
+            .is_err()
+    );
+    assert!(
+        store
+            .append(None, vec![(RECORDS.to_string(), batch)])
+            .is_err()
+    );
+    assert_eq!(store.buffered().rows, 0);
+}
+
+#[tokio::test]
+async fn a_store_from_before_tables_of_events_keeps_its_records() {
+    // Records were kept in a table called `events`. It is the table of
+    // records under another name, and is renamed, not copied.
+    use iceberg::{Catalog, CatalogBuilder, NamespaceIdent, TableIdent};
+    use iceberg_catalog_sql::{
+        SQL_CATALOG_PROP_BIND_STYLE, SQL_CATALOG_PROP_URI, SQL_CATALOG_PROP_WAREHOUSE,
+        SqlBindStyle, SqlCatalogBuilder,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(dir.path()).await.unwrap();
+        append(&store, &[json("a", NOON, r#"{"n":1}"#)], Some(3));
+        store.flush().await.unwrap();
+    }
+    {
+        let root = dir.path().canonicalize().unwrap();
+        let props = HashMap::from([
+            (
+                SQL_CATALOG_PROP_URI.to_string(),
+                format!("sqlite:{}", root.join("catalog.sqlite").display()),
+            ),
+            (
+                SQL_CATALOG_PROP_WAREHOUSE.to_string(),
+                root.join("warehouse").display().to_string(),
+            ),
+            (
+                SQL_CATALOG_PROP_BIND_STYLE.to_string(),
+                SqlBindStyle::DollarNumeric.to_string(),
+            ),
+        ]);
+        let catalog = SqlCatalogBuilder::default()
+            .with_storage_factory(Arc::new(iceberg::io::LocalFsStorageFactory))
+            .load("helios", props)
+            .await
+            .unwrap();
+        let namespace = NamespaceIdent::new("helios".to_string());
+        catalog
+            .rename_table(
+                &TableIdent::new(namespace.clone(), "records".to_string()),
+                &TableIdent::new(namespace, "events".to_string()),
+            )
+            .await
+            .unwrap();
+    }
+    let store = Store::open(dir.path()).await.unwrap();
+    assert_eq!(store.tables().len(), 1);
+    assert_eq!(store.committed_wal_seq(RECORDS), Some(3));
+    assert_eq!(committed(&store).await.num_rows(), 1);
 }

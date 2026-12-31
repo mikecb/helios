@@ -140,6 +140,12 @@ impl std::fmt::Debug for Mapping {
 }
 
 impl Mapping {
+    /// The mapping for a dataset that has a table and no mapping any more:
+    /// every record is a Base Event, with what the parser found in `unmapped`.
+    pub fn base_events(ocsf_version: &str) -> Result<Mapping, String> {
+        Mapping::compile(".class_uid = 0", ocsf_version)
+    }
+
     /// Compiles a mapping against one version of OCSF. The error is the
     /// compiler's own account, with the lines at fault.
     ///

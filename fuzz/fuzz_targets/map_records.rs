@@ -11,7 +11,7 @@
 use std::sync::{Arc, OnceLock};
 
 use arrow::array::{Array, AsArray, RecordBatch};
-use arrow::datatypes::{Int32Type, Int64Type, Schema, TimestampMicrosecondType};
+use arrow::datatypes::{DataType, Field, Int32Type, Int64Type, Schema, TimestampMicrosecondType};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
@@ -94,8 +94,23 @@ fn build(table: &Table, records: &[Record]) -> (RecordBatch, Vec<Option<String>>
         assert_eq!(mapper.len(), errors.len() + 1, "one row for one record");
         errors.push(mapped.error);
     }
-    let schema = Arc::new(Schema::new(mapper.fields().clone()));
-    let batch = RecordBatch::try_new(schema, mapper.finish()).expect("the rows fit their table");
+    let fields = mapper.fields().clone();
+    let columns = mapper.finish();
+    // As a table would take them: in its own order, with a column these do
+    // not have, since a table keeps every column it ever had.
+    let mut table: Vec<Arc<Field>> = fields.iter().rev().cloned().collect();
+    table.push(Arc::new(Field::new("added_later", DataType::Utf8, true)));
+    let table = Arc::new(Schema::new(table));
+    let arranged = helios_store::conform(&fields, &columns, &table).expect("events fit a table");
+    assert_eq!(arranged.num_rows(), records.len());
+    for column in arranged.columns() {
+        column
+            .to_data()
+            .validate_full()
+            .expect("a valid column for the table");
+    }
+    let schema = Arc::new(Schema::new(fields));
+    let batch = RecordBatch::try_new(schema, columns).expect("the rows fit their table");
     (batch, errors)
 }
 

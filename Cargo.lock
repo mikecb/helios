@@ -2700,12 +2700,16 @@ dependencies = [
  "bytes",
  "datafusion",
  "futures",
+ "helios-map",
+ "helios-ocsf",
  "helios-parse",
  "helios-store",
  "helios-types",
+ "iceberg",
  "iceberg-datafusion",
  "tempfile",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -2713,10 +2717,13 @@ name = "helios-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arrow",
  "axum",
  "datafusion",
  "futures",
  "helios-ingest",
+ "helios-map",
+ "helios-ocsf",
  "helios-parse",
  "helios-query",
  "helios-store",

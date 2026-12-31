@@ -34,9 +34,15 @@ enum Command {
 
 #[derive(Args)]
 struct Serve {
-    /// Where everything is kept: the log, the catalog and the table.
+    /// Where everything is kept: the log, the catalog and the tables.
     #[arg(long, env = "HELIOS_DATA_DIR", default_value = "./data")]
     data_dir: PathBuf,
+    /// A directory of packs. Each dataset one of them has a mapping for is
+    /// kept as OCSF events in a table of its own. Their mappings run inside
+    /// Helios, so put here only packs you have read: `helios pack test`
+    /// tries one out in a process of its own.
+    #[arg(long, env = "HELIOS_PACKS")]
+    packs: Option<PathBuf>,
     /// The address for ingest and queries over HTTP.
     #[arg(long, default_value = "127.0.0.1:8760")]
     http: SocketAddr,
@@ -57,7 +63,7 @@ struct Serve {
     /// one: whoever can reach its port can write records.
     #[arg(long)]
     allow_unauthenticated: bool,
-    /// Commit buffered events to the table this often, in seconds.
+    /// Commit what is buffered to the tables this often, in seconds.
     #[arg(long, default_value_t = 60)]
     flush_interval: u64,
     /// Commit sooner once this many megabytes are buffered.
@@ -77,7 +83,8 @@ struct Serve {
 
 #[derive(Args)]
 struct Query {
-    /// The SQL to run. The table is `events`.
+    /// The SQL to run. The tables are `events`, one for each dataset that
+    /// has a mapping, and `records` for the rest.
     sql: String,
     #[arg(long, env = "HELIOS_URL", default_value = "http://127.0.0.1:8760")]
     url: String,
@@ -105,6 +112,7 @@ fn main() -> Result<()> {
 
 async fn serve(args: Serve) -> Result<()> {
     let mut config = Config::new(args.data_dir);
+    config.packs = args.packs;
     config.http = args.http;
     config.syslog_udp = args.syslog_udp;
     config.syslog_tcp = args.syslog_tcp;
