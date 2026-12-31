@@ -1,0 +1,11 @@
+name = "aws-cloudtrail"
+version = "1"
+description = "AWS CloudTrail: calls to AWS's APIs and sign-ins to its console, one record of a trail to a line"
+ocsf = "1.9.0"
+
+[[dataset]]
+name = "aws.cloudtrail"
+format = "json"
+mapping = "cloudtrail.vrl"
+columns = ["resources.uid", "resources.type", "resources.owner.account.uid"]
+personal = ["actor.user.name", "actor.user.uid", "actor.user.uid_alt", "user.name", "user.uid", "src_endpoint.ip"]

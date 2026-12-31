@@ -1,0 +1,89 @@
+# Home Assistant's events, one to a record, as its event bus carries them and
+# its APIs hand them out:
+#
+#   {"event_type": "call_service", "data": {…}, "origin": "LOCAL",
+#    "time_fired": "2025-12-31T03:00:02.123456+00:00",
+#    "context": {"id": "…", "parent_id": null, "user_id": "…"}}
+#
+# A call to a service is API Activity: someone, or some automation, asked for
+# something to be done. A start or stop is Application Lifecycle. A user added
+# or removed is Account Change.
+#
+# A change of state (a lock unlocked, a door opened, a lamp on) has no class
+# in OCSF 1.9, which has nothing for the state of a physical thing. It is
+# kept as a Base Event that names the entity and says what changed, with
+# both states whole in `unmapped`.
+#
+# Much of an event is text some device chose: a name it announced on the
+# network becomes an entity's name, and its state is whatever it reports.
+# None of it is read here to decide anything but the wording of `message`.
+
+.metadata.product.name = "Home Assistant"
+kind = string(.record.event_type) ?? ""
+.metadata.event_code = del(.record.event_type)
+.metadata.uid = del(.record.context.id, compact: true)
+.metadata.correlation_uid = del(.record.context.parent_id, compact: true)
+# The user it was done for, where there was one: a person in the interface,
+# or the owner of a token. Automations and devices have none.
+.actor.user.uid = del(.record.context.user_id, compact: true)
+fired, err = parse_timestamp(.record.time_fired, "%+")
+if err == null {
+    .time = fired
+    del(.record.time_fired)
+}
+
+if kind == "call_service" && is_string(.record.data.domain) && is_string(.record.data.service) {
+    .class_uid = 6003
+    .severity_id = 1
+    .activity_id = 99
+    .activity_name = "Call"
+    domain = string!(del(.record.data.domain, compact: true))
+    .api.service.name = domain
+    .api.operation = domain + "." + string!(del(.record.data.service, compact: true))
+    .api.request.data = del(.record.data.service_data, compact: true)
+} else if kind == "state_changed" && is_string(.record.data.entity_id) {
+    .class_uid = 0
+    .severity_id = 1
+    entity = string!(del(.record.data.entity_id))
+    .device.uid = entity
+    name = .record.data.new_state.attributes.friendly_name
+    if !is_string(name) {
+        name = .record.data.old_state.attributes.friendly_name
+    }
+    if is_string(name) {
+        .device.name = name
+    }
+    was = .record.data.old_state.state
+    now = .record.data.new_state.state
+    .message = if !is_string(was) && is_string(now) {
+        entity + " appeared as " + string!(now)
+    } else if is_string(was) && !is_string(now) {
+        entity + " was removed"
+    } else if is_string(was) && is_string(now) {
+        entity + " changed from " + string!(was) + " to " + string!(now)
+    } else {
+        entity + " changed"
+    }
+} else if includes(["homeassistant_start", "homeassistant_started", "homeassistant_stop", "homeassistant_final_write", "homeassistant_close"], kind) {
+    .class_uid = 6002
+    .severity_id = 1
+    .app.name = "Home Assistant"
+    if starts_with(kind, "homeassistant_start") {
+        .activity_id = 3
+    } else {
+        .activity_id = 4
+    }
+} else if includes(["user_added", "user_removed"], kind) && is_string(.record.data.user_id) {
+    .class_uid = 3001
+    .severity_id = 1
+    .user.uid = del(.record.data.user_id, compact: true)
+    if kind == "user_added" {
+        .activity_id = 1
+    } else {
+        .activity_id = 6
+    }
+} else {
+    # Every other kind of event, an integration's own included, and any of
+    # the kinds above that lacks what makes it one.
+    .class_uid = 0
+}

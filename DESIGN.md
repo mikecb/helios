@@ -1399,9 +1399,11 @@ Licence: MIT, as the siblings.
    *In progress, in this order. Built: the OCSF schema, mappings, the columns a
    mapping implies, packs and their tests, and the `sshd` pack (5.2); a table for
    each mapped dataset, mapping on the way in, and reading the tables with
-   DataFusion's Parquet reader (8.1). Next: the other three packs. Then OTLP;
-   compaction and indexes; coverage; and last the MCP tools, proposals and the two
-   agents, which need all of it to act on.*
+   DataFusion's Parquet reader (8.1); packs for AWS CloudTrail, the Linux kernel's
+   firewall log and Home Assistant's events. UniFi's other logs (its own events
+   in CEF, and intrusion detection) wait for lines from a real gateway. Next:
+   OTLP. Then compaction and indexes; coverage; and last the MCP tools, proposals
+   and the two agents, which need all of it to act on.*
 3. **Rules.** Sigma single-event rules, the combined matcher, signals, replay. The
    detection agent, and the corpus of planted attacks.
 4. **Derived events.** The operators; spans, aggregates and state changes first,
@@ -1473,6 +1475,10 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Tables of events | One for each dataset with a mapping, named for the dataset. `events` in SQL is all of them, with the columns every event has; `records` is what has no mapping (8.1, 10) | 2026-12-31 |
 | Where a record goes | By its dataset, or for syslog by the program that wrote it. Routes are properties of the tables and change only when the log is empty, so a pack added later takes what comes after it (8.1) | 2026-12-31 |
 | One log, many tables | Each table's commit records how far it covers the log. The log is trimmed when every table has committed, and at start a table is given only what it lacks (8.1) | 2026-12-31 |
+| A list of objects in a mapping | Its columns are named in `pack.toml`. VRL's compiler does not type what `map_values` builds from a list of unknown length | 2026-12-31 |
+| UniFi | Read as what its gateway is: a Linux firewall. The pack is `linux-kernel`, for netfilter's LOG lines from any kernel, and knows UniFi's and ufw's ways of naming what a rule did | 2026-12-31 |
+| The state of a physical thing | A Base Event naming the entity, with both states in `unmapped`. OCSF 1.9 has no class for a lock, a door or a lamp; an extension class is the schema agent's to propose (12.1) | 2026-12-31 |
+| Samples nobody captured | A pack written from a format's documentation says so. Real records are the test, and the onboarding agent's first job on a source (12.1) | 2026-12-31 |
 | Reading committed files | Iceberg chooses the files and DataFusion's Parquet reader reads them, matching columns by name. Iceberg's Rust reader cannot read a file older than a column inside an object (8.1) | 2026-12-31 |
 
 ## 19. Prior art and what was taken from it

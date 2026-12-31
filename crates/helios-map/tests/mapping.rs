@@ -594,3 +594,48 @@ fn a_table_may_hold_more_columns_than_the_mapping_fills() {
     assert_eq!(events[0]["user"], json!({"name": "jo"}));
     assert_eq!(mapped[0].error, None);
 }
+
+#[test]
+fn a_list_built_from_the_records_has_the_columns_its_author_names() {
+    // The compiler cannot see into a list whose objects are made as the
+    // program runs, so it knows no columns for it, and says so.
+    let source = r#"
+        .class_uid = 6003
+        .resources = map_values(array!(del(.record.things))) -> |thing| {
+            { "uid": thing.id, "type": thing.kind, "nonsense": thing.id }
+        }
+    "#;
+    let unseen = Mapping::compile(source, CURRENT).unwrap();
+    assert!(unseen.columns().get("resources").is_none());
+    assert!(
+        unseen.warnings().iter().any(|w| w.contains(".resources")),
+        "{:?}",
+        unseen.warnings()
+    );
+
+    // Named, they are columns, and what the list holds is placed in them.
+    // What it holds beside them is kept, as anything with no column is.
+    let declared = ["resources.uid".to_string(), "resources.type".to_string()];
+    let mapping = Mapping::compile_with(source, CURRENT, &declared).unwrap();
+    assert!(mapping.warnings().is_empty(), "{:?}", mapping.warnings());
+    let body = r#"{"things": [{"id": "a", "kind": "bucket"}, {"id": "b", "kind": "key"}]}"#;
+    let (events, _) = run_into(&mapping, mapping.columns(), &[record(body)]);
+    assert_eq!(
+        events[0]["resources"],
+        serde_json::json!([{"uid": "a", "type": "bucket"}, {"uid": "b", "type": "key"}])
+    );
+    assert_eq!(
+        events[0]["unmapped"]["_unplaced"]["resources"],
+        serde_json::json!([{"nonsense": "a"}, {"nonsense": "b"}])
+    );
+
+    // A column that OCSF does not have, or one that is an object and not a
+    // value, is a mistake to say so about.
+    for (wrong, why) in [
+        ("resources.colour", "not an attribute in OCSF"),
+        ("resources.owner", "is an object"),
+    ] {
+        let error = Mapping::compile_with(source, CURRENT, &[wrong.to_string()]).unwrap_err();
+        assert!(error.contains(wrong) && error.contains(why), "{error}");
+    }
+}

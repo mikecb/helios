@@ -5,6 +5,24 @@ mapping from the source's records to OCSF events, and sample records that test
 the mapping. (Later a pack also carries the source's derivations, detections and
 baselines; DESIGN 4.)
 
+The packs here:
+
+| Pack | Dataset | Its records | Become |
+|---|---|---|---|
+| [sshd](sshd) | `sshd` | OpenSSH's lines in syslog | Authentication |
+| [aws-cloudtrail](aws-cloudtrail) | `aws.cloudtrail` | One record of a trail to a line, as JSON | API Activity; Authentication for a sign-in to the console |
+| [linux-kernel](linux-kernel) | `linux.kernel` | The kernel's lines in syslog | Network Activity for a firewall's log of a packet, as a UniFi gateway, ufw and `-j LOG` write it |
+| [home-assistant](home-assistant) | `home_assistant` | Events from Home Assistant's bus, as JSON | API Activity for a service called, Application Lifecycle, Account Change; a change of state is a Base Event, since OCSF has no class for the state of a physical thing |
+
+What a record of a known source does not fit is a Base Event with the record kept,
+in every pack.
+
+The samples of `sshd` and `linux-kernel` follow what those programs write, which
+is fixed by their source. The samples of `aws-cloudtrail` and `home-assistant`
+were written from those formats as documented, not captured from a real account
+or a real house: the first records from a real one are the test that counts, and
+`helios pack test --show` on a file of them is how to run it.
+
 ```text
 sshd/
   pack.toml          what it is, and the datasets it defines
@@ -34,6 +52,7 @@ syslog_app = ["sshd", "sshd-session"]
 | `dataset.name` | The dataset: 1 to 64 of `a-z 0-9 _ . -` |
 | `dataset.format` | How its records are read, `json`, `syslog` or `text`, where that is not as they arrive. A syslog line sent over HTTP is still a syslog line |
 | `dataset.mapping` | The mapping, a file in the pack |
+| `dataset.columns` | Columns the mapping fills that Helios cannot see it fill. Needed for one thing: a list of objects built from a list in the record, as `map_values` does. `columns = ["resources.uid", "resources.type"]`. Each must be an attribute in OCSF |
 | `dataset.personal` | The columns that identify a person (DESIGN 14). Each must be one the mapping fills |
 | `dataset.syslog_app` | Programs whose syslog messages are this dataset's, by the name each gives itself. A syslog listener hears every program on one port, and this is how a message finds its mapping. No two datasets may claim one program |
 
@@ -131,6 +150,17 @@ as OCSF types it and nested as OCSF nests it, and no others. The columns are rea
 from the program when it is compiled, so there is no list to keep in step. Assign
 attributes by name: `.device = some_object` leaves Helios unable to know which
 attributes will be there, and it says so.
+
+One thing cannot be assigned by name: a list as long as a list in the record.
+
+```coffee
+.resources = map_values(array!(del(.record.resources))) -> |r| {
+    { "uid": r.ARN, "type": r.type }
+}
+```
+
+The compiler does not say what such a list holds, so its columns are named in
+`pack.toml`: `columns = ["resources.uid", "resources.type"]`.
 
 Written to an attribute that is not in OCSF, or that has no column, a value is
 kept in `unmapped` under `_unplaced`. So is a value of the wrong type, and that

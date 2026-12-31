@@ -1,0 +1,10 @@
+name = "home-assistant"
+version = "1"
+description = "Home Assistant: the events on its bus, as its WebSocket and REST APIs give them. What a person or an automation asked for, what changed state, starts and stops, and users added or removed"
+ocsf = "1.9.0"
+
+[[dataset]]
+name = "home_assistant"
+format = "json"
+mapping = "events.vrl"
+personal = ["actor.user.uid", "user.uid"]

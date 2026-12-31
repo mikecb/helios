@@ -1,0 +1,135 @@
+# AWS CloudTrail: one record of a trail, as CloudTrail writes it. A trail's
+# file holds {"Records": [...]}; whatever ships it sends each record as a line.
+#
+# A sign-in to the console is an Authentication event. Everything else is a
+# call to one of AWS's APIs: API Activity, with who called, what, from where,
+# and whether AWS refused.
+#
+# Most of a record is written by AWS. Three things in it are written by the
+# caller, and are whatever the caller liked: the user agent, the request's
+# parameters, and for an assumed role the session's name, which is the end of
+# `principalId` and of `arn`. None of them is read here to decide anything.
+
+.metadata.product.name = "CloudTrail"
+.metadata.product.vendor_name = "AWS"
+.metadata.product.version = del(.record.eventVersion)
+.metadata.uid = del(.record.eventID)
+.metadata.event_code = del(.record.eventType)
+.cloud.provider = "AWS"
+.cloud.region = del(.record.awsRegion)
+.cloud.account.uid = del(.record.recipientAccountId)
+.severity_id = 1
+# The parser has read the time already. If it could not, the text stays.
+if %time != null {
+    del(.record.eventTime)
+}
+
+# From where. AWS writes an address, or the name of one of its own services
+# when that service made the call.
+source = del(.record.sourceIPAddress)
+if is_string(source) && (is_ipv4(string!(source)) || is_ipv6(string!(source))) {
+    .src_endpoint.ip = source
+} else {
+    .src_endpoint.domain = source
+}
+.http_request.user_agent = del(.record.userAgent)
+
+operation = string(.record.eventName) ?? ""
+service = string(.record.eventSource) ?? ""
+failed = .record.errorCode != null
+
+if operation == "" || service == "" {
+    # Not a record of a trail: it does not say what was called, or of what.
+    .class_uid = 0
+} else if service == "signin.amazonaws.com" && operation == "ConsoleLogin" {
+    .class_uid = 3002
+    .activity_id = 1
+    .is_remote = true
+    .service.name = del(.record.eventSource)
+    del(.record.eventName)
+    .user.type = del(.record.userIdentity.type, compact: true)
+    .user.uid = del(.record.userIdentity.principalId, compact: true)
+    .user.uid_alt = del(.record.userIdentity.arn, compact: true)
+    .user.name = del(.record.userIdentity.userName, compact: true)
+    .user.account.uid = del(.record.userIdentity.accountId, compact: true)
+    # AWS says "Success" or "Failure" here, and nothing in `errorCode`.
+    result = del(.record.responseElements.ConsoleLogin, compact: true)
+    if result == "Success" {
+        .status_id = 1
+    } else if result == "Failure" {
+        .status_id = 2
+    } else {
+        .status_id = 0
+        .unmapped.ConsoleLogin = result
+    }
+    .status_detail = del(.record.errorMessage)
+    if .record.requestParameters == null {
+        del(.record.requestParameters)
+    }
+    mfa = del(.record.additionalEventData.MFAUsed, compact: true)
+    if mfa == "Yes" {
+        .is_mfa = true
+    } else if mfa == "No" {
+        .is_mfa = false
+    }
+} else {
+    .class_uid = 6003
+    .api.operation = del(.record.eventName)
+    .api.service.name = del(.record.eventSource)
+    .api.version = del(.record.apiVersion)
+    .api.request.uid = del(.record.requestID)
+    .api.request.data = del(.record.requestParameters)
+    .api.response.data = del(.record.responseElements)
+    .api.response.error = del(.record.errorCode)
+    .api.response.message = del(.record.errorMessage)
+
+    .actor.user.type = del(.record.userIdentity.type, compact: true)
+    .actor.user.uid = del(.record.userIdentity.principalId, compact: true)
+    .actor.user.uid_alt = del(.record.userIdentity.arn, compact: true)
+    .actor.user.name = del(.record.userIdentity.userName, compact: true)
+    .actor.user.account.uid = del(.record.userIdentity.accountId, compact: true)
+    .actor.user.credential_uid = del(.record.userIdentity.accessKeyId, compact: true)
+    .actor.invoked_by = del(.record.userIdentity.invokedBy, compact: true)
+    # Temporary credentials: the role or user they were issued from, when,
+    # and whether a second factor was shown then.
+    .actor.session.issuer = del(.record.userIdentity.sessionContext.sessionIssuer.arn, compact: true)
+    issued = del(.record.userIdentity.sessionContext.attributes.creationDate, compact: true)
+    .actor.session.created_time = parse_timestamp(issued, "%+") ?? issued
+    mfa = del(.record.userIdentity.sessionContext.attributes.mfaAuthenticated, compact: true)
+    if mfa == "true" {
+        .actor.session.is_mfa = true
+    } else if mfa == "false" {
+        .actor.session.is_mfa = false
+    }
+
+    if is_array(.record.resources) {
+        .resources = map_values(array!(del(.record.resources))) -> |r| {
+            { "uid": r.ARN, "type": r.type, "owner": { "account": { "uid": r.accountId } } }
+        }
+    }
+
+    if failed {
+        .status_id = 2
+        # Refused, as against tried and failed.
+        if contains(string(.api.response.error) ?? "", "AccessDenied") || contains(string(.api.response.error) ?? "", "Unauthorized") {
+            .action_id = 2
+        }
+    } else {
+        .status_id = 1
+    }
+
+    # What kind of call. AWS says which calls only read; the rest go by the
+    # verb their name begins with, and a verb not listed is "Other".
+    if .record.readOnly == true || match(operation, r'^(Get|List|Describe|Head|Lookup)') {
+        .activity_id = 2
+    } else if match(operation, r'^(Create|Run|Add|Register|Import|Allocate|Generate)') {
+        .activity_id = 1
+    } else if match(operation, r'^(Delete|Remove|Terminate|Deregister|Release|Purge)') {
+        .activity_id = 4
+    } else if match(operation, r'^(Update|Modify|Put|Set|Attach|Detach|Enable|Disable|Associate|Disassociate|Authorize|Revoke|Tag|Untag|Change|Reset|Replace|Restore|Start|Stop|Reboot)') {
+        .activity_id = 3
+    } else {
+        .activity_id = 99
+        .activity_name = operation
+    }
+}

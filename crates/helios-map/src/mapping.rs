@@ -155,6 +155,18 @@ impl Mapping {
     /// read yet is compiled and tested in a process of its own, which is what
     /// `helios pack test` is (DESIGN 5.2).
     pub fn compile(source: &str, ocsf_version: &str) -> Result<Mapping, String> {
+        Mapping::compile_with(source, ocsf_version, &[])
+    }
+
+    /// As [`Mapping::compile`], with columns the author declares beside the
+    /// ones the program is seen to assign. They are for the one thing the
+    /// compiler cannot see into: a list the program builds from a list in
+    /// the record, whose objects are made as it runs.
+    pub fn compile_with(
+        source: &str,
+        ocsf_version: &str,
+        declared: &[String],
+    ) -> Result<Mapping, String> {
         let schema = helios_ocsf::schema(ocsf_version)
             .ok_or_else(|| format!("OCSF {ocsf_version} is not a version Helios holds"))?;
         if source.len() > MAX_SOURCE_BYTES {
@@ -224,10 +236,27 @@ impl Mapping {
                     "{dotted} is not an attribute in OCSF {}; what is written there is kept in unmapped",
                     schema.version
                 )),
+                // Unless the author has said which.
+                Err(NoColumn::ObjectWithoutAttributes)
+                    if declared
+                        .iter()
+                        .any(|d| d.strip_prefix(&dotted[1..]).is_some_and(|rest| rest.starts_with('.'))) => {}
                 Err(NoColumn::ObjectWithoutAttributes) => warnings.push(format!(
-                    "{dotted} is given an object whose attributes are not known until it runs, so none of them has a column; assign them by name"
+                    "{dotted} is given an object whose attributes are not known until it runs, so none of them has a column; assign them by name, or for a list built from the record's, name them under `columns` in pack.toml"
                 )),
             }
+        }
+        for column in declared {
+            let path: Vec<&str> = column.split('.').collect();
+            columns.add(schema, &path).map_err(|e| match e {
+                NoColumn::NotInSchema => format!(
+                    "{column} is declared as a column and is not an attribute in OCSF {}",
+                    schema.version
+                ),
+                NoColumn::ObjectWithoutAttributes => format!(
+                    "{column} is declared as a column and is an object: name the attributes in it"
+                ),
+            })?;
         }
         warnings.sort();
         warnings.dedup();

@@ -102,6 +102,8 @@ struct DatasetFile {
     format: Option<String>,
     mapping: String,
     #[serde(default)]
+    columns: Vec<String>,
+    #[serde(default)]
     personal: Vec<String>,
     #[serde(default)]
     syslog_app: Vec<String>,
@@ -192,7 +194,7 @@ impl Pack {
             let path = dir.join(&d.mapping);
             let source = std::fs::read_to_string(&path)
                 .with_context(|| format!("reading {}", path.display()))?;
-            let mapping = Mapping::compile(&source, &file.ocsf)
+            let mapping = Mapping::compile_with(&source, &file.ocsf, &d.columns)
                 .map_err(|errors| anyhow!("{} does not compile:\n{errors}", path.display()))?;
             for column in &d.personal {
                 let holds_a_value = mapping.columns().paths().iter().any(|p| p == column);
