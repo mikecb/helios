@@ -176,6 +176,10 @@ async fn write_loop(
 
 #[cfg(test)]
 mod tests {
+    use std::future::{Future, poll_fn};
+    use std::pin::{Pin, pin};
+    use std::task::Poll;
+
     use bytes::Bytes;
     use helios_types::Format;
 
@@ -243,12 +247,19 @@ mod tests {
         assert_eq!(segments.recv().await.unwrap().records.len(), 1);
     }
 
+    /// Polls a submission once: true if it was taken and is waiting for the
+    /// writer. Handing in happens on that first poll, so nothing here waits on
+    /// a clock.
+    async fn waits<F: Future>(mut submission: Pin<&mut F>) -> bool {
+        poll_fn(|cx| Poll::Ready(submission.as_mut().poll(cx).is_pending())).await
+    }
+
     #[tokio::test]
     async fn arrivals_are_refused_when_processing_is_stuck() {
         let dir = tempfile::tempdir().unwrap();
         let wal = Wal::open(dir.path()).unwrap();
-        // Room for one segment downstream, and nobody reading it.
-        let (out, _segments) = mpsc::channel(1);
+        // Room for one segment downstream, and nobody reading it yet.
+        let (out, mut segments) = mpsc::channel(1);
         let config = IngestConfig {
             linger: Duration::ZERO,
             segment_bytes: 1,
@@ -256,29 +267,35 @@ mod tests {
         };
         let (ingest, _task) = start(wal.clone(), 1, config, out);
 
-        // The first fills the downstream slot, the second is written and then
-        // blocks the writer, and after that the queue of two fills up.
-        let mut busy = 0;
-        let mut pending = Vec::new();
-        for n in 0..12 {
-            let ingest = ingest.clone();
-            pending.push(tokio::spawn(
-                async move { ingest.submit(vec![rec(n)]).await },
-            ));
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        // The first is written and fills the slot downstream. The second is
+        // written and acknowledged too, and then the writer is stuck holding it.
+        assert_eq!(ingest.submit(vec![rec(1)]).await, Ok(()));
+        assert_eq!(ingest.submit(vec![rec(2)]).await, Ok(()));
+
+        // The next two fill the queue and wait.
+        let mut third = pin!(ingest.submit(vec![rec(3)]));
+        let mut fourth = pin!(ingest.submit(vec![rec(4)]));
+        assert!(waits(third.as_mut()).await);
+        assert!(waits(fourth.as_mut()).await);
+
+        // Every arrival after that is told so at once, however many there are.
+        for n in 5..25 {
+            assert_eq!(ingest.submit(vec![rec(n)]).await, Err(SubmitError::Busy));
         }
-        for (n, task) in pending.into_iter().enumerate() {
-            if task.is_finished() {
-                match task.await.unwrap() {
-                    Ok(()) => {}
-                    Err(SubmitError::Busy) => busy += 1,
-                    Err(other) => panic!("submission {n}: {other:?}"),
-                }
-            }
-        }
-        assert!(busy >= 8, "only {busy} refused");
-        // Whatever was acknowledged is in the log even though nothing processed it.
-        assert!(wal.segments().unwrap().len() >= 2);
+        // Whatever was acknowledged is in the log even though nothing processed
+        // it, and nothing else is.
+        assert_eq!(wal.segments().unwrap(), vec![1, 2]);
+        assert_eq!(ingest.stats().snapshot().records, 2);
+
+        // When processing moves again, what waited is written in order and
+        // what was refused is nowhere.
+        assert_eq!(segments.recv().await.unwrap().seq, 1);
+        assert_eq!(third.await, Ok(()));
+        assert_eq!(segments.recv().await.unwrap().seq, 2);
+        assert_eq!(fourth.await, Ok(()));
+        assert_eq!(wal.segments().unwrap(), vec![1, 2, 3, 4]);
+        assert_eq!(wal.read(3).unwrap()[0].received_at, 3);
+        assert_eq!(wal.read(4).unwrap()[0].received_at, 4);
     }
 
     #[tokio::test]
