@@ -32,7 +32,7 @@ use helios_detect::{Detection, Matcher, signal};
 use helios_store::conform;
 use serde::{Deserialize, Serialize};
 
-use crate::route::{KeptRule, Routes};
+use crate::route::{KeptAttack, KeptRule, Routes};
 
 /// What someone decided about a detection.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,6 +83,45 @@ struct Known {
     /// The datasets here it is for and cannot run on, and why.
     cannot: Vec<(String, String)>,
     signals: Arc<AtomicU64>,
+}
+
+/// A planted attack of a pack, and what there is that would see it.
+struct Planted {
+    id: String,
+    pack: String,
+    attack: helios_detect::PackAttack,
+    /// Every detection there is that fires on any of its records, on or
+    /// off, of any pack.
+    caught_by: Vec<String>,
+}
+
+/// A planted attack as it is listed.
+#[derive(Debug, Clone, Serialize)]
+pub struct ListedAttack {
+    pub id: String,
+    pub pack: String,
+    pub title: String,
+    pub description: String,
+    pub techniques: Vec<String>,
+    pub datasets: Vec<String>,
+    pub records: usize,
+    /// Why no rule on one event can catch it, where its pack says none can.
+    pub out_of_reach: Option<String>,
+    /// The detections that are on and fire on it. Empty is a gap.
+    pub caught_by: Vec<String>,
+    /// Those that would and are not on.
+    pub would_be_caught_by: Vec<String>,
+}
+
+/// What one rule makes of one planted attack.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct OfPlanted {
+    pub attack: String,
+    pub title: String,
+    pub records: usize,
+    /// How many of its records the rule fires on. None of them is the
+    /// attack missed.
+    pub fired: usize,
 }
 
 /// The detections that are on for one dataset, compiled together.
@@ -183,6 +222,7 @@ struct State {
     decided: BTreeMap<String, Decided>,
     replays: BTreeMap<String, Vec<Replayed>>,
     known: Vec<Known>,
+    planted: Vec<Planted>,
 }
 
 pub struct Detections {
@@ -212,6 +252,7 @@ impl Detections {
                 decided: kept.detections,
                 replays: kept.replays,
                 known: Vec::new(),
+                planted: Vec::new(),
             }),
             running: RwLock::default(),
             counts: Mutex::default(),
@@ -223,8 +264,8 @@ impl Detections {
         self.running.read().unwrap().clone()
     }
 
-    /// Goes by these rules and these datasets from now on.
-    pub fn take_up(&self, rules: &[KeptRule], routes: &Routes) {
+    /// Goes by these rules, attacks and datasets from now on.
+    pub fn take_up(&self, rules: &[KeptRule], attacks: &[KeptAttack], routes: &Routes) {
         let mut counts = self.counts.lock().unwrap();
         let mut known = Vec::new();
         for kept in rules {
@@ -256,7 +297,24 @@ impl Detections {
             });
         }
         drop(counts);
+        // Every attack against every rule there is, once, here: a pack
+        // holds tens of each, and an attack a handful of records.
+        let mut planted: Vec<Planted> = attacks
+            .iter()
+            .map(|kept| Planted {
+                id: format!("{}/{}", kept.pack, kept.attack.name),
+                pack: kept.pack.clone(),
+                caught_by: known
+                    .iter()
+                    .filter(|one| kept.attack.fired(&one.rule).is_some_and(|fired| fired > 0))
+                    .map(|one| one.detection.id.clone())
+                    .collect(),
+                attack: kept.attack.clone(),
+            })
+            .collect();
+        planted.sort_by(|a, b| a.id.cmp(&b.id));
         let mut state = self.state.lock().unwrap();
+        state.planted = planted;
         for one in &known {
             if let Some(Decided {
                 enabled: Some(version),
@@ -308,6 +366,82 @@ impl Detections {
             .collect();
         all.sort_by(|a, b| a.id.cmp(&b.id));
         all
+    }
+
+    /// Every planted attack the packs hold, and which detections see it.
+    pub fn attacks(&self) -> Vec<ListedAttack> {
+        let state = self.state.lock().unwrap();
+        let on: Vec<&str> = state
+            .known
+            .iter()
+            .filter(|one| {
+                is_on(
+                    &state.decided.get(&one.detection.id).cloned(),
+                    &one.detection,
+                )
+            })
+            .map(|one| &one.detection.id[..])
+            .collect();
+        state
+            .planted
+            .iter()
+            .map(|one| {
+                let (caught_by, would_be_caught_by) = one
+                    .caught_by
+                    .iter()
+                    .cloned()
+                    .partition(|id| on.contains(&&id[..]));
+                ListedAttack {
+                    id: one.id.clone(),
+                    pack: one.pack.clone(),
+                    title: one.attack.attack.title.clone(),
+                    description: one.attack.attack.description.clone(),
+                    techniques: one.attack.attack.techniques.clone(),
+                    datasets: one
+                        .attack
+                        .events
+                        .iter()
+                        .map(|part| part.dataset.clone())
+                        .collect(),
+                    records: one.attack.records(),
+                    out_of_reach: one.attack.attack.out_of_reach.clone(),
+                    caught_by,
+                    would_be_caught_by,
+                }
+            })
+            .collect()
+    }
+
+    /// The records a planted attack left, as its pack has them.
+    pub fn attack_records(&self, id: &str) -> Option<Vec<serde_json::Value>> {
+        let state = self.state.lock().unwrap();
+        let one = state.planted.iter().find(|one| one.id == id)?;
+        Some(
+            one.attack
+                .attack
+                .records
+                .iter()
+                .map(|left| left.record.clone())
+                .collect(),
+        )
+    }
+
+    /// What a rule makes of each planted attack that has records of a
+    /// dataset the rule is for.
+    pub fn planted(&self, rule: &helios_detect::Rule) -> Vec<OfPlanted> {
+        let state = self.state.lock().unwrap();
+        state
+            .planted
+            .iter()
+            .filter_map(|one| {
+                Some(OfPlanted {
+                    attack: one.id.clone(),
+                    title: one.attack.attack.title.clone(),
+                    records: one.attack.records(),
+                    fired: one.attack.fired(rule)?,
+                })
+            })
+            .collect()
     }
 
     /// Turns a detection on, at the version it now is, or off. It is on
@@ -468,6 +602,64 @@ fn compile(known: &[Known], decided: &BTreeMap<String, Decided>, routes: &Routes
         }
     }
     Running { sets }
+}
+
+/// The columns of the table `attacks`.
+pub fn attacks_schema() -> SchemaRef {
+    let text = |name: &str, nullable: bool| Field::new(name, DataType::Utf8, nullable);
+    let list = |name: &str| {
+        Field::new(
+            name,
+            DataType::List(Arc::new(Field::new("item", DataType::Utf8, true))),
+            false,
+        )
+    };
+    Arc::new(Schema::new(vec![
+        text("attack", false),
+        text("pack", false),
+        text("title", false),
+        text("description", false),
+        list("techniques"),
+        list("datasets"),
+        Field::new("records", DataType::UInt64, false),
+        text("out_of_reach", true),
+        list("caught_by"),
+        list("would_be_caught_by"),
+    ]))
+}
+
+/// The planted attacks as rows of the table `attacks`.
+pub fn attacks_table(all: &[ListedAttack]) -> Result<RecordBatch> {
+    let strings = |get: &dyn Fn(&ListedAttack) -> Option<String>| -> ArrayRef {
+        Arc::new(all.iter().map(get).collect::<StringArray>())
+    };
+    let lists = |get: &dyn Fn(&ListedAttack) -> &Vec<String>| -> ArrayRef {
+        let mut builder = ListBuilder::new(StringBuilder::new());
+        for one in all {
+            for value in get(one) {
+                builder.values().append_value(value);
+            }
+            builder.append(true);
+        }
+        Arc::new(builder.finish())
+    };
+    let columns: Vec<ArrayRef> = vec![
+        strings(&|one| Some(one.id.clone())),
+        strings(&|one| Some(one.pack.clone())),
+        strings(&|one| Some(one.title.clone())),
+        strings(&|one| Some(one.description.clone())),
+        lists(&|one| &one.techniques),
+        lists(&|one| &one.datasets),
+        Arc::new(
+            all.iter()
+                .map(|one| one.records as u64)
+                .collect::<UInt64Array>(),
+        ),
+        strings(&|one| one.out_of_reach.clone()),
+        lists(&|one| &one.caught_by),
+        lists(&|one| &one.would_be_caught_by),
+    ];
+    Ok(RecordBatch::try_new(attacks_schema(), columns)?)
 }
 
 /// The columns of the table `detections`.

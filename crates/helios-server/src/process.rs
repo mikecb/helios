@@ -478,10 +478,13 @@ impl Core {
         let Some(dir) = self.packs.clone() else {
             bail!("Helios was started without a directory of packs");
         };
-        let route::Packs { wanted, rules } =
-            tokio::task::spawn_blocking(move || route::load_packs(&dir))
-                .await?
-                .context("loading the packs")?;
+        let route::Packs {
+            wanted,
+            rules,
+            attacks,
+        } = tokio::task::spawn_blocking(move || route::load_packs(&dir))
+            .await?
+            .context("loading the packs")?;
         let _held = self.gate.lock().await;
         self.flush().await?;
         let routed = *self.routed.lock().unwrap();
@@ -504,7 +507,7 @@ impl Core {
                 target.counts = before.targets[at].counts.clone();
             }
         }
-        self.detections.take_up(&rules, &renewed);
+        self.detections.take_up(&rules, &attacks, &renewed);
         *self.routes.write().unwrap() = Arc::new(renewed);
         Ok(())
     }

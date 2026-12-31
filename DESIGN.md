@@ -1227,8 +1227,9 @@ with its cases (12.2). Of the table's row it produces a rule with test cases
 and its replay, and for a rule from elsewhere it says which fields this
 dataset lacks. It does not produce patterns or derivations, which do not exist
 yet. Of its triggers, a technique with no detection, a Sigma release and a
-case nothing caught are not built: "a dataset nothing watches" stands in for
-the first until detections are counted against techniques. It is not gone back
+case nothing caught are not built: "a dataset nothing watches", and "a planted
+attack no rule there is would catch" (12.4), stand in for the first until
+detections are counted against techniques. It is not gone back
 to for a week, where the others are back in a day: a mapping that is failing
 is failing now, and a dataset with no detection has been without one all along.
 
@@ -1365,10 +1366,32 @@ under such names too. The rule it writes is run by Helios over cases and over
 history before anybody reads it, and its own account of the rule is shown as
 its words.
 
-Not built: acting for a principal, since there are none; the proposal naming
-the records it was drawn from, beyond the samples it carries and the run that
-shows every record the agent read; and judging by planted attacks, which is
-the rest of step 3.
+*Built in step 3: the corpus, for rules on one event.* A pack keeps planted
+attacks beside its rules, each the records an attack left, read and mapped as
+records are. Helios runs every rule over every attack when it takes the packs
+up, and lists which detections that are on see each, which would if they were
+turned on, and which attacks nothing sees. Every replay reports what its rule
+makes of them. A proposal, of a rule or of a mapping, is tried with them in the
+process it is tried in anyway, and refused before a person sees it where a
+rule its pack says must catch an attack no longer does, or where an attack
+some detection that is on sees would be seen by none. No tool changes an
+attack: what proposals are judged by is not theirs to propose.
+
+The slow and the collusive scenarios are in the corpus from the start, as the
+last point above asks, though nothing yet can catch them: each says what it
+waits for (`out_of_reach`), and is listed as beyond a rule on one event. That
+is the corpus doing its other job, which is to say what is not seen.
+
+There is no tuning agent yet (step 5), and so no tuning proposal to judge:
+what is judged is what there is, a rule put in another's place and a changed
+mapping. The attacks are synthetic, there being no confirmed cases, and are
+run beside stored events and not injected among them: with rules on one event
+the two give the same answer, and they stop doing so with the first
+derivation, which is when injection is built.
+
+Not built: acting for a principal, since there are none; and the proposal
+naming the records it was drawn from, beyond the samples it carries and the
+run that shows every record the agent read.
 
 ### 12.5 Evaluation
 
@@ -1747,8 +1770,10 @@ Licence: MIT, as the siblings.
    in and kept in a table (9.5, 9.6); replay of a detection over what is
    stored, required before it is turned on (9.6); proposed detections, tried
    and replayed by Helios and turned on by being accepted, and the detection
-   agent that proposes them (12.1 to 12.4). The agent has run only against a
-   stand-in for the model. The corpus of planted attacks remains.*
+   agent that proposes them (12.1 to 12.4); planted attacks kept in packs,
+   run against every rule, and what a proposal is refused for losing (12.4).
+   Built, then. The agent has run only against a stand-in for the model, and
+   the attacks are synthetic and few.*
 4. **Derived events.** The operators; spans, aggregates and state changes first,
    then sequences and fusion. Sigma correlations. Deviations. The `events`,
    `detections` and `series` feeds, and Horae reading them.
@@ -1851,6 +1876,10 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | When a detection may be turned on unseen | Only where Helios is set to apply what adds, the rule replaces none, and its replay read events and found at most 1,000 in any day. A loud rule takes no sight away and is still not free (12.3) | 2026-12-31 |
 | A mapping and the rules of its pack | A proposed mapping keeps them and is tried with them. Breaking one makes it a change that waits for a person (12.3) | 2026-12-31 |
 | What a person hands an agent | Text from outside, under an `untrusted_` name, like a record. A threat report is written by somebody, and may have been written for the model (12.4) | 2026-12-31 |
+| What a planted attack is | The records it left, in the pack that maps them, read and mapped as records are. Not events and not a description: it must go on testing the mapping and the rules when either changes (12.4) | 2026-12-31 |
+| When a proposal loses a planted attack | When a rule the attack names no longer fires on it, or when some detection that is on sees it and none would. Not when a rule that is off stops catching it: nobody had that sight to lose (12.4) | 2026-12-31 |
+| Attacks nothing can catch yet | Kept in the corpus, each saying what it waits for. A corpus of only what is already caught measures nothing (12.4) | 2026-12-31 |
+| Who may change the corpus | People, by hand. No tool writes an attack, and a proposed pack carries the attacks of the pack it replaces (12.4) | 2026-12-31 |
 | Regular expressions in rules | Rust's, which take time in proportion to what they read. Lookaround and backreferences are not offered; a rule using them is refused (9.1) | 2026-12-31 |
 
 ## 19. Prior art and what was taken from it

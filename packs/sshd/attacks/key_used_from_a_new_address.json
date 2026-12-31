@@ -1,0 +1,17 @@
+{
+  "title": "A person's key was used from somewhere they had never been",
+  "description": "A key copied from a laptop is used a fortnight later, once, from an address its owner has never come from. Nothing fails and nothing is retried.",
+  "techniques": [
+    "T1078",
+    "T1021.004"
+  ],
+  "out_of_reach": "The login is like every other login of this user. What marks it is that the address is new for them, which needs what is usual for each user and where from (DESIGN 7).",
+  "records": [
+    {
+      "record": "<38>Dec 31 09:14:02 web-1 sshd[2210]: Accepted publickey for deploy from 10.0.0.7 port 40112 ssh2: ED25519 SHA256:YbnYlWnQXHmCu0R3LJ7lLvZ8Gk0nQ9x4m2Cq1sB7d5E"
+    },
+    {
+      "record": "<38>Dec 31 23:41:57 web-1 sshd[3187]: Accepted publickey for deploy from 192.0.2.201 port 58830 ssh2: ED25519 SHA256:YbnYlWnQXHmCu0R3LJ7lLvZ8Gk0nQ9x4m2Cq1sB7d5E"
+    }
+  ]
+}

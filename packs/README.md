@@ -467,3 +467,62 @@ replays it, and keeps it for a person, who by accepting it puts it here under
 `rules/` and turns it on. A proposed mapping is tried with the pack's rules
 over their cases, so a mapping that breaks a rule says so before it is
 accepted.
+
+## Planted attacks
+
+A rule's cases say what the rule does. A planted attack says what somebody did,
+and asks of every rule whether it would have been seen. It is a file under
+`attacks/`, holding the records the attack left, as they would arrive:
+
+```json
+{
+  "title": "Passwords were guessed for root until one was right",
+  "description": "One address tries password after password for root, is cut off, comes back, and gets in.",
+  "techniques": ["T1110.001", "T1078.003"],
+  "caught_by": ["root_login_accepted", "too_many_attempts"],
+  "records": [
+    {"record": "<38>Dec 31 03:00:01 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"},
+    {"record": "<38>Dec 31 03:00:11 web-1 sshd[815]: Accepted password for root from 203.0.113.9 port 4250 ssh2"}
+  ]
+}
+```
+
+| Key | |
+|---|---|
+| `title`, `description` | What was done, and how |
+| `techniques` | The ATT&CK techniques it is an instance of |
+| `records` | The records it left. Each has `record`, and may have `format`, and `dataset` where the pack has several |
+| `caught_by` | Rules of this pack that must fire on it, by name. Leave it out to say nothing |
+| `out_of_reach` | Why no rule on one event can catch it, where none can |
+
+Each record is read and mapped as it would be, so an attack tests the mapping
+and the rules together, and goes on testing them when either changes. A rule
+catches an attack by firing on any of its records.
+
+```bash
+helios pack test packs/sshd
+```
+
+```
+  planted attacks: 3
+    beyond  key_used_from_a_new_address: A person's key was used from somewhere they had never been (2 records)
+        out of reach: The login is like every other login of this user. …
+    caught  root_password_guessed: Passwords were guessed for root until one was right (7 records; root_login_accepted on 1, too_many_attempts on 2)
+```
+
+- **An attack nothing catches is not a failure.** It is a gap somebody wrote
+  down, printed as `MISSED`, and worth more than one nobody has. Write the
+  attack first, when a thing has happened; the rule can follow.
+- **A rule named in `caught_by` that does not fire is a failure**, of
+  `helios pack test` and of any proposal that would cause it.
+- **Some attacks cannot be caught by a rule on one event.** A slow one, or one
+  that is two people's ordinary acts fitting together, is in the pack all the
+  same, with `out_of_reach` saying what it waits for. The corpus is how it is
+  known when something can catch it.
+- **Write what was done, not what a rule looks for.** An attack written from
+  its rule tests nothing. Take the records from the case where there was one.
+
+With Helios running, `helios attack list` and the table `attacks` say which
+detections that are on see each, and which would if they were turned on. Nothing
+an agent can call changes an attack: the corpus is what proposals are judged
+by, so it is kept by hand.

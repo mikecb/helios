@@ -25,7 +25,7 @@
 //!   against/        the pack there was for the dataset when it was tried
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -312,6 +312,8 @@ struct ManifestDataset<'a> {
 
 /// The directory of a pack that holds its rules.
 const RULES_DIR: &str = "rules";
+/// Where a pack keeps its planted attacks.
+const ATTACKS_DIR: &str = helios_detect::attack::DIR;
 
 /// The mapping's file in a proposed pack.
 const MAPPING_FILE: &str = "mapping.vrl";
@@ -680,6 +682,15 @@ impl Proposals {
                     proposal.state = State::Waiting;
                     proposal.tier = Some(tier);
                     proposal.why = why;
+                    // Whatever else it does, a mapping with which a planted
+                    // attack is no longer seen is not one for a person to
+                    // weigh: it is refused, and says which.
+                    let lost = lost(api, &proposal.pack, &trial, None);
+                    if !lost.is_empty() {
+                        proposal.state = State::Refused;
+                        proposal.tier = None;
+                        proposal.why = lost.join("; ");
+                    }
                 }
                 // The samples as the trial found them are the pack's tests
                 // from here on.
@@ -1019,6 +1030,12 @@ impl Proposals {
             if !rule.failures.is_empty() {
                 return Err(rule.failures.join("; "));
             }
+            // A rule that takes another's place and misses a planted attack
+            // the other caught is refused before a person sees it.
+            let lost = lost(api, &pack, &trial, Some(&asked.name));
+            if !lost.is_empty() {
+                return Err(lost.join("; "));
+            }
             let mut parsed = helios_detect::parse(&asked.rule)?;
             if parsed.len() != 1 {
                 return Err("a proposal is of one rule".to_string());
@@ -1087,6 +1104,24 @@ impl Proposals {
                                 ));
                             }
                             _ => quiet_enough = true,
+                        }
+                        let caught: Vec<&str> = report
+                            .planted
+                            .iter()
+                            .filter(|one| one.fired > 0)
+                            .map(|one| &one.attack[..])
+                            .collect();
+                        if !report.planted.is_empty() {
+                            why.push_str(&format!(
+                                "; of the {} planted attacks for what it runs on it catches {}{}",
+                                report.planted.len(),
+                                caught.len(),
+                                if caught.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(": {}", caught.join(", "))
+                                }
+                            ));
                         }
                         proposal.state = State::Waiting;
                         proposal.tier = Some(tier);
@@ -1398,6 +1433,72 @@ async fn turn_on(
 /// Writes a proposal's pack for a proposed rule: the pack there is, and the
 /// rule with its cases among its rules. Gives the pack's name and version,
 /// and whether it had a rule of that name.
+/// Why a pack as proposed would lose a planted attack, if it would: one
+/// line for each. `proposed` is the rule a proposed detection adds, which
+/// accepting it turns on.
+///
+/// Two things are a loss. A rule the attack names as what must catch it no
+/// longer does: the pack has failed its own test. Or some detection that is
+/// on sees the attack now, and none that would be on sees it with this.
+fn lost(api: &Api, pack: &str, trial: &Trial, proposed: Option<&str>) -> Vec<String> {
+    let mut why = Vec::new();
+    for tried in &trial.attacks {
+        for failure in &tried.failures {
+            why.push(format!(
+                "the planted attack {pack}/{} would be lost: {failure}",
+                tried.name
+            ));
+        }
+    }
+    let on: BTreeSet<String> = api
+        .core
+        .detections
+        .list()
+        .into_iter()
+        .filter(|detection| detection.enabled)
+        .map(|detection| detection.id)
+        .collect();
+    let within = format!("{pack}/");
+    for attack in api.core.detections.attacks() {
+        if attack.pack != pack || attack.caught_by.is_empty() {
+            continue;
+        }
+        let tried = trial
+            .attacks
+            .iter()
+            .find(|tried| attack.id.strip_prefix(&within) == Some(&tried.name));
+        if tried.is_some_and(|tried| !tried.failures.is_empty()) {
+            // Said above.
+            continue;
+        }
+        let still = tried.is_some_and(|tried| {
+            tried
+                .caught_by
+                .iter()
+                .any(|rule| proposed == Some(&rule[..]) || on.contains(&format!("{pack}/{rule}")))
+        });
+        // A detection of another pack is not changed by a rule proposed
+        // for this one. With another mapping it was not tried, and is not
+        // counted on.
+        let elsewhere =
+            proposed.is_some() && attack.caught_by.iter().any(|id| !id.starts_with(&within));
+        if !still && !elsewhere {
+            why.push(format!(
+                "the planted attack {} would be lost: {} {} it now, and with this no \
+                 detection that is on would",
+                attack.id,
+                attack.caught_by.join(" and "),
+                if attack.caught_by.len() == 1 {
+                    "catches"
+                } else {
+                    "catch"
+                },
+            ));
+        }
+    }
+    why
+}
+
 fn write_rule(dir: &Path, there: &Path, asked: &AskedDetection) -> Result<(String, String, bool)> {
     #[derive(Deserialize)]
     struct Named {
@@ -1574,8 +1675,12 @@ fn write_pack(
             // The pack's rules are not the mapping's to drop: they go with
             // the pack that takes this one's place, and the trial says
             // whether each still does as its cases say.
-            if there.join(RULES_DIR).is_dir() {
-                copy_dir(&there.join(RULES_DIR), &pack_dir.join(RULES_DIR))?;
+            // Nor are its planted attacks, which what is proposed is judged
+            // by and has no way to alter.
+            for kept in [RULES_DIR, ATTACKS_DIR] {
+                if there.join(kept).is_dir() {
+                    copy_dir(&there.join(kept), &pack_dir.join(kept))?;
+                }
             }
             let sigma = was
                 .dataset

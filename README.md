@@ -237,7 +237,8 @@ the same token as the rest:
 | `get_mapping` | The mapping a dataset goes by now: its manifest and its program |
 | `propose_source` | Proposes what a source is and how much to expect of it |
 | `list_detections`, `get_detection` | The rules there are to watch with, which are on, and which datasets nothing watches; one rule's text |
-| `replay_rule` | What a rule would have found in what is stored, without keeping anything |
+| `list_attacks`, `get_attack` | The planted attacks the packs hold, which detections see each, and the records one left |
+| `replay_rule` | What a rule would have found in what is stored and in the planted attacks, without keeping anything |
 | `propose_detection` | Proposes a rule with its cases, and gives what trying and replaying it found |
 | `list_proposals`, `get_proposal` | What has been proposed, and where each stands |
 
@@ -331,7 +332,7 @@ do the jobs that otherwise wait for a person to notice them:
 |---|---|---|
 | `schema` | A dataset has had 50 records and has no mapping; or a mapping begins to leave records as Base Events that it used to place | A mapping, through `propose_mapping`, as above |
 | `onboarding` | A source has been heard for an hour, has sent 20 records, and nobody has said what it is | What the source is, its format, the dataset it belongs in and how many records a day to expect, through `propose_source` |
-| `detection` | A mapped dataset has had 1,000 records and no detection is on for it; or a person asks, with a threat report or a rule written for another product to go by | A Sigma rule with its cases, through `propose_detection` |
+| `detection` | A planted attack of a dataset is caught by no rule there is; a mapped dataset has had 1,000 records and no detection is on for it; or a person asks, with a threat report or a rule written for another product to go by | A Sigma rule with its cases, through `propose_detection` |
 
 They are off unless asked for, because a run sends what it reads of your logs
 to the Claude API and is paid for there:
@@ -346,7 +347,8 @@ helios serve --data-dir ./data --packs ./packs --agents
 
 Then every fifteen minutes Helios looks for such work and starts the one run
 that matters most, a failing mapping before a missing one before an unnamed
-source before a dataset nothing watches. Or ask for one:
+source before a planted attack nothing would catch before a dataset nothing
+watches. Or ask for one:
 
 ```sh
 helios agent run schema okta
@@ -639,6 +641,42 @@ A proposed mapping is held to the pack's rules too. They are tried with it,
 over their own cases, and a mapping that would stop one doing as its cases say
 is of the tier `changes` and says which.
 
+**Planted attacks.** A replay over stored events says how often a rule fires.
+It cannot say whether the rule would fire on what it is for, since most estates
+have, with luck, no record of that. So a pack also keeps attacks: things that
+were done, as the records they left, under `attacks/`
+([packs/README.md](packs/README.md#planted-attacks)). Every rule is run over
+them:
+
+```bash
+./target/release/helios attack list
+```
+
+```
+caught  sshd/root_password_guessed                       Passwords were guessed for root until one was right
+        caught by sshd/root_login_accepted
+        and would be by sshd/too_many_attempts, which is off
+beyond  sshd/names_guessed_one_at_a_time                 One address tried a list of user names, one login each
+        out of reach: Each record is one failed login for a name that does not exist, …
+```
+
+`caught` is by a detection that is on. `UNSEEN` is an attack a rule there is
+would catch, were it turned on; `MISSED` one that nothing would; `beyond` one
+its pack says no rule on a single event can. The same is the table `attacks`
+and `GET /v1/attacks`, and every replay lists what its rule makes of them.
+
+They are what a proposal is judged by before a person sees it. A proposed rule
+or mapping is refused, with the reason, where a rule that is to catch an
+attack would no longer, or where an attack that some detection that is on sees
+would be seen by none. A rule may be narrowed as far as it still catches what
+was planted, and no further without a person changing the pack by hand.
+
+The six that come with the packs are small and made up. Three of them are
+marked as beyond a rule on one event: a list of names tried one login at a
+time, a stolen key used once from a new address, and two people whose ordinary
+calls on one bucket fit together across a weekend. Nothing here catches those
+yet, and the list says so.
+
 ### What it does not do yet
 
 - A replay is of one detection, takes ten minutes at most, and is not kept
@@ -646,12 +684,17 @@ is of the tier `changes` and says which.
 - Nothing weighs a replay but the one count that lets a new rule be turned on
   unseen. A person reads it and decides.
 - A proposed detection is one Sigma rule for one dataset, in the pack that
-  maps it. There is no corpus of planted attacks yet, so a rule that replaces
-  another is not judged on what it would miss: it waits for a person, who is
-  told only that it replaces one.
-- The detection agent is not started by a technique nothing watches, a Sigma
-  release or a case no detection caught (DESIGN 12.1): there are no cases, and
-  Helios does not yet know which techniques its detections cover between them.
+  maps it.
+- The planted attacks are few and synthetic, and are run through rules only,
+  apart from stored events: there are no confirmed cases to draw them from,
+  and nothing yet mixes them into history to see whether they stand out of it
+  (DESIGN 12.4). A proposal is judged against the attacks of its own pack and
+  that pack's rules; a rule in one pack that watches another's dataset is not
+  tried when the other's mapping is proposed, and is not counted on.
+- The detection agent is started by a planted attack nothing would catch, and
+  not yet by a technique nothing watches, a Sigma release or a case no
+  detection caught (DESIGN 12.1): there are no cases, and Helios does not yet
+  know which techniques its detections cover between them.
 - A signal names no entities, so signals do not accumulate on anything, and
   there are no alerts or cases (DESIGN 9.5).
 - A detection that fires on everything writes a signal for everything. Nothing
