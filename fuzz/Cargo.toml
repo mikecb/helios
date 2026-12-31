@@ -160,6 +160,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "graph_baselines"
+path = "fuzz_targets/graph_baselines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "graph_bindings"
 path = "fuzz_targets/graph_bindings.rs"
 test = false

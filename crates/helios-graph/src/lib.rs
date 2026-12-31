@@ -8,6 +8,7 @@
 //! as rows of the table [`EDGES`]. [`Graph`] is those rows held in memory
 //! to be walked: a projection of the table, and never the record.
 
+pub mod baseline;
 pub mod bindings;
 pub mod estate;
 mod graph;

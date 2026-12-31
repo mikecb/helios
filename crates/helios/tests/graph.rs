@@ -427,3 +427,147 @@ async fn a_login_from_a_leased_address_is_the_interface_s_that_had_it() {
     }
     server.shutdown().await.unwrap();
 }
+
+/// Every signal the baselines have made, the earliest first.
+async fn found_by_the_baselines(server: &Running) -> Vec<Value> {
+    rows(
+        server,
+        "SELECT detection, kind, severity, dataset, entities, event FROM signals \
+         WHERE kind = 'baseline' ORDER BY time",
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_from_somewhere_new_to_a_host_few_log_in_to_is_a_signal() {
+    let data = tempfile::tempdir().unwrap();
+    let packs = tempfile::tempdir().unwrap();
+    packs_with_sshd(packs.path());
+    // Long enough to have been seen is two seconds, and not seven days.
+    let judged_by = helios_server::Baselines {
+        learning: 2_000_000,
+        ..Default::default()
+    };
+    let with_baselines = || {
+        let mut config = config(data.path(), packs.path());
+        config.baselines = Some(judged_by);
+        config
+    };
+    let server = start(with_baselines()).await.unwrap();
+    let (_, stats) = get(&server, "/v1/stats").await;
+    assert_eq!(stats["baselines"]["on"], true);
+    assert_eq!(stats["baselines"]["few"], 10);
+
+    // The first to log in is new to nothing: nothing was there to be new to.
+    send(
+        &server,
+        "Accepted publickey for deploy from 10.0.0.5 port 51000 ssh2",
+    )
+    .await;
+    wait_for(
+        &server,
+        &[
+            ("address:10.0.0.5", "succeeded", 1),
+            ("user:deploy", "succeeded", 1),
+        ],
+    )
+    .await;
+    assert_eq!(found_by_the_baselines(&server).await.len(), 0);
+
+    // Later, the same account from another address: the address is new
+    // to the host, and the account is not.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    send(
+        &server,
+        "Accepted publickey for deploy from 203.0.113.9 port 4242 ssh2",
+    )
+    .await;
+    let started = std::time::Instant::now();
+    let found = loop {
+        let found = found_by_the_baselines(&server).await;
+        if !found.is_empty() {
+            break found;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "no signal");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(found.len(), 1, "{found:?}");
+    let signal = &found[0];
+    assert_eq!(signal["detection"], "baseline/new_edge");
+    assert_eq!(signal["severity"], "Low");
+    assert_eq!(signal["dataset"], "edges");
+    assert_eq!(
+        signal["entities"],
+        serde_json::json!(["address:203.0.113.9", "host:web-1"])
+    );
+    let event: Value = serde_json::from_str(signal["event"].as_str().unwrap()).unwrap();
+    assert_eq!(event["subject"], "address:203.0.113.9");
+    assert_eq!(event["predicate"], "authenticated_to");
+    assert_eq!(event["outcome"], "succeeded");
+    assert_eq!(event["said_by"], "sshd/address_to_host");
+    assert_eq!(event["found"]["baseline"], "new_edge");
+    assert_eq!(event["found"]["new_to_object"], true);
+    assert_eq!(event["found"]["new_for_subject"], false);
+    assert_eq!(event["found"]["subjects_of_object"], 1);
+    let (_, stats) = get(&server, "/v1/stats").await;
+    assert_eq!(stats["baselines"]["new_edges"], 1);
+    assert_eq!(stats["baselines"]["unusual_hours"], 0);
+    assert_eq!(stats["graph"]["hour_profiles"], 3);
+
+    // The same again is not new, and is not said.
+    send(
+        &server,
+        "Accepted publickey for deploy from 203.0.113.9 port 4243 ssh2",
+    )
+    .await;
+    wait_for(
+        &server,
+        &[
+            ("address:10.0.0.5", "succeeded", 1),
+            ("address:203.0.113.9", "succeeded", 2),
+            ("user:deploy", "succeeded", 3),
+        ],
+    )
+    .await;
+    assert_eq!(found_by_the_baselines(&server).await.len(), 1);
+
+    // Stopped without a word and started again, the log is gone through
+    // again and it is found once, as it was.
+    server.abort();
+    let server = start(with_baselines()).await.unwrap();
+    wait_for(
+        &server,
+        &[
+            ("address:10.0.0.5", "succeeded", 1),
+            ("address:203.0.113.9", "succeeded", 2),
+            ("user:deploy", "succeeded", 3),
+        ],
+    )
+    .await;
+    let found = found_by_the_baselines(&server).await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    server.shutdown().await.unwrap();
+
+    // Stopped with everything kept, and started with the baselines off:
+    // what was found is kept, and nothing more is.
+    let server = start(config(data.path(), packs.path())).await.unwrap();
+    let (_, stats) = get(&server, "/v1/stats").await;
+    assert_eq!(stats["baselines"]["on"], false);
+    send(
+        &server,
+        "Accepted publickey for deploy from 198.51.100.7 port 4244 ssh2",
+    )
+    .await;
+    wait_for(
+        &server,
+        &[
+            ("address:10.0.0.5", "succeeded", 1),
+            ("address:198.51.100.7", "succeeded", 1),
+            ("address:203.0.113.9", "succeeded", 2),
+            ("user:deploy", "succeeded", 4),
+        ],
+    )
+    .await;
+    assert_eq!(found_by_the_baselines(&server).await.len(), 1);
+    server.shutdown().await.unwrap();
+}

@@ -32,25 +32,25 @@ const HOURLY_FOR: i64 = 90 * DAY;
 
 /// One edge as one interaction says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct Key {
-    subject: u32,
-    predicate: Predicate,
-    object: u32,
-    outcome: Outcome,
-    said_by: u32,
+pub(crate) struct Key {
+    pub(crate) subject: u32,
+    pub(crate) predicate: Predicate,
+    pub(crate) object: u32,
+    pub(crate) outcome: Outcome,
+    pub(crate) said_by: u32,
     /// What the events named, where a binding said that meant the entity:
     /// the name's own id, or [`AS_ITSELF`].
-    subject_as: u32,
-    object_as: u32,
+    pub(crate) subject_as: u32,
+    pub(crate) object_as: u32,
 }
 
 /// In place of a name: the events named the entity itself.
-const AS_ITSELF: u32 = u32::MAX;
+pub(crate) const AS_ITSELF: u32 = u32::MAX;
 /// How many of the names an entity went by are given in an answer.
 const MOST_NAMES: usize = 10;
 
 impl Key {
-    fn lowest(subject: u32) -> Key {
+    pub(crate) fn lowest(subject: u32) -> Key {
         Key {
             subject,
             predicate: Predicate::ALL[0],
@@ -62,7 +62,7 @@ impl Key {
         }
     }
 
-    fn highest(subject: u32) -> Key {
+    pub(crate) fn highest(subject: u32) -> Key {
         Key {
             subject,
             predicate: Predicate::ALL[Predicate::ALL.len() - 1],
@@ -76,12 +76,12 @@ impl Key {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Stretch {
-    start: i64,
-    end: i64,
-    count: u64,
-    first: i64,
-    last: i64,
+pub(crate) struct Stretch {
+    pub(crate) start: i64,
+    pub(crate) end: i64,
+    pub(crate) count: u64,
+    pub(crate) first: i64,
+    pub(crate) last: i64,
 }
 
 /// The time asked about: from this, to before that. Either may be left
@@ -205,6 +205,10 @@ pub struct Stats {
     /// Rows of edges past the most that are held. They are in the table.
     pub not_held: u64,
     pub most: usize,
+    /// Subjects whose hours of the day are held, and rows whose subject's
+    /// are not because the most are.
+    pub profiles: usize,
+    pub profiles_not_held: u64,
 }
 
 fn rfc3339(micros: i64) -> Option<String> {
@@ -265,17 +269,24 @@ fn seen(stretches: &[Stretch], window: Window) -> Option<Seen> {
 
 pub struct Graph {
     most: usize,
-    entities: Vec<Entity>,
+    pub(crate) entities: Vec<Entity>,
     ids: HashMap<Entity, u32>,
     /// Each interaction that says anything, as one version of its text:
     /// another version may count by another stretch.
     sayers: Vec<(String, String)>,
-    sayer_ids: HashMap<(String, String), u32>,
-    edges: BTreeMap<Key, Vec<Stretch>>,
+    pub(crate) sayer_ids: HashMap<(String, String), u32>,
+    pub(crate) edges: BTreeMap<Key, Vec<Stretch>>,
     /// Every edge again, by its object.
-    into: BTreeSet<(u32, Key)>,
+    pub(crate) into: BTreeSet<(u32, Key)>,
     stretches: usize,
     not_held: u64,
+    /// What the baselines count (DESIGN 9.3): for each entity, each thing
+    /// done and each end of it, how many others and since when; and the
+    /// hours of the day each subject did each thing in.
+    pub(crate) degrees: HashMap<(u32, Predicate, bool, crate::Kind), crate::baseline::Degree>,
+    pub(crate) profiles: HashMap<(u32, Predicate), crate::baseline::Profile>,
+    pub(crate) most_profiles: usize,
+    pub(crate) profiles_not_held: u64,
 }
 
 impl Default for Graph {
@@ -296,7 +307,17 @@ impl Graph {
             into: BTreeSet::new(),
             stretches: 0,
             not_held: 0,
+            degrees: HashMap::new(),
+            profiles: HashMap::new(),
+            most_profiles: crate::baseline::MOST_PROFILES,
+            profiles_not_held: 0,
         }
+    }
+
+    /// The same, holding at most so many subjects' hours of the day.
+    pub fn with_profiles(mut self, most: usize) -> Graph {
+        self.most_profiles = most;
+        self
     }
 
     pub fn stats(&self) -> Stats {
@@ -306,10 +327,12 @@ impl Graph {
             stretches: self.stretches,
             not_held: self.not_held,
             most: self.most,
+            profiles: self.profiles.len(),
+            profiles_not_held: self.profiles_not_held,
         }
     }
 
-    fn id(&self, entity: &Entity) -> Option<u32> {
+    pub(crate) fn id(&self, entity: &Entity) -> Option<u32> {
         self.ids.get(entity).copied()
     }
 
@@ -374,6 +397,20 @@ impl Graph {
                 key
             }
         };
+        let pair_is_new = !self.edges.contains_key(&key) && {
+            let low = Key {
+                predicate: key.predicate,
+                object: key.object,
+                ..Key::lowest(key.subject)
+            };
+            let high = Key {
+                predicate: key.predicate,
+                object: key.object,
+                ..Key::highest(key.subject)
+            };
+            self.edges.range(low..=high).next().is_none()
+        };
+        self.count(&key, row, pair_is_new);
         let stretches = self.edges.entry(key).or_default();
         let told = Stretch {
             start: row.time,

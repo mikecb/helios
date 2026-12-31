@@ -7,8 +7,9 @@
 //! removes an hour of logs long before anyone is done with what was found
 //! in it.
 //!
-//! What a signal does not have yet is the entities it concerns. Those come
-//! with entity resolution (step 4), and are columns to add then.
+//! A signal says which entities it concerns where its detection knows: a
+//! baseline's are the ends of the edge it judged. A rule's signal does not
+//! say yet, and its column is empty.
 
 use std::sync::Arc;
 
@@ -25,6 +26,9 @@ use crate::sigma::{Level, Rule};
 /// The kind of detection a rule is. Graph patterns and models come later
 /// (DESIGN 9.2, 9.3) and say their own.
 pub const KIND_RULE: &str = "rule";
+/// A counting baseline: what is new or rare by what the graph has seen
+/// (DESIGN 9.3).
+pub const KIND_BASELINE: &str = "baseline";
 
 /// How a table of Helios's writes the zone of its times, which are all UTC.
 const UTC: &str = "+00:00";
@@ -103,7 +107,73 @@ pub fn fields() -> Fields {
         text("source", true),
         // The event, as JSON: every column of it that holds something.
         text("event", false),
+        // The entities it concerns, each as kind:name, where the detection
+        // says. Signals land on these (DESIGN 9.5).
+        Field::new(
+            "entities",
+            DataType::List(Arc::new(Field::new("element", DataType::Utf8, true))),
+            true,
+        ),
     ])
+}
+
+fn list() -> ListBuilder<StringBuilder> {
+    ListBuilder::new(StringBuilder::new()).with_field(Field::new("element", DataType::Utf8, true))
+}
+
+/// What a detection that is not a rule on an event found: a model's
+/// finding, to be a row of the table of signals.
+#[derive(Debug, Clone)]
+pub struct Made<'a> {
+    /// When what was found happened.
+    pub time: i64,
+    pub detection: &'a Detection,
+    pub kind: &'a str,
+    /// Where what it judged is kept.
+    pub dataset: &'a str,
+    /// What it judged and what it found of it, as JSON.
+    pub event: String,
+    /// The entities it concerns, each as kind:name.
+    pub entities: Vec<String>,
+}
+
+/// Findings as rows of the table of signals, in the columns of [`fields`].
+pub fn made(found: &[Made<'_>], detected_at: i64) -> Vec<ArrayRef> {
+    let count = found.len();
+    fn text<'a>(found: &'a [Made<'a>], of: impl Fn(&'a Made<'a>) -> &'a str) -> ArrayRef {
+        Arc::new(StringArray::from_iter_values(found.iter().map(of)))
+    }
+    let utc = |values: Vec<i64>| -> ArrayRef {
+        Arc::new(TimestampMicrosecondArray::from(values).with_timezone(UTC))
+    };
+    let (mut techniques, mut entities) = (list(), list());
+    for one in found {
+        for technique in &one.detection.techniques {
+            techniques.values().append_value(technique);
+        }
+        techniques.append(true);
+        for entity in &one.entities {
+            entities.values().append_value(entity);
+        }
+        entities.append(true);
+    }
+    vec![
+        utc(found.iter().map(|one| one.time).collect()),
+        utc(vec![detected_at; count]),
+        text(found, |one| &one.detection.id),
+        text(found, |one| &one.detection.title),
+        text(found, |one| &one.detection.version),
+        text(found, |one| one.kind),
+        Arc::new(Int32Array::from_iter_values(
+            found.iter().map(|one| severity(one.detection.level).0),
+        )),
+        text(found, |one| severity(one.detection.level).1),
+        Arc::new(techniques.finish()),
+        text(found, |one| one.dataset),
+        Arc::new(StringArray::new_null(count)),
+        text(found, |one| &one.event),
+        Arc::new(entities.finish()),
+    ]
 }
 
 /// The signals of one batch of events: a row for each event each detection
@@ -157,11 +227,8 @@ pub fn signals(
     let mut version = StringBuilder::new();
     let mut severity_id = Vec::with_capacity(count);
     let mut severity_name = StringBuilder::new();
-    let mut techniques = ListBuilder::new(StringBuilder::new()).with_field(Field::new(
-        "element",
-        DataType::Utf8,
-        true,
-    ));
+    let mut techniques = list();
+    let mut entities = list();
     let mut from = StringBuilder::new();
     let mut event = StringBuilder::new();
     for (one, its) in fired {
@@ -186,6 +253,7 @@ pub fn signals(
                 _ => from.append_null(),
             }
             event.append_value(&written[at]);
+            entities.append_null();
         }
     }
     let utc = |values: Vec<i64>| -> ArrayRef {
@@ -204,6 +272,7 @@ pub fn signals(
         Arc::new(StringArray::from(vec![dataset; count])),
         Arc::new(from.finish()),
         Arc::new(event.finish()),
+        Arc::new(entities.finish()),
     ]))
 }
 

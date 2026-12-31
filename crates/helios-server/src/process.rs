@@ -236,7 +236,9 @@ impl Core {
             return;
         };
         let published = derive.published();
+        let schema = signals_schema.clone();
         let made = tokio::task::spawn_blocking(move || {
+            let signals_schema = schema;
             let (mut batches, mut found) = (Vec::new(), Found::default());
             let mut lines = Vec::new();
             for told in derive.close(now, bounds) {
@@ -265,8 +267,16 @@ impl Core {
         })
         .await;
         match made {
-            Ok((made, found, lines)) => {
+            Ok((mut made, mut found, lines)) => {
                 let edges = edges_among(&made);
+                // What the baselines find of the edges, before the graph
+                // has them.
+                for batch in &edges {
+                    if let Some(signals) = self.graph.judge(batch, &signals_schema, now_micros()) {
+                        found.signals += signals.num_rows() as u64;
+                        made.push((SIGNALS.to_string(), signals));
+                    }
+                }
                 if let Err(e) = self.store.append(None, made) {
                     tracing::error!("derived events could not be kept: {e:#}");
                 } else {
@@ -334,6 +344,7 @@ impl Core {
             .store
             .schema(SIGNALS)
             .context("the table of signals is always there")?;
+        let judged_schema = signals_schema.clone();
         let now = now_micros();
         let schema = self
             .store
@@ -343,7 +354,7 @@ impl Core {
         let oldest = records.iter().map(|r| r.received_at).min();
         let count = records.len() as u64;
 
-        let (batches, errors, heard, found, lines) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (mut batches, errors, heard, mut found, lines) = tokio::task::spawn_blocking(move || -> Result<_> {
             let parsed = parse_all(&routes, records);
             let errors = parsed.iter().filter(|(_, p, _)| p.error.is_some()).count() as u64;
 
@@ -450,8 +461,16 @@ impl Core {
         })
         .await?
         .with_context(|| format!("building rows from log segment {seq}"))?;
-        let rows = batches.iter().map(|(_, b)| b.num_rows()).sum();
         let edges = edges_among(&batches);
+        if !skip_signals {
+            for batch in &edges {
+                if let Some(signals) = self.graph.judge(batch, &judged_schema, now) {
+                    found.signals += signals.num_rows() as u64;
+                    batches.push((SIGNALS.to_string(), signals));
+                }
+            }
+        }
+        let rows = batches.iter().map(|(_, b)| b.num_rows()).sum();
         self.store.append(Some(seq), batches)?;
         for batch in &edges {
             self.graph.take(batch);

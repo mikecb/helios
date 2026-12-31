@@ -972,6 +972,7 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
     stats["feed_lines"] = load(&s.feed_lines).into();
     stats["feed_failures"] = load(&s.feed_failures).into();
     stats["graph"] = api.core.graph.stats();
+    stats["baselines"] = api.core.graph.baselines();
     stats["bindings"] = api.core.derivations.bound();
     stats["nomos"] = api.core.nomos.status();
     stats
