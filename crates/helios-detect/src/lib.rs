@@ -1,0 +1,23 @@
+//! Detections (DESIGN 9): rules on one event.
+//!
+//! Sigma is read as it is written. A rule is compiled for a dataset, whose
+//! pack says which kinds of log it is and which of the log's field names
+//! are which columns, and all the rules of a dataset are run together over
+//! a batch of its events.
+//!
+//! ```text
+//! rule.yml ──► sigma::parse ──► Rule ──┐
+//!                                      ├─► Matcher::add ──► Matcher::matches(batch)
+//! the dataset's columns and names  ────┘
+//! ```
+
+mod compile;
+pub mod condition;
+mod eval;
+pub mod pack;
+pub mod pattern;
+pub mod sigma;
+
+pub use compile::{Dataset, Matcher, NATIVE, Place, column, is_for};
+pub use pack::{Case, PackRule, RuleResult};
+pub use sigma::{Level, Logsource, Rule, parse};

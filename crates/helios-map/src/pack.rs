@@ -15,7 +15,7 @@
 //! change to events, which is what a person approving it reads (DESIGN 12.2).
 //! Helios runs them; nobody's word is taken for the result.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -64,8 +64,31 @@ pub struct Dataset {
     /// each gives itself. A syslog listener hears many programs on one port;
     /// this is how a message finds its mapping.
     pub syslog_app: Vec<String>,
+    /// What this dataset is to a Sigma rule.
+    pub sigma: Sigma,
     pub samples: Vec<Sample>,
     samples_path: PathBuf,
+}
+
+/// A dataset in Sigma's terms. A Sigma rule says what kind of log it is for
+/// and names fields as that log does; this is which kinds this dataset is,
+/// and which of its columns each of those names is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sigma {
+    pub logsources: Vec<SigmaSource>,
+    /// A field's name in the log's own terms, and the column it is. A name
+    /// not given here is read from the record itself where records are JSON.
+    pub fields: BTreeMap<String, String>,
+}
+
+/// A kind of log as a Sigma rule names it. A rule is for this dataset if
+/// each of the three it names is the same here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SigmaSource {
+    pub category: Option<String>,
+    pub product: Option<String>,
+    pub service: Option<String>,
 }
 
 /// One record and the event it must become.
@@ -115,6 +138,17 @@ struct DatasetFile {
     index: Vec<String>,
     #[serde(default)]
     syslog_app: Vec<String>,
+    #[serde(default)]
+    sigma: SigmaFile,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct SigmaFile {
+    #[serde(default)]
+    logsource: Vec<SigmaSource>,
+    #[serde(default)]
+    fields: BTreeMap<String, String>,
 }
 
 /// What one sample did.
@@ -245,6 +279,29 @@ impl Pack {
                     bail!("dataset {}: {app:?} is not a program's name", d.name);
                 }
             }
+            for source in &d.sigma.logsource {
+                if source == &SigmaSource::default() {
+                    bail!(
+                        "dataset {}: a Sigma logsource names a category, a product or a service",
+                        d.name
+                    );
+                }
+            }
+            for (field, column) in &d.sigma.fields {
+                let why_not = match mapping.columns().get(column) {
+                    None => Some("the mapping fills no such column"),
+                    Some(c) if matches!(c.kind, Kind::Object(_)) => {
+                        Some("that is an object: name one of its attributes")
+                    }
+                    Some(_) => None,
+                };
+                if let Some(why_not) = why_not {
+                    bail!(
+                        "dataset {}: Sigma's {field} is said to be the column {column}, and {why_not}",
+                        d.name
+                    );
+                }
+            }
             datasets.push(Dataset {
                 name: d.name,
                 format,
@@ -253,6 +310,10 @@ impl Pack {
                 personal: d.personal,
                 index: d.index,
                 syslog_app: d.syslog_app,
+                sigma: Sigma {
+                    logsources: d.sigma.logsource,
+                    fields: d.sigma.fields,
+                },
                 samples,
                 samples_path,
             });
@@ -371,6 +432,17 @@ impl Dataset {
             parse_seconds,
             seconds: started.elapsed().as_secs_f64(),
         })
+    }
+
+    /// The events these records become, as the batch that would be stored.
+    pub fn events(&self, records: &[Record]) -> Result<RecordBatch> {
+        let mut mapper = Mapper::new(&self.mapping, self.mapping.columns(), TimeBounds::default());
+        for record in records {
+            let parsed = helios_parse::parse(record.format, &record.body, record.received_at);
+            mapper.map(record, &parsed);
+        }
+        let schema = Arc::new(Schema::new(mapper.fields().clone()));
+        Ok(RecordBatch::try_new(schema, mapper.finish())?)
     }
 
     /// A sample as the record it stands for.

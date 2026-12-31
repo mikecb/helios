@@ -11,9 +11,10 @@ It sits below [Horae](https://github.com/mikecb/horae), which explains and proje
 and beside [Nomos](https://github.com/mikecb/nomos), which says what exists and what
 is permitted.
 
-The design is in [DESIGN.md](DESIGN.md). Of its nine steps the first is built, a
-single-node log store, and the second is under way: mappings from a source's
-records to OCSF events exist and are tested, and are not yet run on what arrives.
+The design is in [DESIGN.md](DESIGN.md). Of its nine steps the first two are
+built, a single-node log store and events, and the third is under way: Sigma
+rules are read and tested against a pack's records, and are not yet run on what
+arrives.
 
 ## What runs today
 
@@ -25,8 +26,8 @@ minute everything is committed to Apache Iceberg tables of Parquet files on loca
 disk, with a SQLite catalog beside them, and the small files of each hour are
 merged once the hour has settled. A search for one value in a column a pack has
 named opens only the files that could hold it. Agents can read all of it and
-propose mappings, and Helios can run two of its own. There are no rules yet and
-no graph.
+propose mappings, and Helios can run two of its own. Rules can be written and
+tested; nothing runs them on what arrives yet, and there is no graph.
 
 ```bash
 cargo build --release
@@ -471,8 +472,40 @@ its records are events. What arrived before stays in `records`. A syslog message
 finds its pack by the program that wrote it, whichever dataset the listener puts
 syslog in. A pack that does not load stops Helios starting, and says why.
 
+### Rules
+
+A rule is a condition on one event, written in [Sigma](https://sigmahq.io). A
+pack keeps the rules for its datasets beside its mappings, each with records
+that test it: some it must fire on and some it must not.
+
+```bash
+./target/release/helios pack test packs/sshd packs/aws-cloudtrail
+```
+
+A rule names fields as its log does, and Helios finds them: in the column the
+pack says that field is, or, where the records are JSON, in the record itself.
+So a rule written for CloudTrail anywhere runs on CloudTrail's records here as it
+stands. A rule can also be written against the events, in OCSF's names. To see
+where rules from somewhere else would run, and where they would read each field,
+or why they cannot:
+
+```bash
+./target/release/helios rule check path/to/rules/*.yml --pack packs/aws-cloudtrail
+```
+
+Selections, conditions with `1 of` and `all of`, wildcards, and the modifiers in
+common use are read. What is not read (correlations, placeholders, a modifier
+Helios does not know) is refused with the reason and never quietly dropped.
+[packs/README.md](packs/README.md#rules) has the whole of it.
+
 ### What it does not do yet
 
+- Rules are not run on what arrives. They are read, compiled against a pack's
+  datasets and tested on the pack's own records; signals, and replay over what
+  is stored, come next.
+- A rule is run on its own. Compiling all of a dataset's rules into one matcher,
+  so that thousands cost little more than tens, is not built (DESIGN 9.1).
+- Sigma's correlation rules are refused: they need derived events (DESIGN 6).
 - Compaction merges files and does not sort across them. Rows stay in the order
   they were committed, which is nearly the order of their times.
 - A search for part of a word (`raw LIKE '%allor%'`) reads every row in the time

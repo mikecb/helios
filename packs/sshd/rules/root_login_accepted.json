@@ -1,0 +1,32 @@
+[
+  {
+    "name": "root logs in with a key",
+    "record": "<38>Dec 31 03:00:01 web-1 sshd[813]: Accepted publickey for root from 10.0.0.9 port 40022 ssh2: ED25519 SHA256:Zx3kq0u1yXc0n5cB9mJfS2m0r1cQwE7tYh8uI",
+    "fires": true
+  },
+  {
+    "name": "root logs in with a password, from a newer sshd",
+    "record": "<38>1 2025-12-31T04:00:00.250+01:00 web-2 sshd-session 990 - - Accepted password for root from 203.0.113.9 port 51300 ssh2",
+    "fires": true
+  },
+  {
+    "name": "a wrong password for root",
+    "record": "<38>Dec 31 03:00:02 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2",
+    "fires": false
+  },
+  {
+    "name": "someone else logs in",
+    "record": "<38>Dec 31 02:59:58 web-1 sshd[812]: Accepted password for jo from 10.0.0.5 port 51234 ssh2",
+    "fires": false
+  },
+  {
+    "name": "a user whose name only begins with root",
+    "record": "<38>Dec 31 02:59:58 web-1 sshd[812]: Accepted password for rootless from 10.0.0.5 port 51234 ssh2",
+    "fires": false
+  },
+  {
+    "name": "root's session closes",
+    "record": "<86>Dec 31 03:14:15 web-1 sshd[812]: pam_unix(sshd:session): session closed for user root",
+    "fires": false
+  }
+]

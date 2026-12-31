@@ -1,0 +1,138 @@
+[
+  {
+    "name": "the root user deletes the trail",
+    "record": {
+      "awsRegion": "us-east-1",
+      "eventCategory": "Management",
+      "eventName": "DeleteTrail",
+      "eventSource": "cloudtrail.amazonaws.com",
+      "eventTime": "2025-12-31T03:01:00Z",
+      "eventType": "AwsApiCall",
+      "eventVersion": "1.09",
+      "recipientAccountId": "111122223333",
+      "requestParameters": {
+        "name": "arn:aws:cloudtrail:us-east-1:111122223333:trail/management"
+      },
+      "responseElements": null,
+      "sourceIPAddress": "198.51.100.77",
+      "userAgent": "aws-cli/2.22.0",
+      "userIdentity": {
+        "accountId": "111122223333",
+        "arn": "arn:aws:iam::111122223333:root",
+        "principalId": "111122223333",
+        "type": "Root"
+      }
+    },
+    "fires": true
+  },
+  {
+    "name": "a user stops it",
+    "record": {
+      "awsRegion": "us-east-1",
+      "eventCategory": "Management",
+      "eventName": "StopLogging",
+      "eventSource": "cloudtrail.amazonaws.com",
+      "eventTime": "2025-12-31T03:01:00Z",
+      "eventType": "AwsApiCall",
+      "eventVersion": "1.09",
+      "recipientAccountId": "111122223333",
+      "requestParameters": {
+        "name": "management"
+      },
+      "responseElements": null,
+      "sourceIPAddress": "198.51.100.77",
+      "userAgent": "aws-cli/2.22.0",
+      "userIdentity": {
+        "accountId": "111122223333",
+        "arn": "arn:aws:iam::111122223333:user/jo",
+        "principalId": "AIDAEXAMPLEJO0000001",
+        "type": "IAMUser",
+        "userName": "jo"
+      }
+    },
+    "fires": true
+  },
+  {
+    "name": "a user tries to stop it and is refused",
+    "record": {
+      "awsRegion": "us-east-1",
+      "errorCode": "AccessDenied",
+      "errorMessage": "User: arn:aws:iam::111122223333:user/jo is not authorized to perform: cloudtrail:StopLogging",
+      "eventCategory": "Management",
+      "eventName": "StopLogging",
+      "eventSource": "cloudtrail.amazonaws.com",
+      "eventTime": "2025-12-31T03:01:00Z",
+      "eventType": "AwsApiCall",
+      "eventVersion": "1.09",
+      "recipientAccountId": "111122223333",
+      "requestParameters": {
+        "name": "management"
+      },
+      "responseElements": null,
+      "sourceIPAddress": "198.51.100.77",
+      "userAgent": "aws-cli/2.22.0",
+      "userIdentity": {
+        "accountId": "111122223333",
+        "arn": "arn:aws:iam::111122223333:user/jo",
+        "principalId": "AIDAEXAMPLEJO0000001",
+        "type": "IAMUser",
+        "userName": "jo"
+      }
+    },
+    "fires": false
+  },
+  {
+    "name": "a user reads the trail's settings",
+    "record": {
+      "awsRegion": "us-east-1",
+      "eventCategory": "Management",
+      "eventName": "DescribeTrails",
+      "eventSource": "cloudtrail.amazonaws.com",
+      "eventTime": "2025-12-31T03:01:00Z",
+      "eventType": "AwsApiCall",
+      "eventVersion": "1.09",
+      "recipientAccountId": "111122223333",
+      "requestParameters": {
+        "trailNameList": []
+      },
+      "responseElements": null,
+      "sourceIPAddress": "198.51.100.77",
+      "userAgent": "aws-cli/2.22.0",
+      "userIdentity": {
+        "accountId": "111122223333",
+        "arn": "arn:aws:iam::111122223333:user/jo",
+        "principalId": "AIDAEXAMPLEJO0000001",
+        "type": "IAMUser",
+        "userName": "jo"
+      }
+    },
+    "fires": false
+  },
+  {
+    "name": "another service has a call of the same name",
+    "record": {
+      "awsRegion": "us-east-1",
+      "eventCategory": "Management",
+      "eventName": "StopLogging",
+      "eventSource": "redshift.amazonaws.com",
+      "eventTime": "2025-12-31T03:01:00Z",
+      "eventType": "AwsApiCall",
+      "eventVersion": "1.09",
+      "recipientAccountId": "111122223333",
+      "requestParameters": {
+        "clusterIdentifier": "reports"
+      },
+      "responseElements": null,
+      "sourceIPAddress": "198.51.100.77",
+      "userAgent": "aws-cli/2.22.0",
+      "userIdentity": {
+        "accountId": "111122223333",
+        "arn": "arn:aws:iam::111122223333:user/jo",
+        "principalId": "AIDAEXAMPLEJO0000001",
+        "type": "IAMUser",
+        "userName": "jo"
+      }
+    },
+    "fires": false
+  }
+]

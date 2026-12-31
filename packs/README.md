@@ -2,8 +2,8 @@
 
 A pack is what Helios needs to understand one source: for each of its datasets, a
 mapping from the source's records to OCSF events, and sample records that test
-the mapping. (Later a pack also carries the source's derivations, detections and
-baselines; DESIGN 4.)
+the mapping. It also carries the source's rules, each with records that test it.
+(Later its derivations and baselines too; DESIGN 4.)
 
 The packs here:
 
@@ -28,6 +28,8 @@ sshd/
   pack.toml          what it is, and the datasets it defines
   sshd.vrl           a dataset's mapping
   samples/sshd.json  records of that dataset, and the event each must become
+  rules/*.yml        Sigma rules for its datasets
+  rules/*.json       for each rule, records and whether it fires on each
 ```
 
 ## pack.toml
@@ -45,6 +47,9 @@ mapping = "sshd.vrl"
 personal = ["user.name", "src_endpoint.ip"]
 index = ["user.name", "src_endpoint.ip"]
 syslog_app = ["sshd", "sshd-session"]
+
+[dataset.sigma]
+logsource = [{ product = "linux", service = "sshd" }]
 ```
 
 | Field | Meaning |
@@ -57,6 +62,8 @@ syslog_app = ["sshd", "sshd-session"]
 | `dataset.personal` | The columns that identify a person (DESIGN 14). Each must be one the mapping fills |
 | `dataset.index` | The columns searched for one value among very many: an address, a user, a request id. Every data file then keeps a filter of the values it holds in each, and a search for a value opens only the files that could hold it. Each must be a column of text the mapping fills, outside any list. Name the columns people look things up by, not every column: a filter costs about ten bits for each distinct value in a file, and a column of few values gains nothing |
 | `dataset.syslog_app` | Programs whose syslog messages are this dataset's, by the name each gives itself. A syslog listener hears every program on one port, and this is how a message finds its mapping. No two datasets may claim one program |
+| `dataset.sigma.logsource` | The kinds of log this dataset is, as a Sigma rule names them: any of `category`, `product` and `service`. A rule is for the dataset if each of the three it names is the same in one of these. See [Rules](#rules) |
+| `dataset.sigma.fields` | Which column each of the log's own field names is, for a rule written in those names: `[dataset.sigma.fields]` then `User = "user.name"`. Each column must be one the mapping fills |
 
 ## Records that come by OTLP
 
@@ -307,3 +314,111 @@ To see what a mapping costs on one core:
 ```bash
 helios pack measure packs/sshd
 ```
+
+## Rules
+
+A rule is a condition on one event, written in [Sigma](https://sigmahq.io) as it
+is written everywhere else. A pack keeps its rules in `rules`, one to a file, and
+beside each a file of the same name ending `.json` with the records that test it:
+
+```yaml
+title: A CloudTrail trail was stopped, deleted or narrowed
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1562.008
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    eventSource: cloudtrail.amazonaws.com
+    eventName:
+      - StopLogging
+      - DeleteTrail
+  refused:
+    errorCode|exists: true
+  condition: selection and not refused
+```
+
+```json
+[
+  { "name": "a user stops it", "record": { "eventSource": "cloudtrail.amazonaws.com", "eventName": "StopLogging" }, "fires": true },
+  { "name": "a user reads its settings", "record": { "eventSource": "cloudtrail.amazonaws.com", "eventName": "DescribeTrails" }, "fires": false }
+]
+```
+
+Each case is a record as it would arrive. It is read and mapped as it would be,
+and the rule is run on the event it becomes, so a case tests the mapping and the
+rule together. A rule must have a case it fires on and one it does not: a rule
+that fires on everything passes the first kind alone, and one that fires on
+nothing the second. A case names its `dataset` where the rule runs on several of
+the pack's, and its `format` where that is not the dataset's.
+
+`helios pack test` runs every rule over its cases. To see where a rule from
+somewhere else would run, and where it would read each field:
+
+```bash
+helios rule check rules/*.yml --pack packs/sshd --pack packs/aws-cloudtrail
+```
+
+### Where a rule reads its fields
+
+A Sigma rule names fields as its log does: `eventName`, not `api.operation`.
+For each field of a rule, in this order:
+
+1. If the dataset's `[dataset.sigma.fields]` names it, it is that column.
+2. If the dataset's records are JSON (`format = "json"`), it is read from the
+   record itself, by its dotted path: `userIdentity.type`, `requestParameters.name`.
+   A list on the way is any of its elements.
+3. Otherwise the rule cannot run on the dataset, and is refused saying so. It is
+   not left to never fire.
+
+A rule with no field, only strings to look for, is run on the whole record: its
+text as it came, and every value in it too if it is JSON.
+
+So a rule written for CloudTrail runs on CloudTrail's records with nothing said
+about fields at all, and what the mapping does or does not carry over cannot make
+it miss. The table of fields is for logs that are not JSON, where a column is the
+only place a field is.
+
+A rule can instead be written against the events, in OCSF's names, so that it
+does not care how the record was written. It says so with the product `helios`
+and the dataset as its service:
+
+```yaml
+logsource:
+  product: helios
+  service: sshd
+detection:
+  selection:
+    class_uid: 3002
+    status_id: 1
+    user.name: root
+  condition: selection
+```
+
+Every field of such a rule must be a column of the dataset's table.
+
+### What of Sigma is read
+
+| | |
+|---|---|
+| Selections | A map of fields (all of them), a list of maps (any of them), a list of strings looked for anywhere in the record |
+| Conditions | `and`, `or`, `not`, brackets, `1 of`, `all of`, with `*` in a name and `them`. A list of conditions is any of them |
+| Values | Text without regard to case, with `*` and `?`; numbers; `true` and `false`; `null` for a field that is absent. A list is any of its values |
+| Modifiers | `contains`, `startswith`, `endswith`, `all`, `cased`, `re` (with `i`, `m`, `s`), `cidr`, `exists`, `fieldref`, `lt`, `lte`, `gt`, `gte`, `windash`, `base64`, `base64offset`, `utf16le`, `utf16be`, `utf16`, `wide` |
+
+Not read, and refused with the reason: correlations (a count or a sequence over
+several events, which wait for derived events), the old `| count()` conditions
+and `timeframe`, `expand` (placeholders filled from lists kept elsewhere), the
+modifiers that take part of a time, and rule collections (`action:`). A modifier
+Helios does not know is an error, never ignored: a rule that silently means
+something else is worse than one that does not load.
+
+A regular expression is [Rust's](https://docs.rs/regex/latest/regex/#syntax):
+it has no lookaround and no backreferences, and takes time in proportion to what
+it reads whatever the expression. A rule that uses either is refused.
+
+Rules are read and tested today. They are not yet run on what arrives: that is
+the next thing built.

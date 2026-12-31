@@ -1,0 +1,24 @@
+title: A login as root over SSH was accepted
+id: c4a544bb-8f0c-4938-bfad-ffcbec74c469
+status: test
+description: >
+  Someone logged in as root over SSH, by any method. Where root logins are
+  switched off this should never happen; where they are allowed it is still
+  the account an attacker wants most, and worth knowing each time it is used.
+tags:
+  - attack.initial_access
+  - attack.persistence
+  - attack.t1078.003
+logsource:
+  product: helios
+  service: sshd
+detection:
+  selection:
+    class_uid: 3002
+    activity_id: 1
+    status_id: 1
+    user.name: root
+  condition: selection
+falsepositives:
+  - Administrators and automation that log in as root on purpose
+level: medium

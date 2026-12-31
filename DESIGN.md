@@ -841,6 +841,40 @@ that all fire for one entity, an ordered sequence) are read as what they are her
 derivation and a rule on what it emits. The burst of failures becomes an event
 whether or not anyone alerts on it.
 
+*Built in step 3, so far: reading and testing.* A rule is compiled for a dataset
+and run over a batch of its events as Arrow columns, which is what a record
+becomes on the way in and what a table gives back. So a rule says of an event
+when it arrives what a replay will say of it later, by the same code.
+
+A rule's fields are found in one of three places. A rule that names the product
+`helios` and a dataset as its service is written in OCSF's names, and each field
+is a column. Any other rule is written in its log's own names. A pack says which
+kinds of log a dataset is and may say which column each of those names is; a
+name it does not place is read from the record itself where records are JSON,
+by its path. Where neither is possible the rule is refused for that dataset and
+says which field it could not find: a rule that loads and can never fire is the
+failure this is built to prevent.
+
+Reading the record is the answer to a question the design left open: whether a
+Sigma rule sees only what the mapping carried over. It does not. Mappings keep
+what they understand and leave the rest in `unmapped`, so a rule held to the
+mapped columns would miss whatever nobody thought to map, and every rule
+imported would need its fields translated by hand first. Read from the record, a
+rule written for CloudTrail runs on CloudTrail unchanged. The cost is parsing
+each JSON record once more when a rule reads it that way, and that the two kinds
+of rule answer differently to a change of mapping: one in OCSF's names follows
+the mapping, one in the log's names does not see it.
+
+Every distinct test of every rule of a dataset is kept once, and tests of one
+place share one pass over its values. The single automaton over all the strings
+is not built yet.
+
+What one rule may cost is bounded where it is read: the size of its text, the
+number of values it lists, the tests those come to once encodings and dashes are
+written out, the terms of its condition, the depth of its brackets, and the
+compiled size of each pattern. A rule is written by someone else, and later by
+an agent.
+
 ### 9.2 Graph patterns
 
 Conditions on the behaviour graph, and on its join with Nomos:
@@ -1604,6 +1638,9 @@ Licence: MIT, as the siblings.
    and is not measured.*
 3. **Rules.** Sigma single-event rules, the combined matcher, signals, replay. The
    detection agent, and the corpus of planted attacks.
+   *In progress, in this order. Built: Sigma read as it is written, compiled for
+   a dataset and run over batches of its events; rules kept in packs with the
+   records that test them (9.1).*
 4. **Derived events.** The operators; spans, aggregates and state changes first,
    then sequences and fusion. Sigma correlations. Deviations. The `events`,
    `detections` and `series` feeds, and Horae reading them.
@@ -1693,6 +1730,11 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | What an adversary can make agents cost | A bounded number of runs a day that Helios starts by itself, since whoever sends records chooses the names of datasets and sources. Runs a person asks for are not counted (12.4) | 2026-12-31 |
 | Describing a source | A proposal of its own kind, kept on acceptance as the table `sources`. The agent's figures are kept beside Helios's own counts and never in their place. Owner and Nomos system are left out until Nomos is connected; "belongs in" is advice, since a source's records cannot yet be moved (12.1, 12.3) | 2026-12-31 |
 | How much one OTLP request may become | 64 MiB written out, twice the largest body. A resource is sent once and written into every record under it, so a small request could otherwise be made into a very large one | 2026-12-31 |
+| What a rule is run on | The batch of Arrow columns a record becomes, which is also what a table gives back: one evaluator for what arrives and for replay (9.1, 9.6) | 2026-12-31 |
+| Where a Sigma rule reads a field | The column the pack names for it; else the record itself, by its path, where records are JSON; else the rule is refused for that dataset. A rule in OCSF's names says so by the product `helios`. A rule is never held to what a mapping happened to carry over (9.1) | 2026-12-31 |
+| What of Sigma is not read | Refused with the reason, never ignored: an unknown modifier, a placeholder, a correlation, the old aggregations. A rule that loads and means something else is worse than one that does not load (9.1) | 2026-12-31 |
+| A rule's tests | Records, not events: each is read and mapped as it would be, so a case tests the mapping and the rule together. One it fires on and one it does not are both required (9.1) | 2026-12-31 |
+| Regular expressions in rules | Rust's, which take time in proportion to what they read. Lookaround and backreferences are not offered; a rule using them is refused (9.1) | 2026-12-31 |
 
 ## 19. Prior art and what was taken from it
 

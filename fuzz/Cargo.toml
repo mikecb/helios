@@ -12,6 +12,7 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
+helios-detect = { path = "../crates/helios-detect" }
 helios-ingest = { path = "../crates/helios-ingest" }
 helios-map = { path = "../crates/helios-map" }
 helios-parse = { path = "../crates/helios-parse" }
@@ -116,6 +117,13 @@ bench = false
 [[bin]]
 name = "word_filter"
 path = "fuzz_targets/word_filter.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sigma_rules"
+path = "fuzz_targets/sigma_rules.rs"
 test = false
 doc = false
 bench = false
