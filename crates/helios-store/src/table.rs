@@ -35,9 +35,12 @@ use iceberg_catalog_sql::{
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
 
+use crate::recover::{self, Damaged, SteppedBack};
 use crate::{RECORDS, WAL_SEQ_PROPERTY};
 
 const NAMESPACE: &str = "helios";
+/// The catalog's own name, under which its rows are kept.
+const CATALOG: &str = "helios";
 /// What the table of records was called before there were tables of events.
 const RECORDS_BEFORE: &str = "events";
 
@@ -96,9 +99,17 @@ fn in_a_url(path: &Path) -> Result<String> {
         .replace('#', "%23"))
 }
 
+/// The catalog and the tables in it, as they were found.
+pub struct Opened {
+    pub catalog: Arc<dyn Catalog>,
+    pub tables: Vec<Table>,
+    pub stepped_back: Vec<SteppedBack>,
+    pub damaged: Vec<Damaged>,
+}
+
 /// Opens the catalog and loads every table in it, making the table of records
 /// on first use.
-pub async fn open(dir: &Path) -> Result<(Arc<dyn Catalog>, Vec<Table>)> {
+pub async fn open(dir: &Path, log: Option<&[u64]>) -> Result<Opened> {
     let warehouse = dir.join("warehouse");
     std::fs::create_dir_all(&warehouse)?;
     let db = dir.join("catalog.sqlite");
@@ -118,7 +129,7 @@ pub async fn open(dir: &Path) -> Result<(Arc<dyn Catalog>, Vec<Table>)> {
     ]);
     let catalog = SqlCatalogBuilder::default()
         .with_storage_factory(Arc::new(LocalFsStorageFactory))
-        .load("helios", props)
+        .load(CATALOG, props)
         .await
         .context("opening the catalog")?;
 
@@ -149,16 +160,21 @@ pub async fn open(dir: &Path) -> Result<(Arc<dyn Catalog>, Vec<Table>)> {
                 .context("creating the table of records")?;
         }
     }
-    let mut tables = Vec::new();
-    for ident in catalog.list_tables(&namespace).await? {
-        tables.push(
-            catalog
-                .load_table(&ident)
-                .await
-                .with_context(|| format!("loading the table {}", ident.name()))?,
-        );
+    let mut opened = Opened {
+        tables: Vec::new(),
+        stepped_back: Vec::new(),
+        damaged: Vec::new(),
+        catalog: Arc::new(catalog),
+    };
+    for ident in opened.catalog.list_tables(&namespace).await? {
+        let loaded = recover::load(opened.catalog.as_ref(), CATALOG, &db, &ident, log)
+            .await
+            .with_context(|| format!("loading the table {}", ident.name()))?;
+        opened.tables.push(loaded.table);
+        opened.stepped_back.extend(loaded.stepped_back);
+        opened.damaged.extend(loaded.damaged);
     }
-    Ok((Arc::new(catalog), tables))
+    Ok(opened)
 }
 
 /// The Arrow schema a newly created table of records has.

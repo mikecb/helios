@@ -1,0 +1,323 @@
+//! A commit that did not reach the disk.
+//!
+//! A commit is a row in the catalog that names a metadata file, which names
+//! manifests, which name data files. The catalog syncs its row; Iceberg's
+//! local storage syncs nothing, so Helios syncs the files after the commit
+//! (see `table::sync_commit`). A power cut between the two leaves the catalog
+//! naming files the disk never got.
+//!
+//! Nothing acknowledged is lost by that: the log is not trimmed until the
+//! sync is done, so it still holds the rows. But the table cannot be read.
+//! So when a table is opened, its last commit is checked, and if it is not
+//! all there, the table is stepped back to the newest commit that is. The
+//! log then gives the rows again.
+//!
+//! Stepping back drops a commit, so it is done only when the log can be
+//! shown to hold what the commit covered. If it cannot, the files were
+//! synced once and have gone missing since, which is damage of another kind.
+//! The table is then left exactly as it was and is said to be damaged: it
+//! still takes rows, and a query that needs the missing file fails.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use iceberg::spec::{Manifest, ManifestStatus};
+use iceberg::table::Table;
+use iceberg::{Catalog, TableIdent};
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{ConnectOptions, Row};
+
+use crate::table::{local_path, wal_seq};
+
+/// A table that was stepped back to an earlier commit.
+#[derive(Clone, Debug)]
+pub struct SteppedBack {
+    pub table: String,
+    /// What was wrong with the commit that was dropped.
+    pub why: String,
+    /// The metadata file that was dropped, and the one the table has now.
+    pub from: String,
+    pub to: String,
+}
+
+/// A table left as it was found, with something of its newest commit not
+/// on the disk and no way to make up for it.
+#[derive(Clone, Debug)]
+pub struct Damaged {
+    pub table: String,
+    pub why: String,
+}
+
+/// A table as it was loaded.
+pub struct Loaded {
+    pub table: Table,
+    pub stepped_back: Option<SteppedBack>,
+    pub damaged: Option<Damaged>,
+}
+
+/// How many earlier commits are tried. More than a few not being there is
+/// not a commit that failed to reach the disk.
+const TRIES: usize = 5;
+
+fn there(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+/// What of the table's newest commit is not on the disk, if anything is.
+/// Only that commit is looked at: the ones before it were synced before the
+/// log gave up their rows.
+async fn not_whole(table: &Table) -> Option<String> {
+    let snapshot = table.metadata().current_snapshot()?;
+    let list = snapshot.manifest_list();
+    if !there(&local_path(list)) {
+        return Some(format!("its manifest list {list} is missing or empty"));
+    }
+    let manifests = match table.manifest_list_reader(snapshot).load().await {
+        Ok(manifests) => manifests,
+        Err(e) => return Some(format!("its manifest list {list} cannot be read: {e}")),
+    };
+    for manifest in manifests.entries() {
+        let path = &manifest.manifest_path;
+        if !there(&local_path(path)) {
+            return Some(format!("its manifest {path} is missing or empty"));
+        }
+        if manifest.added_snapshot_id != snapshot.snapshot_id() {
+            continue;
+        }
+        let read = async {
+            let bytes = table.file_io().new_input(path)?.read().await?;
+            Manifest::parse_avro(&bytes)
+        };
+        let manifest = match read.await {
+            Ok(manifest) => manifest,
+            Err(e) => return Some(format!("its manifest {path} cannot be read: {e}")),
+        };
+        for entry in manifest.entries() {
+            if entry.status() != ManifestStatus::Added {
+                continue;
+            }
+            let file = entry.file_path();
+            let wanted = entry.file_size_in_bytes();
+            match std::fs::metadata(local_path(file)) {
+                Ok(m) if m.len() == wanted => {}
+                Ok(m) => {
+                    return Some(format!(
+                        "its data file {file} is {} bytes and was written as {wanted}",
+                        m.len()
+                    ));
+                }
+                Err(_) => return Some(format!("its data file {file} is missing")),
+            }
+        }
+    }
+    None
+}
+
+/// The catalog's row for a table: the metadata file it names.
+struct CatalogRow {
+    db: PathBuf,
+    catalog: String,
+    namespace: String,
+    table: String,
+}
+
+impl CatalogRow {
+    async fn connect(&self) -> Result<sqlx::SqliteConnection> {
+        Ok(SqliteConnectOptions::new()
+            .filename(&self.db)
+            .connect()
+            .await?)
+    }
+
+    async fn location(&self) -> Result<String> {
+        let mut conn = self.connect().await?;
+        let row = sqlx::query(
+            "SELECT metadata_location FROM iceberg_tables \
+             WHERE catalog_name = ? AND table_namespace = ? AND table_name = ?",
+        )
+        .bind(&self.catalog)
+        .bind(&self.namespace)
+        .bind(&self.table)
+        .fetch_one(&mut conn)
+        .await?;
+        Ok(row.try_get(0)?)
+    }
+
+    /// Points the row at `to` if it points at `from`.
+    async fn swap(&self, from: &str, to: &str) -> Result<()> {
+        let mut conn = self.connect().await?;
+        let done = sqlx::query(
+            "UPDATE iceberg_tables \
+             SET metadata_location = ?, previous_metadata_location = NULL \
+             WHERE catalog_name = ? AND table_namespace = ? AND table_name = ? \
+               AND metadata_location = ?",
+        )
+        .bind(to)
+        .bind(&self.catalog)
+        .bind(&self.namespace)
+        .bind(&self.table)
+        .bind(from)
+        .execute(&mut conn)
+        .await?;
+        if done.rows_affected() != 1 {
+            bail!(
+                "the catalog's row for the table {} changed meanwhile",
+                self.table
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The number a metadata file's name begins with: `00012-<uuid>.metadata.json`.
+fn version(name: &str) -> Option<u64> {
+    name.strip_suffix(".metadata.json")?
+        .split_once('-')?
+        .0
+        .parse()
+        .ok()
+}
+
+/// The table's metadata files from before `current`, newest first, named as
+/// the catalog names them.
+fn earlier(current: &str) -> Result<Vec<String>> {
+    let (dir, name) = current
+        .rsplit_once('/')
+        .with_context(|| format!("{current} is not a path"))?;
+    let newest = version(name).with_context(|| format!("{current} is not a metadata file"))?;
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(local_path(dir))? {
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        match version(&name) {
+            Some(v) if v < newest && there(&entry.path()) => found.push((v, name)),
+            _ => {}
+        }
+    }
+    found.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(found
+        .into_iter()
+        .map(|(_, name)| format!("{dir}/{name}"))
+        .collect())
+}
+
+/// Loads a table, stepping it back if its newest commit did not reach the
+/// disk and the log can make up for it.
+///
+/// `log` is the numbers of the segments the log still holds, in order, or
+/// `None` where the caller has no log to make up for anything.
+///
+/// A table that is not stepped back is loaded as it is and said to be
+/// damaged, if it can be loaded at all; if not even its metadata can be
+/// read, that is an error.
+pub async fn load(
+    catalog: &dyn Catalog,
+    catalog_name: &str,
+    db: &Path,
+    ident: &TableIdent,
+    log: Option<&[u64]>,
+) -> Result<Loaded> {
+    let name = ident.name();
+    let row = CatalogRow {
+        db: db.to_path_buf(),
+        catalog: catalog_name.to_string(),
+        namespace: ident.namespace().join("."),
+        table: name.to_string(),
+    };
+    let lost = row.location().await.context("reading the catalog")?;
+    // What the commit that is not whole says it holds of the log, if that
+    // much of it can be read.
+    let (why, lost_covers, as_found) = match catalog.load_table(ident).await {
+        Ok(table) => match not_whole(&table).await {
+            None => {
+                return Ok(Loaded {
+                    table,
+                    stepped_back: None,
+                    damaged: None,
+                });
+            }
+            Some(why) => (why, Some(wal_seq(&table)), Some(table)),
+        },
+        Err(e) => {
+            // Only a metadata file that is not there, or is cut short, is a
+            // commit that did not reach the disk. Anything else is not for
+            // this to mend.
+            let whole = std::fs::read(local_path(&lost))
+                .is_ok_and(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).is_ok());
+            if whole {
+                return Err(e.into());
+            }
+            (
+                format!("its metadata file {lost} is missing or cut short"),
+                None,
+                None,
+            )
+        }
+    };
+    // What is done where the table is not stepped back.
+    let left = |refused: String| match as_found {
+        Some(table) => Ok(Loaded {
+            table,
+            stepped_back: None,
+            damaged: Some(Damaged {
+                table: name.to_string(),
+                why: format!("{why}, and it was not stepped back: {refused}"),
+            }),
+        }),
+        None => Err(anyhow::anyhow!(
+            "the newest commit to the table {name} is not all on the disk ({why}), and it was \
+             not stepped back: {refused}. Nothing has been changed"
+        )),
+    };
+    let Some(held) = log else {
+        return left("there is no log here to give its rows again".to_string());
+    };
+
+    let mut at = lost.clone();
+    let mut refused = format!("no earlier commit that is whole was found beside {lost}");
+    for candidate in earlier(&lost)?.into_iter().take(TRIES) {
+        row.swap(&at, &candidate).await?;
+        at = candidate.clone();
+        let Ok(table) = catalog.load_table(ident).await else {
+            continue;
+        };
+        if not_whole(&table).await.is_some() {
+            continue;
+        }
+        // The rows of what is dropped are those of the segments after what
+        // this commit covers. They can be had again if the log has not been
+        // trimmed past there, which it is only once a commit is synced; or
+        // if the commit dropped covered no more of the log than this one.
+        let covers = wal_seq(&table);
+        let next = covers.unwrap_or(0) + 1;
+        let made_up =
+            lost_covers == Some(covers) || held.first().is_some_and(|oldest| *oldest <= next);
+        if !made_up {
+            refused = format!(
+                "the commit before it covers the log to segment {} and the log now begins at {}, \
+                 so the rows between were synced once and their files have gone since",
+                covers.unwrap_or(0),
+                held.first()
+                    .map_or("nothing".to_string(), |oldest| oldest.to_string()),
+            );
+            break;
+        }
+        return Ok(Loaded {
+            table,
+            stepped_back: Some(SteppedBack {
+                table: name.to_string(),
+                why,
+                from: lost,
+                to: candidate,
+            }),
+            damaged: None,
+        });
+    }
+    // Leave it exactly as it was found.
+    if at != lost {
+        row.swap(&at, &lost).await?;
+    }
+    left(refused)
+}

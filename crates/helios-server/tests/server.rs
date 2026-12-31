@@ -816,6 +816,11 @@ async fn a_pack_waits_while_the_log_cannot_be_emptied_and_records_are_still_take
     let stats = client.stats().await;
     assert_eq!(stats["datasets"], serde_json::json!({}));
     assert_eq!(stats["flush_failures"], 1);
+    // The file the first flush committed is gone with the directory, and
+    // the log, trimmed after that flush, cannot give it again. Helios says
+    // so and goes on.
+    assert_eq!(stats["damaged_tables"], 1);
+    assert_eq!(stats["stepped_back"], 0);
     client.syslog(&server, &[ACCEPTED]).await;
     for _ in 0..200 {
         if client.stats().await["buffered_rows"] == 2 {
@@ -1404,5 +1409,93 @@ async fn snapshots_are_expired_while_helios_runs_and_nothing_queried_changes() {
     client.wait_for_counts(7, 6).await;
     assert_eq!(server.tidy().await.unwrap().snapshots, 1);
     client.wait_for_counts(7, 6).await;
+    server.shutdown().await.unwrap();
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// The newest metadata file of the table in `dir`.
+fn newest_metadata(dir: &Path) -> std::path::PathBuf {
+    let mut found: Vec<_> = std::fs::read_dir(dir.join("metadata"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.to_str().unwrap().ends_with(".metadata.json"))
+        .collect();
+    found.sort();
+    found.pop().unwrap()
+}
+
+#[tokio::test]
+async fn a_power_cut_between_a_commit_and_its_sync_loses_nothing_and_duplicates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = tempfile::tempdir().unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    let line = |n: u32| {
+        format!(
+            "<38>Dec 30 12:00:{n:02} web-1 sshd[77]: Failed password for root \
+             from 203.0.113.{n} port 4242 ssh2"
+        )
+    };
+    client.syslog(&server, &[&line(1)]).await;
+    client.lines("other", &[r#"{"n":1}"#]).await;
+    client.wait_for_counts(1, 1).await;
+    server.flush().await.unwrap();
+
+    client.syslog(&server, &[&line(2), &line(3)]).await;
+    client.lines("other", &[r#"{"n":2}"#]).await;
+    client.wait_for_counts(3, 2).await;
+    // The log as it is before the commit that is about to be lost. A real
+    // power cut leaves it so: it is trimmed only after the sync.
+    let wal = dir.path().join("wal");
+    copy_dir(&wal, kept.path());
+    server.flush().await.unwrap();
+    server.abort();
+
+    // The cut: the log was never trimmed, and of the second commit to each
+    // table the metadata of one and the data of the other never got out.
+    std::fs::remove_dir_all(&wal).unwrap();
+    copy_dir(kept.path(), &wal);
+    let tables = dir.path().join("warehouse").join("helios");
+    std::fs::write(newest_metadata(&tables.join("sshd")), b"").unwrap();
+    let mut data: Vec<_> = std::fs::read_dir(tables.join("records").join("data"))
+        .unwrap()
+        .flat_map(|hour| std::fs::read_dir(hour.unwrap().path()).unwrap())
+        .map(|file| file.unwrap())
+        .collect();
+    data.sort_by_key(|file| file.metadata().unwrap().modified().unwrap());
+    std::fs::remove_file(data.pop().unwrap().path()).unwrap();
+
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    client.wait_for_counts(3, 2).await;
+    let stats = client.stats().await;
+    assert_eq!(stats["stepped_back"], 2);
+    let ips = client
+        .query("SELECT src_endpoint.ip AS ip FROM sshd ORDER BY ip")
+        .await;
+    let ips: Vec<&str> = ips.iter().map(|r| r["ip"].as_str().unwrap()).collect();
+    assert_eq!(ips, ["203.0.113.1", "203.0.113.2", "203.0.113.3"]);
+    let raw = client.query("SELECT raw FROM records ORDER BY raw").await;
+    assert_eq!(raw.len(), 2);
+    assert_eq!(raw[1]["raw"], r#"{"n":2}"#);
+
+    // And once more, from the disk alone.
+    server.shutdown().await.unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    client.wait_for_counts(3, 2).await;
+    assert_eq!(client.stats().await["stepped_back"], 0);
     server.shutdown().await.unwrap();
 }

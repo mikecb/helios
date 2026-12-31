@@ -13,6 +13,7 @@ mod route;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -139,11 +140,30 @@ pub async fn start(config: Config) -> Result<Running> {
         );
     }
 
+    // The log first: what it still holds says whether a commit that did not
+    // reach the disk can be made up for.
+    let wal_dir = config.data_dir.join("wal");
+    let wal = tokio::task::spawn_blocking(move || Wal::open(wal_dir)).await??;
+    let held = {
+        let wal = wal.clone();
+        tokio::task::spawn_blocking(move || wal.segments()).await??
+    };
     let store = Arc::new(
-        Store::open(&config.data_dir)
+        Store::open_with_log(&config.data_dir, &held)
             .await
             .context("opening the store")?,
     );
+    let stats = ServerStats::default();
+    for back in store.stepped_back() {
+        stats.stepped_back.fetch_add(1, Ordering::Relaxed);
+        tracing::error!(
+            table = back.table,
+            why = back.why,
+            from = back.from,
+            to = back.to,
+            "a commit had not reached the disk when Helios stopped; the table is back at the one before it, and the log gives its rows again"
+        );
+    }
     let wanted = match config.packs.clone() {
         Some(dir) => tokio::task::spawn_blocking(move || route::load_packs(&dir))
             .await?
@@ -152,16 +172,22 @@ pub async fn start(config: Config) -> Result<Running> {
     };
     // First the tables there are, each taking what it took: the log is
     // replayed by the routes its records were first sent by.
+    for damaged in store.damaged() {
+        stats.damaged_tables.fetch_add(1, Ordering::Relaxed);
+        tracing::error!(
+            table = damaged.table,
+            why = damaged.why,
+            "a table has files missing that the log cannot give again; it is left as it is, takes rows as before, and a query that needs what is missing will fail"
+        );
+    }
     let routes = route::of_tables(&store, &wanted).await?;
     let ocsf = helios_ocsf::schema(helios_ocsf::CURRENT).context("the current OCSF")?;
-    let wal_dir = config.data_dir.join("wal");
-    let wal = tokio::task::spawn_blocking(move || Wal::open(wal_dir)).await??;
     let core = Arc::new(process::Core {
         store,
         routes: RwLock::new(Arc::new(routes)),
         every_event: helios_map::Columns::base(ocsf).fields(),
         wal,
-        stats: ServerStats::default(),
+        stats,
         time_bounds: config.time_bounds,
         flush_bytes: config.flush_bytes,
         flush_now: Notify::new(),

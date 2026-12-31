@@ -27,6 +27,10 @@ pub struct ServerStats {
     pub parse_errors: AtomicU64,
     pub replayed_segments: AtomicU64,
     pub damaged_segments: AtomicU64,
+    /// Tables stepped back at start to a commit that is all on the disk.
+    pub stepped_back: AtomicU64,
+    /// Tables found at start with files missing, and left as they were.
+    pub damaged_tables: AtomicU64,
     pub flushes: AtomicU64,
     pub flush_failures: AtomicU64,
     pub flushed_rows: AtomicU64,
