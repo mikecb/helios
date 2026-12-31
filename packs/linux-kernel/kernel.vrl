@@ -1,0 +1,170 @@
+# The Linux kernel's messages, as syslog carries them.
+#
+# The one kind read here is netfilter's LOG: a firewall rule saying it saw a
+# packet. That is how a UniFi gateway reports its firewall when its logs are
+# sent to a syslog server, how ufw reports, and what a hand-written
+# `-j LOG --log-prefix` makes:
+#
+#   [WAN_LOCAL-default-D]IN=eth8 OUT= MAC=… SRC=203.0.113.9 DST=192.0.2.4 … PROTO=TCP SPT=44321 DPT=22 … SYN URGP=0
+#
+# Everything from `IN=` on is written by the kernel from the packet's own
+# headers: addresses and numbers, no text of the sender's choosing. What
+# comes before is the rule's prefix, written by whoever wrote the rule. The
+# kernel does not say what the rule then did with the packet. A prefix says
+# so only by its author's convention, and two conventions are read: UniFi's
+# (a rule set, a rule, and A, D or R) and ufw's.
+#
+# Any other kernel message is kept as a Base Event with its text.
+
+message = string(.record.message) ?? ""
+.message = del(.record.message)
+.metadata.product.name = "Linux kernel"
+.device.hostname = del(.record.host)
+del(.record.app)
+
+# An optional time since boot, the rule's prefix, then the packet. If the
+# packet was an ICMP error, the packet that caused it follows in brackets,
+# with the same names: it is cut off first and kept beside.
+line, err = parse_regex(message, r'^(?:\[\s*\d+\.\d+\]\s*)?(?P<prefix>.*?)\s*IN=(?P<in>\S*) OUT=(?P<out>\S*) (?:PHYSIN=(?P<physin>\S*) )?(?:PHYSOUT=(?P<physout>\S*) )?(?:MAC=(?P<mac>\S*) )?(?P<packet>[^\[]*)(?P<inner>\[.*)?$')
+if err != null {
+    .class_uid = 0
+    .severity_id = 0
+} else {
+    .class_uid = 4001
+    .activity_id = 6
+    .severity_id = 1
+    .metadata.product.feature.name = "netfilter"
+
+    # The kernel wrote these from the packet. A line that only claims to be
+    # the kernel's can hold anything, so each is checked, and what is not
+    # what it should be stays where it was, in `unmapped`.
+    packet = parse_key_value(line.packet, key_value_delimiter: "=", field_delimiter: " ", accept_standalone_key: true) ?? {}
+    if is_ipv4(string(packet.SRC) ?? "") || is_ipv6(string(packet.SRC) ?? "") {
+        .src_endpoint.ip = del(packet.SRC)
+    }
+    if is_ipv4(string(packet.DST) ?? "") || is_ipv6(string(packet.DST) ?? "") {
+        .dst_endpoint.ip = del(packet.DST)
+    }
+    port = parse_int(packet.SPT) ?? -1
+    if port >= 0 && port <= 65535 {
+        .src_endpoint.port = port
+        del(packet.SPT)
+    }
+    port = parse_int(packet.DPT) ?? -1
+    if port >= 0 && port <= 65535 {
+        .dst_endpoint.port = port
+        del(packet.DPT)
+    }
+    if line.in != "" {
+        .src_endpoint.interface_name = line.in
+    }
+    if line.out != "" {
+        .dst_endpoint.interface_name = line.out
+    }
+    # The kernel writes the Ethernet header whole: to, from, and the type.
+    mac, err = parse_regex(string(line.mac) ?? "", r'^(?P<dst>(?:[0-9a-f]{2}:){5}[0-9a-f]{2}):(?P<src>(?:[0-9a-f]{2}:){5}[0-9a-f]{2}):')
+    if err == null {
+        .dst_endpoint.mac = mac.dst
+        .src_endpoint.mac = mac.src
+    } else if line.mac != null && line.mac != "" {
+        packet.MAC = line.mac
+    }
+    if line.physin != null {
+        packet.PHYSIN = line.physin
+    }
+    if line.physout != null {
+        packet.PHYSOUT = line.physout
+    }
+
+    # In by one interface and out by none: it was for the firewall itself.
+    # Out and not in: the firewall sent it. Both: it was passing through, and
+    # which way is in is not something the line says.
+    if line.in != "" && line.out == "" {
+        .connection_info.direction_id = 1
+    } else if line.in == "" && line.out != "" {
+        .connection_info.direction_id = 2
+    } else {
+        .connection_info.direction_id = 0
+    }
+
+    protocol = string(packet.PROTO) ?? ""
+    number = parse_int(protocol) ?? -1
+    if number >= 0 && number <= 255 {
+        .connection_info.protocol_num = number
+        del(packet.PROTO)
+    } else if protocol == "TCP" {
+        .connection_info.protocol_num = 6
+    } else if protocol == "UDP" {
+        .connection_info.protocol_num = 17
+    } else if protocol == "ICMP" {
+        .connection_info.protocol_num = 1
+    } else if protocol == "ICMPv6" {
+        .connection_info.protocol_num = 58
+    }
+    if .connection_info.protocol_num != null && number < 0 {
+        .connection_info.protocol_name = downcase(protocol)
+        del(packet.PROTO)
+    }
+    if protocol == "TCP" {
+        flags = 0
+        if packet.FIN == true { flags = flags + 1; del(packet.FIN) }
+        if packet.SYN == true { flags = flags + 2; del(packet.SYN) }
+        if packet.RST == true { flags = flags + 4; del(packet.RST) }
+        if packet.PSH == true { flags = flags + 8; del(packet.PSH) }
+        if packet.ACK == true { flags = flags + 16; del(packet.ACK) }
+        if packet.URG == true { flags = flags + 32; del(packet.URG) }
+        .connection_info.tcp_flags = flags
+    }
+    .traffic.packets = 1
+    # UDP writes a second LEN, its own. The first is the packet's.
+    length = packet.LEN
+    if is_array(length) {
+        length = get(length, [0]) ?? null
+    }
+    length = parse_int(length) ?? -1
+    if length >= 0 {
+        .traffic.bytes = length
+        del(packet.LEN)
+    }
+
+    # What the rule did, where its prefix says.
+    prefix = strip_whitespace(string(line.prefix) ?? "")
+    if (m, err = parse_regex(prefix, r'^\[(?P<name>[^\]]*-(?P<did>[ADR])(?:-\d+)?)\]$'); err == null) {
+        .firewall_rule.name = m.name
+        if m.did == "A" {
+            .action_id = 1
+            .disposition_id = 1
+        } else if m.did == "D" {
+            .action_id = 2
+            .disposition_id = 6
+        } else {
+            .action_id = 2
+            .disposition_id = 25
+        }
+    } else if (m, err = parse_regex(prefix, r'^\[(?P<name>UFW (?P<did>[A-Z ]+))\]$'); err == null) {
+        .firewall_rule.name = m.name
+        if m.did == "ALLOW" {
+            .action_id = 1
+            .disposition_id = 1
+        } else if m.did == "BLOCK" || m.did == "LIMIT BLOCK" {
+            .action_id = 2
+            .disposition_id = 6
+        } else if m.did == "AUDIT" || m.did == "AUDIT INVALID" {
+            .action_id = 3
+            .disposition_id = 17
+        } else {
+            .action_id = 0
+        }
+    } else {
+        .action_id = 0
+        if prefix != "" {
+            .firewall_rule.name = prefix
+        }
+    }
+
+    # The rest of the header, and the packet an ICMP error was about.
+    .record.packet = packet
+    if line.inner != null {
+        .record.inner = line.inner
+    }
+}

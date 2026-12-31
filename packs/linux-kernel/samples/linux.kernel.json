@@ -1,0 +1,587 @@
+[
+  {
+    "name": "a UniFi gateway drops a packet sent to itself from outside",
+    "record": "<4>Dec 31 03:00:02 UDM-Pro kernel: [WAN_LOCAL-default-D]IN=eth8 OUT= MAC=74:ac:b9:00:00:01:00:1c:73:00:00:99:08:00 SRC=203.0.113.9 DST=192.0.2.4 LEN=44 TOS=0x00 PREC=0x00 TTL=242 ID=54321 PROTO=TCP SPT=44321 DPT=22 WINDOW=1024 RES=0x00 SYN URGP=0",
+    "event": {
+      "action_id": 2,
+      "activity_id": 6,
+      "activity_name": "Traffic",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "Network Activity",
+      "class_uid": 4001,
+      "connection_info": {
+        "direction_id": 1,
+        "protocol_name": "tcp",
+        "protocol_num": 6,
+        "tcp_flags": 2
+      },
+      "device": {
+        "hostname": "UDM-Pro"
+      },
+      "disposition_id": 6,
+      "dst_endpoint": {
+        "ip": "192.0.2.4",
+        "mac": "74:ac:b9:00:00:01",
+        "port": 22
+      },
+      "firewall_rule": {
+        "name": "WAN_LOCAL-default-D"
+      },
+      "message": "[WAN_LOCAL-default-D]IN=eth8 OUT= MAC=74:ac:b9:00:00:01:00:1c:73:00:00:99:08:00 SRC=203.0.113.9 DST=192.0.2.4 LEN=44 TOS=0x00 PREC=0x00 TTL=242 ID=54321 PROTO=TCP SPT=44321 DPT=22 WINDOW=1024 RES=0x00 SYN URGP=0",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "feature": {
+            "name": "netfilter"
+          },
+          "name": "Linux kernel"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "interface_name": "eth8",
+        "ip": "203.0.113.9",
+        "mac": "00:1c:73:00:00:99",
+        "port": 44321
+      },
+      "time": "2025-12-31T03:00:02Z",
+      "traffic": {
+        "bytes": 44,
+        "packets": 1
+      },
+      "type_name": "Network Activity: Traffic",
+      "type_uid": 400106,
+      "unmapped": {
+        "facility": 0,
+        "packet": {
+          "ID": "54321",
+          "PREC": "0x00",
+          "RES": "0x00",
+          "TOS": "0x00",
+          "TTL": "242",
+          "URGP": "0",
+          "WINDOW": "1024"
+        },
+        "severity": 4
+      }
+    }
+  },
+  {
+    "name": "a UniFi gateway lets a packet through from one network to another",
+    "record": "<4>Dec 31 03:00:03 UDM-Pro kernel: [LAN_IN-2001-A]IN=br20 OUT=br0 MAC=74:ac:b9:00:00:02:d8:3a:dd:00:00:42:08:00 SRC=10.0.20.14 DST=10.0.0.5 LEN=60 TOS=0x00 PREC=0x00 TTL=63 ID=8812 DF PROTO=TCP SPT=51514 DPT=8123 WINDOW=64240 RES=0x00 SYN URGP=0",
+    "event": {
+      "action_id": 1,
+      "activity_id": 6,
+      "activity_name": "Traffic",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "Network Activity",
+      "class_uid": 4001,
+      "connection_info": {
+        "direction_id": 0,
+        "protocol_name": "tcp",
+        "protocol_num": 6,
+        "tcp_flags": 2
+      },
+      "device": {
+        "hostname": "UDM-Pro"
+      },
+      "disposition_id": 1,
+      "dst_endpoint": {
+        "interface_name": "br0",
+        "ip": "10.0.0.5",
+        "mac": "74:ac:b9:00:00:02",
+        "port": 8123
+      },
+      "firewall_rule": {
+        "name": "LAN_IN-2001-A"
+      },
+      "message": "[LAN_IN-2001-A]IN=br20 OUT=br0 MAC=74:ac:b9:00:00:02:d8:3a:dd:00:00:42:08:00 SRC=10.0.20.14 DST=10.0.0.5 LEN=60 TOS=0x00 PREC=0x00 TTL=63 ID=8812 DF PROTO=TCP SPT=51514 DPT=8123 WINDOW=64240 RES=0x00 SYN URGP=0",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "feature": {
+            "name": "netfilter"
+          },
+          "name": "Linux kernel"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "interface_name": "br20",
+        "ip": "10.0.20.14",
+        "mac": "d8:3a:dd:00:00:42",
+        "port": 51514
+      },
+      "time": "2025-12-31T03:00:03Z",
+      "traffic": {
+        "bytes": 60,
+        "packets": 1
+      },
+      "type_name": "Network Activity: Traffic",
+      "type_uid": 400106,
+      "unmapped": {
+        "facility": 0,
+        "packet": {
+          "DF": true,
+          "ID": "8812",
+          "PREC": "0x00",
+          "RES": "0x00",
+          "TOS": "0x00",
+          "TTL": "63",
+          "URGP": "0",
+          "WINDOW": "64240"
+        },
+        "severity": 4
+      }
+    }
+  },
+  {
+    "name": "a rule that rejects, with the rule's number after what it did",
+    "record": "<4>Dec 31 03:00:04 UDM-Pro kernel: [IOT_LAN-R-10003]IN=br30 OUT=br0 MAC=74:ac:b9:00:00:03:a4:cf:12:00:00:07:08:00 SRC=10.0.30.50 DST=10.0.0.2 LEN=76 TOS=0x00 PREC=0x00 TTL=63 ID=40021 DF PROTO=UDP SPT=5353 DPT=5353 LEN=56",
+    "event": {
+      "action_id": 2,
+      "activity_id": 6,
+      "activity_name": "Traffic",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "Network Activity",
+      "class_uid": 4001,
+      "connection_info": {
+        "direction_id": 0,
+        "protocol_name": "udp",
+        "protocol_num": 17
+      },
+      "device": {
+        "hostname": "UDM-Pro"
+      },
+      "disposition_id": 25,
+      "dst_endpoint": {
+        "interface_name": "br0",
+        "ip": "10.0.0.2",
+        "mac": "74:ac:b9:00:00:03",
+        "port": 5353
+      },
+      "firewall_rule": {
+        "name": "IOT_LAN-R-10003"
+      },
+      "message": "[IOT_LAN-R-10003]IN=br30 OUT=br0 MAC=74:ac:b9:00:00:03:a4:cf:12:00:00:07:08:00 SRC=10.0.30.50 DST=10.0.0.2 LEN=76 TOS=0x00 PREC=0x00 TTL=63 ID=40021 DF PROTO=UDP SPT=5353 DPT=5353 LEN=56",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "feature": {
+            "name": "netfilter"
+          },
+          "name": "Linux kernel"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "interface_name": "br30",
+        "ip": "10.0.30.50",
+        "mac": "a4:cf:12:00:00:07",
+        "port": 5353
+      },
+      "time": "2025-12-31T03:00:04Z",
+      "traffic": {
+        "bytes": 76,
+        "packets": 1
+      },
+      "type_name": "Network Activity: Traffic",
+      "type_uid": 400106,
+      "unmapped": {
+        "facility": 0,
+        "packet": {
+          "DF": true,
+          "ID": "40021",
+          "PREC": "0x00",
+          "TOS": "0x00",
+          "TTL": "63"
+        },
+        "severity": 4
+      }
+    }
+  },
+  {
+    "name": "ufw blocks a packet, with the time since boot before it",
+    "record": "<4>Dec 31 03:00:05 web-1 kernel: [1234567.891011] [UFW BLOCK] IN=eth0 OUT= MAC=52:54:00:00:00:01:52:54:00:00:00:fe:08:00 SRC=198.51.100.77 DST=192.0.2.10 LEN=40 TOS=0x00 PREC=0x00 TTL=238 ID=1337 PROTO=TCP SPT=59123 DPT=3389 WINDOW=1024 RES=0x00 SYN URGP=0",
+    "event": {
+      "action_id": 2,
+      "activity_id": 6,
+      "activity_name": "Traffic",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "Network Activity",
+      "class_uid": 4001,
+      "connection_info": {
+        "direction_id": 1,
+        "protocol_name": "tcp",
+        "protocol_num": 6,
+        "tcp_flags": 2
+      },
+      "device": {
+        "hostname": "web-1"
+      },
+      "disposition_id": 6,
+      "dst_endpoint": {
+        "ip": "192.0.2.10",
+        "mac": "52:54:00:00:00:01",
+        "port": 3389
+      },
+      "firewall_rule": {
+        "name": "UFW BLOCK"
+      },
+      "message": "[1234567.891011] [UFW BLOCK] IN=eth0 OUT= MAC=52:54:00:00:00:01:52:54:00:00:00:fe:08:00 SRC=198.51.100.77 DST=192.0.2.10 LEN=40 TOS=0x00 PREC=0x00 TTL=238 ID=1337 PROTO=TCP SPT=59123 DPT=3389 WINDOW=1024 RES=0x00 SYN URGP=0",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "feature": {
+            "name": "netfilter"
+          },
+          "name": "Linux kernel"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "interface_name": "eth0",
+        "ip": "198.51.100.77",
+        "mac": "52:54:00:00:00:fe",
+        "port": 59123
+      },
+      "time": "2025-12-31T03:00:05Z",
+      "traffic": {
+        "bytes": 40,
+        "packets": 1
+      },
+      "type_name": "Network Activity: Traffic",
+      "type_uid": 400106,
+      "unmapped": {
+        "facility": 0,
+        "packet": {
+          "ID": "1337",
+          "PREC": "0x00",
+          "RES": "0x00",
+          "TOS": "0x00",
+          "TTL": "238",
+          "URGP": "0",
+          "WINDOW": "1024"
+        },
+        "severity": 4
+      }
+    }
+  },
+  {
+    "name": "a ping over IPv6, which has no ports",
+    "record": "<4>Dec 31 03:00:06 web-1 kernel: [UFW AUDIT] IN=eth0 OUT= MAC=52:54:00:00:00:01:52:54:00:00:00:fe:86:dd SRC=2001:0db8:0000:0000:0000:0000:0000:0009 DST=2001:0db8:0000:0000:0000:0000:0000:0010 LEN=104 TC=0 HOPLIMIT=57 FLOWLBL=0 PROTO=ICMPv6 TYPE=128 CODE=0 ID=7 SEQ=1",
+    "event": {
+      "action_id": 3,
+      "activity_id": 6,
+      "activity_name": "Traffic",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "Network Activity",
+      "class_uid": 4001,
+      "connection_info": {
+        "direction_id": 1,
+        "protocol_name": "icmpv6",
+        "protocol_num": 58
+      },
+      "device": {
+        "hostname": "web-1"
+      },
+      "disposition_id": 17,
+      "dst_endpoint": {
+        "ip": "2001:0db8:0000:0000:0000:0000:0000:0010",
+        "mac": "52:54:00:00:00:01"
+      },
+      "firewall_rule": {
+        "name": "UFW AUDIT"
+      },
+      "message": "[UFW AUDIT] IN=eth0 OUT= MAC=52:54:00:00:00:01:52:54:00:00:00:fe:86:dd SRC=2001:0db8:0000:0000:0000:0000:0000:0009 DST=2001:0db8:0000:0000:0000:0000:0000:0010 LEN=104 TC=0 HOPLIMIT=57 FLOWLBL=0 PROTO=ICMPv6 TYPE=128 CODE=0 ID=7 SEQ=1",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "feature": {
+            "name": "netfilter"
+          },
+          "name": "Linux kernel"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "interface_name": "eth0",
+        "ip": "2001:0db8:0000:0000:0000:0000:0000:0009",
+        "mac": "52:54:00:00:00:fe"
+      },
+      "time": "2025-12-31T03:00:06Z",
+      "traffic": {
+        "bytes": 104,
+        "packets": 1
+      },
+      "type_name": "Network Activity: Traffic",
+      "type_uid": 400106,
+      "unmapped": {
+        "facility": 0,
+        "packet": {
+          "CODE": "0",
+          "FLOWLBL": "0",
+          "HOPLIMIT": "57",
+          "ID": "7",
+          "SEQ": "1",
+          "TC": "0",
+          "TYPE": "128"
+        },
+        "severity": 4
+      }
+    }
+  },
+  {
+    "name": "the firewall's own packet going out, a prefix that follows no convention, and a protocol given as a number",
+    "record": "<4>Dec 31 03:00:07 gw kernel: vpn-out: IN= OUT=wg0 SRC=10.8.0.1 DST=10.8.0.2 LEN=88 TOS=0x00 PREC=0x00 TTL=64 ID=0 DF PROTO=47",
+    "event": {
+      "action_id": 0,
+      "activity_id": 6,
+      "activity_name": "Traffic",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "Network Activity",
+      "class_uid": 4001,
+      "connection_info": {
+        "direction_id": 2,
+        "protocol_num": 47
+      },
+      "device": {
+        "hostname": "gw"
+      },
+      "dst_endpoint": {
+        "interface_name": "wg0",
+        "ip": "10.8.0.2"
+      },
+      "firewall_rule": {
+        "name": "vpn-out:"
+      },
+      "message": "vpn-out: IN= OUT=wg0 SRC=10.8.0.1 DST=10.8.0.2 LEN=88 TOS=0x00 PREC=0x00 TTL=64 ID=0 DF PROTO=47",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "feature": {
+            "name": "netfilter"
+          },
+          "name": "Linux kernel"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "10.8.0.1"
+      },
+      "time": "2025-12-31T03:00:07Z",
+      "traffic": {
+        "bytes": 88,
+        "packets": 1
+      },
+      "type_name": "Network Activity: Traffic",
+      "type_uid": 400106,
+      "unmapped": {
+        "facility": 0,
+        "packet": {
+          "DF": true,
+          "ID": "0",
+          "PREC": "0x00",
+          "TOS": "0x00",
+          "TTL": "64"
+        },
+        "severity": 4
+      }
+    }
+  },
+  {
+    "name": "an ICMP error carries the packet it is about, with addresses of its own: they are kept beside and are not the event's",
+    "record": "<4>Dec 31 03:00:08 UDM-Pro kernel: [WAN_LOCAL-default-D]IN=eth8 OUT= MAC=74:ac:b9:00:00:01:00:1c:73:00:00:99:08:00 SRC=203.0.113.200 DST=192.0.2.4 LEN=72 TOS=0x00 PREC=0x00 TTL=51 ID=4411 PROTO=ICMP TYPE=3 CODE=3 [SRC=192.0.2.4 DST=10.0.0.1 LEN=44 TOS=0x00 PREC=0x00 TTL=40 ID=1 PROTO=UDP SPT=53 DPT=40000 LEN=24 ]",
+    "event": {
+      "action_id": 2,
+      "activity_id": 6,
+      "activity_name": "Traffic",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "Network Activity",
+      "class_uid": 4001,
+      "connection_info": {
+        "direction_id": 1,
+        "protocol_name": "icmp",
+        "protocol_num": 1
+      },
+      "device": {
+        "hostname": "UDM-Pro"
+      },
+      "disposition_id": 6,
+      "dst_endpoint": {
+        "ip": "192.0.2.4",
+        "mac": "74:ac:b9:00:00:01"
+      },
+      "firewall_rule": {
+        "name": "WAN_LOCAL-default-D"
+      },
+      "message": "[WAN_LOCAL-default-D]IN=eth8 OUT= MAC=74:ac:b9:00:00:01:00:1c:73:00:00:99:08:00 SRC=203.0.113.200 DST=192.0.2.4 LEN=72 TOS=0x00 PREC=0x00 TTL=51 ID=4411 PROTO=ICMP TYPE=3 CODE=3 [SRC=192.0.2.4 DST=10.0.0.1 LEN=44 TOS=0x00 PREC=0x00 TTL=40 ID=1 PROTO=UDP SPT=53 DPT=40000 LEN=24 ]",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "feature": {
+            "name": "netfilter"
+          },
+          "name": "Linux kernel"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "interface_name": "eth8",
+        "ip": "203.0.113.200",
+        "mac": "00:1c:73:00:00:99"
+      },
+      "time": "2025-12-31T03:00:08Z",
+      "traffic": {
+        "bytes": 72,
+        "packets": 1
+      },
+      "type_name": "Network Activity: Traffic",
+      "type_uid": 400106,
+      "unmapped": {
+        "facility": 0,
+        "inner": "[SRC=192.0.2.4 DST=10.0.0.1 LEN=44 TOS=0x00 PREC=0x00 TTL=40 ID=1 PROTO=UDP SPT=53 DPT=40000 LEN=24 ]",
+        "packet": {
+          "CODE": "3",
+          "ID": "4411",
+          "PREC": "0x00",
+          "TOS": "0x00",
+          "TTL": "51",
+          "TYPE": "3"
+        },
+        "severity": 4
+      }
+    }
+  },
+  {
+    "name": "a kernel message that is not about a packet",
+    "record": "<6>Dec 31 03:00:09 web-1 kernel: [1234570.000001] EXT4-fs (sda1): mounted filesystem with ordered data mode",
+    "event": {
+      "activity_id": 0,
+      "activity_name": "Unknown",
+      "category_name": "",
+      "category_uid": 0,
+      "class_name": "Base Event",
+      "class_uid": 0,
+      "device": {
+        "hostname": "web-1"
+      },
+      "message": "[1234570.000001] EXT4-fs (sda1): mounted filesystem with ordered data mode",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "Linux kernel"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Unknown",
+      "severity_id": 0,
+      "time": "2025-12-31T03:00:09Z",
+      "type_name": "Base Event: Unknown",
+      "type_uid": 0,
+      "unmapped": {
+        "facility": 0,
+        "severity": 6
+      }
+    }
+  },
+  {
+    "name": "a line that only claims to come from the kernel and to name a packet",
+    "record": "<4>Dec 31 03:00:10 laptop kernel: [X-A]IN=eth0 OUT= SRC=not-an-address DST=10.0.0.1 PROTO=TCP SPT=99999999999999999999 DPT=22 SYN SYN",
+    "event": {
+      "action_id": 1,
+      "activity_id": 6,
+      "activity_name": "Traffic",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "Network Activity",
+      "class_uid": 4001,
+      "connection_info": {
+        "direction_id": 1,
+        "protocol_name": "tcp",
+        "protocol_num": 6,
+        "tcp_flags": 2
+      },
+      "device": {
+        "hostname": "laptop"
+      },
+      "disposition_id": 1,
+      "dst_endpoint": {
+        "ip": "10.0.0.1",
+        "port": 22
+      },
+      "firewall_rule": {
+        "name": "X-A"
+      },
+      "message": "[X-A]IN=eth0 OUT= SRC=not-an-address DST=10.0.0.1 PROTO=TCP SPT=99999999999999999999 DPT=22 SYN SYN",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "feature": {
+            "name": "netfilter"
+          },
+          "name": "Linux kernel"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "interface_name": "eth0"
+      },
+      "time": "2025-12-31T03:00:10Z",
+      "traffic": {
+        "packets": 1
+      },
+      "type_name": "Network Activity: Traffic",
+      "type_uid": 400106,
+      "unmapped": {
+        "facility": 0,
+        "packet": {
+          "SPT": "99999999999999999999",
+          "SRC": "not-an-address"
+        },
+        "severity": 4
+      }
+    }
+  }
+]

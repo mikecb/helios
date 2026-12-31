@@ -124,8 +124,9 @@ clients send). It refuses to listen beyond the machine without a token unless
 A source is described by a **pack**: for each of its datasets a mapping, written in
 [VRL](https://vrl.dev), from the source's records to
 [OCSF](https://schema.ocsf.io) events, and sample records with the event each must
-become. The first is [packs/sshd](packs/sshd). To check one, and to see what a
-mapping makes of each sample:
+become. There are four in [packs](packs): `sshd`, AWS CloudTrail, the Linux
+kernel's firewall log (which is how a UniFi gateway reports its firewall), and Home
+Assistant. To check one, and to see what a mapping makes of each sample:
 
 ```bash
 ./target/release/helios pack test packs/sshd --show
@@ -248,6 +249,9 @@ builder or the flush; not yet profiled), not by the machine.
   lines alone is over a million a second, so mapping is by far the dearest thing
   done to a record. It divides across cores. DESIGN 5.2 has where the time goes.
 
+- **Each pack's mapping**, on one core, by `helios pack measure`: `sshd` 68,000
+  records a second; Home Assistant 55,000; CloudTrail 30,000 (27 MB/s, its records
+  being 890 bytes); the kernel's firewall lines 29,000.
 - **Mapping on the way in.** `helios bench --sshd` against `helios serve --packs`:
   2 million sshd lines of 107 bytes became OCSF events at 177,000 a second, with
   3.3 of the four cores busy. That is 18 microseconds of a core for each line,

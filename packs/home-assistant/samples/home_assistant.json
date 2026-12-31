@@ -1,0 +1,736 @@
+[
+  {
+    "name": "a person unlocks the front door from the interface",
+    "record": {
+      "context": {
+        "id": "01JGEXAMPLE0000000000000A1",
+        "parent_id": null,
+        "user_id": "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+      },
+      "data": {
+        "domain": "lock",
+        "service": "unlock",
+        "service_data": {
+          "entity_id": "lock.front_door"
+        }
+      },
+      "event_type": "call_service",
+      "origin": "LOCAL",
+      "time_fired": "2025-12-31T03:00:02.123456+00:00"
+    },
+    "event": {
+      "activity_id": 99,
+      "activity_name": "Call",
+      "actor": {
+        "user": {
+          "uid": "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+        }
+      },
+      "api": {
+        "operation": "lock.unlock",
+        "request": {
+          "data": "{\"entity_id\":\"lock.front_door\"}"
+        },
+        "service": {
+          "name": "lock"
+        }
+      },
+      "category_name": "Application Activity",
+      "category_uid": 6,
+      "class_name": "API Activity",
+      "class_uid": 6003,
+      "metadata": {
+        "event_code": "call_service",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "Home Assistant"
+        },
+        "uid": "01JGEXAMPLE0000000000000A1",
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "time": "2025-12-31T03:00:02.123456Z",
+      "type_name": "API Activity: Other",
+      "type_uid": 600399,
+      "unmapped": {
+        "origin": "LOCAL"
+      }
+    }
+  },
+  {
+    "name": "the lock says it is unlocked, in the same context as the call",
+    "record": {
+      "context": {
+        "id": "01JGEXAMPLE0000000000000A1",
+        "parent_id": null,
+        "user_id": "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+      },
+      "data": {
+        "entity_id": "lock.front_door",
+        "new_state": {
+          "attributes": {
+            "friendly_name": "Front door",
+            "supported_features": 1
+          },
+          "context": {
+            "id": "01JGEXAMPLE0000000000000A1",
+            "parent_id": null,
+            "user_id": "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+          },
+          "entity_id": "lock.front_door",
+          "last_changed": "2025-12-31T03:00:03.456789+00:00",
+          "last_reported": "2025-12-31T03:00:03.456789+00:00",
+          "last_updated": "2025-12-31T03:00:03.456789+00:00",
+          "state": "unlocked"
+        },
+        "old_state": {
+          "attributes": {
+            "friendly_name": "Front door",
+            "supported_features": 1
+          },
+          "context": {
+            "id": "01JGEXAMPLE00000000000009Z",
+            "parent_id": null,
+            "user_id": null
+          },
+          "entity_id": "lock.front_door",
+          "last_changed": "2025-12-30T22:10:00.000000+00:00",
+          "last_reported": "2025-12-30T22:10:00.000000+00:00",
+          "last_updated": "2025-12-30T22:10:00.000000+00:00",
+          "state": "locked"
+        }
+      },
+      "event_type": "state_changed",
+      "origin": "LOCAL",
+      "time_fired": "2025-12-31T03:00:03.456789+00:00"
+    },
+    "event": {
+      "activity_id": 0,
+      "activity_name": "Unknown",
+      "actor": {
+        "user": {
+          "uid": "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+        }
+      },
+      "category_name": "",
+      "category_uid": 0,
+      "class_name": "Base Event",
+      "class_uid": 0,
+      "device": {
+        "name": "Front door",
+        "uid": "lock.front_door"
+      },
+      "message": "lock.front_door changed from locked to unlocked",
+      "metadata": {
+        "event_code": "state_changed",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "Home Assistant"
+        },
+        "uid": "01JGEXAMPLE0000000000000A1",
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "time": "2025-12-31T03:00:03.456789Z",
+      "type_name": "Base Event: Unknown",
+      "type_uid": 0,
+      "unmapped": {
+        "data": {
+          "new_state": {
+            "attributes": {
+              "friendly_name": "Front door",
+              "supported_features": 1
+            },
+            "context": {
+              "id": "01JGEXAMPLE0000000000000A1",
+              "parent_id": null,
+              "user_id": "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+            },
+            "entity_id": "lock.front_door",
+            "last_changed": "2025-12-31T03:00:03.456789+00:00",
+            "last_reported": "2025-12-31T03:00:03.456789+00:00",
+            "last_updated": "2025-12-31T03:00:03.456789+00:00",
+            "state": "unlocked"
+          },
+          "old_state": {
+            "attributes": {
+              "friendly_name": "Front door",
+              "supported_features": 1
+            },
+            "context": {
+              "id": "01JGEXAMPLE00000000000009Z",
+              "parent_id": null,
+              "user_id": null
+            },
+            "entity_id": "lock.front_door",
+            "last_changed": "2025-12-30T22:10:00.000000+00:00",
+            "last_reported": "2025-12-30T22:10:00.000000+00:00",
+            "last_updated": "2025-12-30T22:10:00.000000+00:00",
+            "state": "locked"
+          }
+        },
+        "origin": "LOCAL"
+      }
+    }
+  },
+  {
+    "name": "an automation turns a light on: no user, and the context it came from",
+    "record": {
+      "context": {
+        "id": "01JGEXAMPLE0000000000000B2",
+        "parent_id": "01JGEXAMPLE0000000000000B1",
+        "user_id": null
+      },
+      "data": {
+        "domain": "light",
+        "service": "turn_on",
+        "service_data": {
+          "brightness_pct": 40,
+          "entity_id": [
+            "light.porch"
+          ]
+        }
+      },
+      "event_type": "call_service",
+      "origin": "LOCAL",
+      "time_fired": "2025-12-31T03:00:10.000001+00:00"
+    },
+    "event": {
+      "activity_id": 99,
+      "activity_name": "Call",
+      "api": {
+        "operation": "light.turn_on",
+        "request": {
+          "data": "{\"brightness_pct\":40,\"entity_id\":[\"light.porch\"]}"
+        },
+        "service": {
+          "name": "light"
+        }
+      },
+      "category_name": "Application Activity",
+      "category_uid": 6,
+      "class_name": "API Activity",
+      "class_uid": 6003,
+      "metadata": {
+        "correlation_uid": "01JGEXAMPLE0000000000000B1",
+        "event_code": "call_service",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "Home Assistant"
+        },
+        "uid": "01JGEXAMPLE0000000000000B2",
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "time": "2025-12-31T03:00:10.000001Z",
+      "type_name": "API Activity: Other",
+      "type_uid": 600399,
+      "unmapped": {
+        "origin": "LOCAL"
+      }
+    }
+  },
+  {
+    "name": "a door sensor opens",
+    "record": {
+      "context": {
+        "id": "01JGEXAMPLE0000000000000C1",
+        "parent_id": null,
+        "user_id": null
+      },
+      "data": {
+        "entity_id": "binary_sensor.basement_door_contact",
+        "new_state": {
+          "attributes": {
+            "device_class": "door",
+            "friendly_name": "Basement door"
+          },
+          "context": {
+            "id": "01JGEXAMPLE0000000000000C1",
+            "parent_id": null,
+            "user_id": null
+          },
+          "entity_id": "binary_sensor.basement_door_contact",
+          "last_changed": "2025-12-31T03:00:20.000000+00:00",
+          "last_reported": "2025-12-31T03:00:20.000000+00:00",
+          "last_updated": "2025-12-31T03:00:20.000000+00:00",
+          "state": "on"
+        },
+        "old_state": {
+          "attributes": {
+            "device_class": "door",
+            "friendly_name": "Basement door"
+          },
+          "context": {
+            "id": "01JGEXAMPLE0000000000000C0",
+            "parent_id": null,
+            "user_id": null
+          },
+          "entity_id": "binary_sensor.basement_door_contact",
+          "last_changed": "2025-12-30T18:00:00.000000+00:00",
+          "last_reported": "2025-12-30T18:00:00.000000+00:00",
+          "last_updated": "2025-12-30T18:00:00.000000+00:00",
+          "state": "off"
+        }
+      },
+      "event_type": "state_changed",
+      "origin": "LOCAL",
+      "time_fired": "2025-12-31T03:00:20.000000+00:00"
+    },
+    "event": {
+      "activity_id": 0,
+      "activity_name": "Unknown",
+      "category_name": "",
+      "category_uid": 0,
+      "class_name": "Base Event",
+      "class_uid": 0,
+      "device": {
+        "name": "Basement door",
+        "uid": "binary_sensor.basement_door_contact"
+      },
+      "message": "binary_sensor.basement_door_contact changed from off to on",
+      "metadata": {
+        "event_code": "state_changed",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "Home Assistant"
+        },
+        "uid": "01JGEXAMPLE0000000000000C1",
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "time": "2025-12-31T03:00:20Z",
+      "type_name": "Base Event: Unknown",
+      "type_uid": 0,
+      "unmapped": {
+        "data": {
+          "new_state": {
+            "attributes": {
+              "device_class": "door",
+              "friendly_name": "Basement door"
+            },
+            "context": {
+              "id": "01JGEXAMPLE0000000000000C1",
+              "parent_id": null,
+              "user_id": null
+            },
+            "entity_id": "binary_sensor.basement_door_contact",
+            "last_changed": "2025-12-31T03:00:20.000000+00:00",
+            "last_reported": "2025-12-31T03:00:20.000000+00:00",
+            "last_updated": "2025-12-31T03:00:20.000000+00:00",
+            "state": "on"
+          },
+          "old_state": {
+            "attributes": {
+              "device_class": "door",
+              "friendly_name": "Basement door"
+            },
+            "context": {
+              "id": "01JGEXAMPLE0000000000000C0",
+              "parent_id": null,
+              "user_id": null
+            },
+            "entity_id": "binary_sensor.basement_door_contact",
+            "last_changed": "2025-12-30T18:00:00.000000+00:00",
+            "last_reported": "2025-12-30T18:00:00.000000+00:00",
+            "last_updated": "2025-12-30T18:00:00.000000+00:00",
+            "state": "off"
+          }
+        },
+        "origin": "LOCAL"
+      }
+    }
+  },
+  {
+    "name": "an entity is removed: there is no new state",
+    "record": {
+      "context": {
+        "id": "01JGEXAMPLE0000000000000D1",
+        "parent_id": null,
+        "user_id": "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+      },
+      "data": {
+        "entity_id": "camera.driveway",
+        "new_state": null,
+        "old_state": {
+          "attributes": {
+            "friendly_name": "Driveway"
+          },
+          "context": {
+            "id": "01JGEXAMPLE0000000000000D0",
+            "parent_id": null,
+            "user_id": null
+          },
+          "entity_id": "camera.driveway",
+          "last_changed": "2025-12-31T01:00:00.000000+00:00",
+          "last_reported": "2025-12-31T01:00:00.000000+00:00",
+          "last_updated": "2025-12-31T01:00:00.000000+00:00",
+          "state": "recording"
+        }
+      },
+      "event_type": "state_changed",
+      "origin": "LOCAL",
+      "time_fired": "2025-12-31T03:00:30.000000+00:00"
+    },
+    "event": {
+      "activity_id": 0,
+      "activity_name": "Unknown",
+      "actor": {
+        "user": {
+          "uid": "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+        }
+      },
+      "category_name": "",
+      "category_uid": 0,
+      "class_name": "Base Event",
+      "class_uid": 0,
+      "device": {
+        "name": "Driveway",
+        "uid": "camera.driveway"
+      },
+      "message": "camera.driveway was removed",
+      "metadata": {
+        "event_code": "state_changed",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "Home Assistant"
+        },
+        "uid": "01JGEXAMPLE0000000000000D1",
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "time": "2025-12-31T03:00:30Z",
+      "type_name": "Base Event: Unknown",
+      "type_uid": 0,
+      "unmapped": {
+        "data": {
+          "new_state": null,
+          "old_state": {
+            "attributes": {
+              "friendly_name": "Driveway"
+            },
+            "context": {
+              "id": "01JGEXAMPLE0000000000000D0",
+              "parent_id": null,
+              "user_id": null
+            },
+            "entity_id": "camera.driveway",
+            "last_changed": "2025-12-31T01:00:00.000000+00:00",
+            "last_reported": "2025-12-31T01:00:00.000000+00:00",
+            "last_updated": "2025-12-31T01:00:00.000000+00:00",
+            "state": "recording"
+          }
+        },
+        "origin": "LOCAL"
+      }
+    }
+  },
+  {
+    "name": "Home Assistant stops",
+    "record": {
+      "context": {
+        "id": "01JGEXAMPLE0000000000000E1",
+        "parent_id": null,
+        "user_id": null
+      },
+      "data": {},
+      "event_type": "homeassistant_stop",
+      "origin": "LOCAL",
+      "time_fired": "2025-12-31T03:00:40.000000+00:00"
+    },
+    "event": {
+      "activity_id": 4,
+      "activity_name": "Stop",
+      "app": {
+        "name": "Home Assistant"
+      },
+      "category_name": "Application Activity",
+      "category_uid": 6,
+      "class_name": "Application Lifecycle",
+      "class_uid": 6002,
+      "metadata": {
+        "event_code": "homeassistant_stop",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "Home Assistant"
+        },
+        "uid": "01JGEXAMPLE0000000000000E1",
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "time": "2025-12-31T03:00:40Z",
+      "type_name": "Application Lifecycle: Stop",
+      "type_uid": 600204,
+      "unmapped": {
+        "data": {},
+        "origin": "LOCAL"
+      }
+    }
+  },
+  {
+    "name": "a user is added",
+    "record": {
+      "context": {
+        "id": "01JGEXAMPLE0000000000000F1",
+        "parent_id": null,
+        "user_id": "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+      },
+      "data": {
+        "user_id": "ffeeddccbbaa99887766554433221100"
+      },
+      "event_type": "user_added",
+      "origin": "LOCAL",
+      "time_fired": "2025-12-31T03:00:50.000000+00:00"
+    },
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Create",
+      "actor": {
+        "user": {
+          "uid": "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+        }
+      },
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Account Change",
+      "class_uid": 3001,
+      "metadata": {
+        "event_code": "user_added",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "Home Assistant"
+        },
+        "uid": "01JGEXAMPLE0000000000000F1",
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "time": "2025-12-31T03:00:50Z",
+      "type_name": "Account Change: Create",
+      "type_uid": 300101,
+      "unmapped": {
+        "origin": "LOCAL"
+      },
+      "user": {
+        "uid": "ffeeddccbbaa99887766554433221100"
+      }
+    }
+  },
+  {
+    "name": "a kind of event nothing here knows is kept whole",
+    "record": {
+      "context": {
+        "id": "01JGEXAMPLE0000000000000G1",
+        "parent_id": null,
+        "user_id": null
+      },
+      "data": {
+        "args": [],
+        "cluster_id": 6,
+        "command": "toggle",
+        "device_id": "abcdef0123456789abcdef0123456789",
+        "device_ieee": "00:11:22:33:44:55:66:77",
+        "endpoint_id": 1,
+        "params": {},
+        "unique_id": "00:11:22:33:44:55:66:77:1:0x0006"
+      },
+      "event_type": "zha_event",
+      "origin": "LOCAL",
+      "time_fired": "2025-12-31T03:01:00.000000+00:00"
+    },
+    "event": {
+      "activity_id": 0,
+      "activity_name": "Unknown",
+      "category_name": "",
+      "category_uid": 0,
+      "class_name": "Base Event",
+      "class_uid": 0,
+      "metadata": {
+        "event_code": "zha_event",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "Home Assistant"
+        },
+        "uid": "01JGEXAMPLE0000000000000G1",
+        "version": "1.9.0"
+      },
+      "severity": "Unknown",
+      "severity_id": 0,
+      "time": "2025-12-31T03:01:00Z",
+      "type_name": "Base Event: Unknown",
+      "type_uid": 0,
+      "unmapped": {
+        "data": {
+          "args": [],
+          "cluster_id": 6,
+          "command": "toggle",
+          "device_id": "abcdef0123456789abcdef0123456789",
+          "device_ieee": "00:11:22:33:44:55:66:77",
+          "endpoint_id": 1,
+          "params": {},
+          "unique_id": "00:11:22:33:44:55:66:77:1:0x0006"
+        },
+        "origin": "LOCAL"
+      }
+    }
+  },
+  {
+    "name": "a device on the network names itself to look like part of the record: the name is text, and the user is still nobody",
+    "record": {
+      "context": {
+        "id": "01JGEXAMPLE0000000000000H1",
+        "parent_id": null,
+        "user_id": null
+      },
+      "data": {
+        "entity_id": "device_tracker.unknown_device",
+        "new_state": {
+          "attributes": {
+            "friendly_name": "printer\"},\"context\":{\"user_id\":\"0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+            "ip": "10.0.30.77",
+            "mac": "a4:cf:12:00:00:99",
+            "source_type": "router"
+          },
+          "context": {
+            "id": "01JGEXAMPLE0000000000000H1",
+            "parent_id": null,
+            "user_id": null
+          },
+          "entity_id": "device_tracker.unknown_device",
+          "last_changed": "2025-12-31T03:01:10.000000+00:00",
+          "last_reported": "2025-12-31T03:01:10.000000+00:00",
+          "last_updated": "2025-12-31T03:01:10.000000+00:00",
+          "state": "home"
+        },
+        "old_state": null
+      },
+      "event_type": "state_changed",
+      "origin": "LOCAL",
+      "time_fired": "2025-12-31T03:01:10.000000+00:00"
+    },
+    "event": {
+      "activity_id": 0,
+      "activity_name": "Unknown",
+      "category_name": "",
+      "category_uid": 0,
+      "class_name": "Base Event",
+      "class_uid": 0,
+      "device": {
+        "name": "printer\"},\"context\":{\"user_id\":\"0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+        "uid": "device_tracker.unknown_device"
+      },
+      "message": "device_tracker.unknown_device appeared as home",
+      "metadata": {
+        "event_code": "state_changed",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "Home Assistant"
+        },
+        "uid": "01JGEXAMPLE0000000000000H1",
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "time": "2025-12-31T03:01:10Z",
+      "type_name": "Base Event: Unknown",
+      "type_uid": 0,
+      "unmapped": {
+        "data": {
+          "new_state": {
+            "attributes": {
+              "friendly_name": "printer\"},\"context\":{\"user_id\":\"0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+              "ip": "10.0.30.77",
+              "mac": "a4:cf:12:00:00:99",
+              "source_type": "router"
+            },
+            "context": {
+              "id": "01JGEXAMPLE0000000000000H1",
+              "parent_id": null,
+              "user_id": null
+            },
+            "entity_id": "device_tracker.unknown_device",
+            "last_changed": "2025-12-31T03:01:10.000000+00:00",
+            "last_reported": "2025-12-31T03:01:10.000000+00:00",
+            "last_updated": "2025-12-31T03:01:10.000000+00:00",
+            "state": "home"
+          },
+          "old_state": null
+        },
+        "origin": "LOCAL"
+      }
+    }
+  },
+  {
+    "name": "a call that does not say what was called, at a time that is not one",
+    "record": {
+      "context": "none",
+      "data": {
+        "domain": [
+          "lock"
+        ],
+        "service_data": "unlock everything"
+      },
+      "event_type": "call_service",
+      "origin": "REMOTE",
+      "time_fired": "just now"
+    },
+    "event": {
+      "activity_id": 0,
+      "activity_name": "Unknown",
+      "category_name": "",
+      "category_uid": 0,
+      "class_name": "Base Event",
+      "class_uid": 0,
+      "metadata": {
+        "event_code": "call_service",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "Home Assistant"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Unknown",
+      "severity_id": 0,
+      "time": "2026-01-01T00:00:00Z",
+      "type_name": "Base Event: Unknown",
+      "type_uid": 0,
+      "unmapped": {
+        "context": "none",
+        "data": {
+          "domain": [
+            "lock"
+          ],
+          "service_data": "unlock everything"
+        },
+        "origin": "REMOTE",
+        "time_fired": "just now"
+      }
+    }
+  }
+]

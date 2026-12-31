@@ -1,0 +1,11 @@
+name = "linux-kernel"
+version = "1"
+description = "The Linux kernel's messages from syslog. A firewall's log of a packet (netfilter's LOG, as a UniFi gateway, ufw and hand-written rules write it) is Network Activity"
+ocsf = "1.9.0"
+
+[[dataset]]
+name = "linux.kernel"
+format = "syslog"
+mapping = "kernel.vrl"
+personal = ["src_endpoint.ip", "src_endpoint.mac", "dst_endpoint.ip", "dst_endpoint.mac"]
+syslog_app = ["kernel"]

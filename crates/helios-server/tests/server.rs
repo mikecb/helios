@@ -992,3 +992,73 @@ async fn packs_that_cannot_be_used_stop_helios_starting_and_say_why() {
     let why = refused(dir.path().join("not-there")).await;
     assert!(why.contains("loading the packs"), "{why}");
 }
+
+#[tokio::test]
+async fn every_pack_here_takes_its_samples_and_events_reads_them_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+
+    // Each pack's own samples, sent as that dataset's records arrive.
+    let mut sent = std::collections::BTreeMap::new();
+    for pack in std::fs::read_dir(packs()).unwrap() {
+        let samples = pack.unwrap().path().join("samples");
+        let Ok(files) = std::fs::read_dir(samples) else {
+            continue;
+        };
+        for file in files {
+            let file = file.unwrap().path();
+            let dataset = file.file_stem().unwrap().to_str().unwrap().to_string();
+            let samples: Vec<serde_json::Value> =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            let lines: Vec<String> = samples
+                .iter()
+                .map(|sample| match &sample["record"] {
+                    serde_json::Value::String(text) => text.clone(),
+                    json => json.to_string(),
+                })
+                .collect();
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            client.lines(&dataset, &lines).await;
+            sent.insert(dataset, lines.len() as i64);
+        }
+    }
+    assert!(sent.len() >= 4, "{sent:?}");
+    let total: i64 = sent.values().sum();
+    client.wait_for_counts(total, 0).await;
+
+    // Counted together, before and after they are committed: the tables
+    // have different columns, and `events` is what they share.
+    for _ in 0..2 {
+        let rows = client
+            .query(
+                "SELECT dataset, count(*) AS n, count(DISTINCT class_name) AS classes \
+                 FROM events GROUP BY dataset ORDER BY dataset",
+            )
+            .await;
+        let found: std::collections::BTreeMap<String, i64> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r["dataset"].as_str().unwrap().to_string(),
+                    r["n"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(found, sent);
+        assert!(
+            rows.iter().all(|r| r["classes"].as_i64().unwrap() >= 2),
+            "{rows:?}"
+        );
+        assert_eq!(
+            client.post("/v1/flush", "").send().await.unwrap().status(),
+            200
+        );
+    }
+    // Nothing a pack's own samples hold is beyond its table's columns.
+    let stats = client.stats().await;
+    for (dataset, counts) in stats["datasets"].as_object().unwrap() {
+        assert_eq!(counts["unplaced"], 0, "{dataset}");
+    }
+    server.shutdown().await.unwrap();
+}

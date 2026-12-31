@@ -1,0 +1,1188 @@
+[
+  {
+    "name": "a user signs in to the console with a second factor",
+    "record": {
+      "additionalEventData": {
+        "LoginTo": "https://console.aws.amazon.com/console/home",
+        "MFAUsed": "Yes",
+        "MobileVersion": "No"
+      },
+      "awsRegion": "us-east-1",
+      "eventCategory": "Management",
+      "eventID": "3fcfb182-98f8-4744-bd45-10a395ab61cb",
+      "eventName": "ConsoleLogin",
+      "eventSource": "signin.amazonaws.com",
+      "eventTime": "2025-12-31T03:00:02Z",
+      "eventType": "AwsConsoleSignIn",
+      "eventVersion": "1.09",
+      "managementEvent": true,
+      "readOnly": false,
+      "recipientAccountId": "111122223333",
+      "requestParameters": null,
+      "responseElements": {
+        "ConsoleLogin": "Success"
+      },
+      "sourceIPAddress": "203.0.113.9",
+      "tlsDetails": {
+        "cipherSuite": "TLS_AES_128_GCM_SHA256",
+        "clientProvidedHostHeader": "signin.aws.amazon.com",
+        "tlsVersion": "TLSv1.3"
+      },
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      "userIdentity": {
+        "accountId": "111122223333",
+        "arn": "arn:aws:iam::111122223333:user/jo",
+        "principalId": "AIDAEXAMPLEJO0000001",
+        "type": "IAMUser",
+        "userName": "jo"
+      }
+    },
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Logon",
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Authentication",
+      "class_uid": 3002,
+      "cloud": {
+        "account": {
+          "uid": "111122223333"
+        },
+        "provider": "AWS",
+        "region": "us-east-1"
+      },
+      "http_request": {
+        "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+      },
+      "is_mfa": true,
+      "is_remote": true,
+      "metadata": {
+        "event_code": "AwsConsoleSignIn",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "CloudTrail",
+          "vendor_name": "AWS",
+          "version": "1.09"
+        },
+        "uid": "3fcfb182-98f8-4744-bd45-10a395ab61cb",
+        "version": "1.9.0"
+      },
+      "service": {
+        "name": "signin.amazonaws.com"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "203.0.113.9"
+      },
+      "status_id": 1,
+      "time": "2025-12-31T03:00:02Z",
+      "type_name": "Authentication: Logon",
+      "type_uid": 300201,
+      "unmapped": {
+        "additionalEventData": {
+          "LoginTo": "https://console.aws.amazon.com/console/home",
+          "MobileVersion": "No"
+        },
+        "eventCategory": "Management",
+        "managementEvent": true,
+        "readOnly": false,
+        "tlsDetails": {
+          "cipherSuite": "TLS_AES_128_GCM_SHA256",
+          "clientProvidedHostHeader": "signin.aws.amazon.com",
+          "tlsVersion": "TLSv1.3"
+        }
+      },
+      "user": {
+        "account": {
+          "uid": "111122223333"
+        },
+        "name": "jo",
+        "type": "IAMUser",
+        "uid": "AIDAEXAMPLEJO0000001",
+        "uid_alt": "arn:aws:iam::111122223333:user/jo"
+      }
+    }
+  },
+  {
+    "name": "a sign-in that fails for a user the account does not have: AWS hides the name tried",
+    "record": {
+      "additionalEventData": {
+        "LoginTo": "https://console.aws.amazon.com/console/home",
+        "MFAUsed": "No",
+        "MobileVersion": "No"
+      },
+      "awsRegion": "us-east-1",
+      "errorMessage": "No username found in supplied account",
+      "eventCategory": "Management",
+      "eventID": "e4d1c2a0-4a3b-4c6e-9a51-2f0b4a1c7d11",
+      "eventName": "ConsoleLogin",
+      "eventSource": "signin.amazonaws.com",
+      "eventTime": "2025-12-31T03:00:09Z",
+      "eventType": "AwsConsoleSignIn",
+      "eventVersion": "1.09",
+      "managementEvent": true,
+      "readOnly": false,
+      "recipientAccountId": "111122223333",
+      "requestParameters": null,
+      "responseElements": {
+        "ConsoleLogin": "Failure"
+      },
+      "sourceIPAddress": "198.51.100.77",
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+      "userIdentity": {
+        "accessKeyId": "",
+        "accountId": "111122223333",
+        "type": "IAMUser",
+        "userName": "HIDDEN_DUE_TO_SECURITY_REASONS"
+      }
+    },
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Logon",
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Authentication",
+      "class_uid": 3002,
+      "cloud": {
+        "account": {
+          "uid": "111122223333"
+        },
+        "provider": "AWS",
+        "region": "us-east-1"
+      },
+      "http_request": {
+        "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"
+      },
+      "is_mfa": false,
+      "is_remote": true,
+      "metadata": {
+        "event_code": "AwsConsoleSignIn",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "CloudTrail",
+          "vendor_name": "AWS",
+          "version": "1.09"
+        },
+        "uid": "e4d1c2a0-4a3b-4c6e-9a51-2f0b4a1c7d11",
+        "version": "1.9.0"
+      },
+      "service": {
+        "name": "signin.amazonaws.com"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "198.51.100.77"
+      },
+      "status_detail": "No username found in supplied account",
+      "status_id": 2,
+      "time": "2025-12-31T03:00:09Z",
+      "type_name": "Authentication: Logon",
+      "type_uid": 300201,
+      "unmapped": {
+        "additionalEventData": {
+          "LoginTo": "https://console.aws.amazon.com/console/home",
+          "MobileVersion": "No"
+        },
+        "eventCategory": "Management",
+        "managementEvent": true,
+        "readOnly": false,
+        "userIdentity": {
+          "accessKeyId": ""
+        }
+      },
+      "user": {
+        "account": {
+          "uid": "111122223333"
+        },
+        "name": "HIDDEN_DUE_TO_SECURITY_REASONS",
+        "type": "IAMUser"
+      }
+    }
+  },
+  {
+    "name": "an assumed role reads an object: a data event with the object and its bucket",
+    "record": {
+      "additionalEventData": {
+        "AuthenticationMethod": "AuthHeader",
+        "CipherSuite": "TLS_AES_128_GCM_SHA256",
+        "SignatureVersion": "SigV4",
+        "bytesTransferredIn": 0,
+        "bytesTransferredOut": 48211,
+        "x-amz-id-2": "EXAMPLEid2"
+      },
+      "awsRegion": "eu-west-1",
+      "eventCategory": "Data",
+      "eventID": "0c1d2e3f-0000-4a4a-8b8b-1234567890ab",
+      "eventName": "GetObject",
+      "eventSource": "s3.amazonaws.com",
+      "eventTime": "2025-12-31T03:00:11Z",
+      "eventType": "AwsApiCall",
+      "eventVersion": "1.10",
+      "managementEvent": false,
+      "readOnly": true,
+      "recipientAccountId": "111122223333",
+      "requestID": "7B2EXAMPLE1C4D09",
+      "requestParameters": {
+        "Host": "payroll-exports.s3.eu-west-1.amazonaws.com",
+        "bucketName": "payroll-exports",
+        "key": "2025/12/run.csv"
+      },
+      "resources": [
+        {
+          "ARN": "arn:aws:s3:::payroll-exports/2025/12/run.csv",
+          "type": "AWS::S3::Object"
+        },
+        {
+          "ARN": "arn:aws:s3:::payroll-exports",
+          "accountId": "111122223333",
+          "type": "AWS::S3::Bucket"
+        }
+      ],
+      "responseElements": null,
+      "sourceIPAddress": "203.0.113.9",
+      "userAgent": "[aws-cli/2.17.4 Python/3.12.4 Linux/6.8.0 exe/x86_64 prompt/off command/s3.cp]",
+      "userIdentity": {
+        "accessKeyId": "ASIAEXAMPLEKEY000001",
+        "accountId": "111122223333",
+        "arn": "arn:aws:sts::111122223333:assumed-role/Analyst/jo@example.com",
+        "principalId": "AROAEXAMPLEROLE00001:jo@example.com",
+        "sessionContext": {
+          "attributes": {
+            "creationDate": "2025-12-31T02:41:10Z",
+            "mfaAuthenticated": "true"
+          },
+          "sessionIssuer": {
+            "accountId": "111122223333",
+            "arn": "arn:aws:iam::111122223333:role/Analyst",
+            "principalId": "AROAEXAMPLEROLE00001",
+            "type": "Role",
+            "userName": "Analyst"
+          }
+        },
+        "type": "AssumedRole"
+      }
+    },
+    "event": {
+      "activity_id": 2,
+      "activity_name": "Read",
+      "actor": {
+        "session": {
+          "created_time": "2025-12-31T02:41:10Z",
+          "is_mfa": true,
+          "issuer": "arn:aws:iam::111122223333:role/Analyst"
+        },
+        "user": {
+          "account": {
+            "uid": "111122223333"
+          },
+          "credential_uid": "ASIAEXAMPLEKEY000001",
+          "type": "AssumedRole",
+          "uid": "AROAEXAMPLEROLE00001:jo@example.com",
+          "uid_alt": "arn:aws:sts::111122223333:assumed-role/Analyst/jo@example.com"
+        }
+      },
+      "api": {
+        "operation": "GetObject",
+        "request": {
+          "data": "{\"Host\":\"payroll-exports.s3.eu-west-1.amazonaws.com\",\"bucketName\":\"payroll-exports\",\"key\":\"2025/12/run.csv\"}",
+          "uid": "7B2EXAMPLE1C4D09"
+        },
+        "service": {
+          "name": "s3.amazonaws.com"
+        }
+      },
+      "category_name": "Application Activity",
+      "category_uid": 6,
+      "class_name": "API Activity",
+      "class_uid": 6003,
+      "cloud": {
+        "account": {
+          "uid": "111122223333"
+        },
+        "provider": "AWS",
+        "region": "eu-west-1"
+      },
+      "http_request": {
+        "user_agent": "[aws-cli/2.17.4 Python/3.12.4 Linux/6.8.0 exe/x86_64 prompt/off command/s3.cp]"
+      },
+      "metadata": {
+        "event_code": "AwsApiCall",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "CloudTrail",
+          "vendor_name": "AWS",
+          "version": "1.10"
+        },
+        "uid": "0c1d2e3f-0000-4a4a-8b8b-1234567890ab",
+        "version": "1.9.0"
+      },
+      "resources": [
+        {
+          "type": "AWS::S3::Object",
+          "uid": "arn:aws:s3:::payroll-exports/2025/12/run.csv"
+        },
+        {
+          "owner": {
+            "account": {
+              "uid": "111122223333"
+            }
+          },
+          "type": "AWS::S3::Bucket",
+          "uid": "arn:aws:s3:::payroll-exports"
+        }
+      ],
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "203.0.113.9"
+      },
+      "status_id": 1,
+      "time": "2025-12-31T03:00:11Z",
+      "type_name": "API Activity: Read",
+      "type_uid": 600302,
+      "unmapped": {
+        "additionalEventData": {
+          "AuthenticationMethod": "AuthHeader",
+          "CipherSuite": "TLS_AES_128_GCM_SHA256",
+          "SignatureVersion": "SigV4",
+          "bytesTransferredIn": 0,
+          "bytesTransferredOut": 48211,
+          "x-amz-id-2": "EXAMPLEid2"
+        },
+        "eventCategory": "Data",
+        "managementEvent": false,
+        "readOnly": true,
+        "userIdentity": {
+          "sessionContext": {
+            "sessionIssuer": {
+              "accountId": "111122223333",
+              "principalId": "AROAEXAMPLEROLE00001",
+              "type": "Role",
+              "userName": "Analyst"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "a user makes an access key for another user",
+    "record": {
+      "awsRegion": "us-east-1",
+      "eventCategory": "Management",
+      "eventID": "9f8e7d6c-5b4a-4321-8fed-cba987654321",
+      "eventName": "CreateAccessKey",
+      "eventSource": "iam.amazonaws.com",
+      "eventTime": "2025-12-31T03:00:20Z",
+      "eventType": "AwsApiCall",
+      "eventVersion": "1.09",
+      "managementEvent": true,
+      "readOnly": false,
+      "recipientAccountId": "111122223333",
+      "requestID": "a1b2c3d4-5e6f-4789-9abc-def012345678",
+      "requestParameters": {
+        "userName": "backup-svc"
+      },
+      "responseElements": {
+        "accessKey": {
+          "accessKeyId": "AKIAEXAMPLEKEY000002",
+          "createDate": "Dec 31, 2025 3:00:20 AM",
+          "status": "Active",
+          "userName": "backup-svc"
+        }
+      },
+      "sourceIPAddress": "203.0.113.9",
+      "userAgent": "Boto3/1.34.131 md/Botocore#1.34.131 ua/2.0 os/linux#6.1.0 lang/python#3.11.9",
+      "userIdentity": {
+        "accessKeyId": "AKIAEXAMPLEKEY000001",
+        "accountId": "111122223333",
+        "arn": "arn:aws:iam::111122223333:user/jo",
+        "principalId": "AIDAEXAMPLEJO0000001",
+        "type": "IAMUser",
+        "userName": "jo"
+      }
+    },
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Create",
+      "actor": {
+        "user": {
+          "account": {
+            "uid": "111122223333"
+          },
+          "credential_uid": "AKIAEXAMPLEKEY000001",
+          "name": "jo",
+          "type": "IAMUser",
+          "uid": "AIDAEXAMPLEJO0000001",
+          "uid_alt": "arn:aws:iam::111122223333:user/jo"
+        }
+      },
+      "api": {
+        "operation": "CreateAccessKey",
+        "request": {
+          "data": "{\"userName\":\"backup-svc\"}",
+          "uid": "a1b2c3d4-5e6f-4789-9abc-def012345678"
+        },
+        "response": {
+          "data": "{\"accessKey\":{\"accessKeyId\":\"AKIAEXAMPLEKEY000002\",\"createDate\":\"Dec 31, 2025 3:00:20 AM\",\"status\":\"Active\",\"userName\":\"backup-svc\"}}"
+        },
+        "service": {
+          "name": "iam.amazonaws.com"
+        }
+      },
+      "category_name": "Application Activity",
+      "category_uid": 6,
+      "class_name": "API Activity",
+      "class_uid": 6003,
+      "cloud": {
+        "account": {
+          "uid": "111122223333"
+        },
+        "provider": "AWS",
+        "region": "us-east-1"
+      },
+      "http_request": {
+        "user_agent": "Boto3/1.34.131 md/Botocore#1.34.131 ua/2.0 os/linux#6.1.0 lang/python#3.11.9"
+      },
+      "metadata": {
+        "event_code": "AwsApiCall",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "CloudTrail",
+          "vendor_name": "AWS",
+          "version": "1.09"
+        },
+        "uid": "9f8e7d6c-5b4a-4321-8fed-cba987654321",
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "203.0.113.9"
+      },
+      "status_id": 1,
+      "time": "2025-12-31T03:00:20Z",
+      "type_name": "API Activity: Create",
+      "type_uid": 600301,
+      "unmapped": {
+        "eventCategory": "Management",
+        "managementEvent": true,
+        "readOnly": false
+      }
+    }
+  },
+  {
+    "name": "a call AWS refuses",
+    "record": {
+      "awsRegion": "ap-southeast-2",
+      "errorCode": "Client.UnauthorizedOperation",
+      "errorMessage": "You are not authorized to perform this operation.",
+      "eventCategory": "Management",
+      "eventID": "11111111-2222-4333-8444-555555555555",
+      "eventName": "RunInstances",
+      "eventSource": "ec2.amazonaws.com",
+      "eventTime": "2025-12-31T03:00:31Z",
+      "eventType": "AwsApiCall",
+      "eventVersion": "1.09",
+      "managementEvent": true,
+      "readOnly": false,
+      "recipientAccountId": "111122223333",
+      "requestID": "0f0e0d0c-0b0a-4908-8706-050403020100",
+      "requestParameters": {
+        "instanceType": "p4d.24xlarge",
+        "instancesSet": {
+          "items": [
+            {
+              "imageId": "ami-0abcdef1234567890",
+              "maxCount": 40,
+              "minCount": 40
+            }
+          ]
+        }
+      },
+      "responseElements": null,
+      "sourceIPAddress": "198.51.100.77",
+      "userAgent": "aws-sdk-go-v2/1.30.3 os/linux lang/go#1.22.5",
+      "userIdentity": {
+        "accessKeyId": "AKIAEXAMPLEKEY000003",
+        "accountId": "111122223333",
+        "arn": "arn:aws:iam::111122223333:user/dev",
+        "principalId": "AIDAEXAMPLEDEV000001",
+        "type": "IAMUser",
+        "userName": "dev"
+      }
+    },
+    "event": {
+      "action_id": 2,
+      "activity_id": 1,
+      "activity_name": "Create",
+      "actor": {
+        "user": {
+          "account": {
+            "uid": "111122223333"
+          },
+          "credential_uid": "AKIAEXAMPLEKEY000003",
+          "name": "dev",
+          "type": "IAMUser",
+          "uid": "AIDAEXAMPLEDEV000001",
+          "uid_alt": "arn:aws:iam::111122223333:user/dev"
+        }
+      },
+      "api": {
+        "operation": "RunInstances",
+        "request": {
+          "data": "{\"instanceType\":\"p4d.24xlarge\",\"instancesSet\":{\"items\":[{\"imageId\":\"ami-0abcdef1234567890\",\"maxCount\":40,\"minCount\":40}]}}",
+          "uid": "0f0e0d0c-0b0a-4908-8706-050403020100"
+        },
+        "response": {
+          "error": "Client.UnauthorizedOperation",
+          "message": "You are not authorized to perform this operation."
+        },
+        "service": {
+          "name": "ec2.amazonaws.com"
+        }
+      },
+      "category_name": "Application Activity",
+      "category_uid": 6,
+      "class_name": "API Activity",
+      "class_uid": 6003,
+      "cloud": {
+        "account": {
+          "uid": "111122223333"
+        },
+        "provider": "AWS",
+        "region": "ap-southeast-2"
+      },
+      "http_request": {
+        "user_agent": "aws-sdk-go-v2/1.30.3 os/linux lang/go#1.22.5"
+      },
+      "metadata": {
+        "event_code": "AwsApiCall",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "CloudTrail",
+          "vendor_name": "AWS",
+          "version": "1.09"
+        },
+        "uid": "11111111-2222-4333-8444-555555555555",
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "198.51.100.77"
+      },
+      "status_id": 2,
+      "time": "2025-12-31T03:00:31Z",
+      "type_name": "API Activity: Create",
+      "type_uid": 600301,
+      "unmapped": {
+        "eventCategory": "Management",
+        "managementEvent": true,
+        "readOnly": false
+      }
+    }
+  },
+  {
+    "name": "one of AWS's own services makes a call: it has a name where an address would be",
+    "record": {
+      "awsRegion": "us-east-1",
+      "eventCategory": "Management",
+      "eventID": "33333333-4444-4555-8666-777777777777",
+      "eventName": "GenerateDataKey",
+      "eventSource": "kms.amazonaws.com",
+      "eventTime": "2025-12-31T03:00:40Z",
+      "eventType": "AwsApiCall",
+      "eventVersion": "1.09",
+      "managementEvent": true,
+      "readOnly": true,
+      "recipientAccountId": "111122223333",
+      "requestID": "22222222-3333-4444-8555-666666666666",
+      "requestParameters": {
+        "keyId": "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+        "keySpec": "AES_256"
+      },
+      "resources": [
+        {
+          "ARN": "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+          "accountId": "111122223333",
+          "type": "AWS::KMS::Key"
+        }
+      ],
+      "responseElements": null,
+      "sharedEventID": "44444444-5555-4666-8777-888888888888",
+      "sourceIPAddress": "cloudtrail.amazonaws.com",
+      "userAgent": "cloudtrail.amazonaws.com",
+      "userIdentity": {
+        "invokedBy": "cloudtrail.amazonaws.com",
+        "type": "AWSService"
+      }
+    },
+    "event": {
+      "activity_id": 2,
+      "activity_name": "Read",
+      "actor": {
+        "invoked_by": "cloudtrail.amazonaws.com",
+        "user": {
+          "type": "AWSService"
+        }
+      },
+      "api": {
+        "operation": "GenerateDataKey",
+        "request": {
+          "data": "{\"keyId\":\"arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\",\"keySpec\":\"AES_256\"}",
+          "uid": "22222222-3333-4444-8555-666666666666"
+        },
+        "service": {
+          "name": "kms.amazonaws.com"
+        }
+      },
+      "category_name": "Application Activity",
+      "category_uid": 6,
+      "class_name": "API Activity",
+      "class_uid": 6003,
+      "cloud": {
+        "account": {
+          "uid": "111122223333"
+        },
+        "provider": "AWS",
+        "region": "us-east-1"
+      },
+      "http_request": {
+        "user_agent": "cloudtrail.amazonaws.com"
+      },
+      "metadata": {
+        "event_code": "AwsApiCall",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "CloudTrail",
+          "vendor_name": "AWS",
+          "version": "1.09"
+        },
+        "uid": "33333333-4444-4555-8666-777777777777",
+        "version": "1.9.0"
+      },
+      "resources": [
+        {
+          "owner": {
+            "account": {
+              "uid": "111122223333"
+            }
+          },
+          "type": "AWS::KMS::Key",
+          "uid": "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+        }
+      ],
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "domain": "cloudtrail.amazonaws.com"
+      },
+      "status_id": 1,
+      "time": "2025-12-31T03:00:40Z",
+      "type_name": "API Activity: Read",
+      "type_uid": 600302,
+      "unmapped": {
+        "eventCategory": "Management",
+        "managementEvent": true,
+        "readOnly": true,
+        "sharedEventID": "44444444-5555-4666-8777-888888888888"
+      }
+    }
+  },
+  {
+    "name": "the root user deletes the trail",
+    "record": {
+      "awsRegion": "us-east-1",
+      "eventCategory": "Management",
+      "eventID": "66666666-7777-4888-8999-aaaaaaaaaaaa",
+      "eventName": "DeleteTrail",
+      "eventSource": "cloudtrail.amazonaws.com",
+      "eventTime": "2025-12-31T03:01:00Z",
+      "eventType": "AwsApiCall",
+      "eventVersion": "1.09",
+      "managementEvent": true,
+      "readOnly": false,
+      "recipientAccountId": "111122223333",
+      "requestID": "55555555-6666-4777-8888-999999999999",
+      "requestParameters": {
+        "name": "arn:aws:cloudtrail:us-east-1:111122223333:trail/management"
+      },
+      "responseElements": null,
+      "sessionCredentialFromConsole": "true",
+      "sourceIPAddress": "198.51.100.77",
+      "userAgent": "AWS Internal",
+      "userIdentity": {
+        "accessKeyId": "ASIAEXAMPLEKEY000009",
+        "accountId": "111122223333",
+        "arn": "arn:aws:iam::111122223333:root",
+        "principalId": "111122223333",
+        "sessionContext": {
+          "attributes": {
+            "creationDate": "2025-12-31T02:58:00Z",
+            "mfaAuthenticated": "false"
+          }
+        },
+        "type": "Root"
+      }
+    },
+    "event": {
+      "activity_id": 4,
+      "activity_name": "Delete",
+      "actor": {
+        "session": {
+          "created_time": "2025-12-31T02:58:00Z",
+          "is_mfa": false
+        },
+        "user": {
+          "account": {
+            "uid": "111122223333"
+          },
+          "credential_uid": "ASIAEXAMPLEKEY000009",
+          "type": "Root",
+          "uid": "111122223333",
+          "uid_alt": "arn:aws:iam::111122223333:root"
+        }
+      },
+      "api": {
+        "operation": "DeleteTrail",
+        "request": {
+          "data": "{\"name\":\"arn:aws:cloudtrail:us-east-1:111122223333:trail/management\"}",
+          "uid": "55555555-6666-4777-8888-999999999999"
+        },
+        "service": {
+          "name": "cloudtrail.amazonaws.com"
+        }
+      },
+      "category_name": "Application Activity",
+      "category_uid": 6,
+      "class_name": "API Activity",
+      "class_uid": 6003,
+      "cloud": {
+        "account": {
+          "uid": "111122223333"
+        },
+        "provider": "AWS",
+        "region": "us-east-1"
+      },
+      "http_request": {
+        "user_agent": "AWS Internal"
+      },
+      "metadata": {
+        "event_code": "AwsApiCall",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "CloudTrail",
+          "vendor_name": "AWS",
+          "version": "1.09"
+        },
+        "uid": "66666666-7777-4888-8999-aaaaaaaaaaaa",
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "198.51.100.77"
+      },
+      "status_id": 1,
+      "time": "2025-12-31T03:01:00Z",
+      "type_name": "API Activity: Delete",
+      "type_uid": 600304,
+      "unmapped": {
+        "eventCategory": "Management",
+        "managementEvent": true,
+        "readOnly": false,
+        "sessionCredentialFromConsole": "true"
+      }
+    }
+  },
+  {
+    "name": "a call whose name begins with no verb listed is Other, under its own name",
+    "record": {
+      "awsRegion": "us-east-1",
+      "eventCategory": "Management",
+      "eventID": "88888888-9999-4aaa-8bbb-cccccccccccc",
+      "eventName": "AssumeRole",
+      "eventSource": "sts.amazonaws.com",
+      "eventTime": "2025-12-31T03:01:10Z",
+      "eventType": "AwsApiCall",
+      "eventVersion": "1.09",
+      "managementEvent": true,
+      "readOnly": false,
+      "recipientAccountId": "111122223333",
+      "requestID": "77777777-8888-4999-8aaa-bbbbbbbbbbbb",
+      "requestParameters": {
+        "roleArn": "arn:aws:iam::444455556666:role/OrganizationAccountAccessRole",
+        "roleSessionName": "maintenance"
+      },
+      "resources": [
+        {
+          "ARN": "arn:aws:iam::444455556666:role/OrganizationAccountAccessRole",
+          "accountId": "444455556666",
+          "type": "AWS::IAM::Role"
+        }
+      ],
+      "responseElements": {
+        "assumedRoleUser": {
+          "arn": "arn:aws:sts::444455556666:assumed-role/OrganizationAccountAccessRole/maintenance",
+          "assumedRoleId": "AROAEXAMPLEROLE00003:maintenance"
+        },
+        "credentials": {
+          "accessKeyId": "ASIAEXAMPLEKEY000005",
+          "expiration": "Dec 31, 2025, 4:01:10 AM",
+          "sessionToken": "HIDDEN_DUE_TO_SECURITY_REASONS"
+        }
+      },
+      "sourceIPAddress": "192.0.2.44",
+      "userAgent": "aws-sdk-java/2.25.60 Linux/6.1.0 OpenJDK_64-Bit_Server_VM/21.0.3",
+      "userIdentity": {
+        "accessKeyId": "ASIAEXAMPLEKEY000004",
+        "accountId": "111122223333",
+        "arn": "arn:aws:sts::111122223333:assumed-role/web/i-0123456789abcdef0",
+        "principalId": "AROAEXAMPLEROLE00002:i-0123456789abcdef0",
+        "sessionContext": {
+          "attributes": {
+            "creationDate": "2025-12-31T01:00:00Z",
+            "mfaAuthenticated": "false"
+          },
+          "ec2RoleDelivery": "2.0",
+          "sessionIssuer": {
+            "accountId": "111122223333",
+            "arn": "arn:aws:iam::111122223333:role/web",
+            "principalId": "AROAEXAMPLEROLE00002",
+            "type": "Role",
+            "userName": "web"
+          }
+        },
+        "type": "AssumedRole"
+      }
+    },
+    "event": {
+      "activity_id": 99,
+      "activity_name": "AssumeRole",
+      "actor": {
+        "session": {
+          "created_time": "2025-12-31T01:00:00Z",
+          "is_mfa": false,
+          "issuer": "arn:aws:iam::111122223333:role/web"
+        },
+        "user": {
+          "account": {
+            "uid": "111122223333"
+          },
+          "credential_uid": "ASIAEXAMPLEKEY000004",
+          "type": "AssumedRole",
+          "uid": "AROAEXAMPLEROLE00002:i-0123456789abcdef0",
+          "uid_alt": "arn:aws:sts::111122223333:assumed-role/web/i-0123456789abcdef0"
+        }
+      },
+      "api": {
+        "operation": "AssumeRole",
+        "request": {
+          "data": "{\"roleArn\":\"arn:aws:iam::444455556666:role/OrganizationAccountAccessRole\",\"roleSessionName\":\"maintenance\"}",
+          "uid": "77777777-8888-4999-8aaa-bbbbbbbbbbbb"
+        },
+        "response": {
+          "data": "{\"assumedRoleUser\":{\"arn\":\"arn:aws:sts::444455556666:assumed-role/OrganizationAccountAccessRole/maintenance\",\"assumedRoleId\":\"AROAEXAMPLEROLE00003:maintenance\"},\"credentials\":{\"accessKeyId\":\"ASIAEXAMPLEKEY000005\",\"expiration\":\"Dec 31, 2025, 4:01:10 AM\",\"sessionToken\":\"HIDDEN_DUE_TO_SECURITY_REASONS\"}}"
+        },
+        "service": {
+          "name": "sts.amazonaws.com"
+        }
+      },
+      "category_name": "Application Activity",
+      "category_uid": 6,
+      "class_name": "API Activity",
+      "class_uid": 6003,
+      "cloud": {
+        "account": {
+          "uid": "111122223333"
+        },
+        "provider": "AWS",
+        "region": "us-east-1"
+      },
+      "http_request": {
+        "user_agent": "aws-sdk-java/2.25.60 Linux/6.1.0 OpenJDK_64-Bit_Server_VM/21.0.3"
+      },
+      "metadata": {
+        "event_code": "AwsApiCall",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "CloudTrail",
+          "vendor_name": "AWS",
+          "version": "1.09"
+        },
+        "uid": "88888888-9999-4aaa-8bbb-cccccccccccc",
+        "version": "1.9.0"
+      },
+      "resources": [
+        {
+          "owner": {
+            "account": {
+              "uid": "444455556666"
+            }
+          },
+          "type": "AWS::IAM::Role",
+          "uid": "arn:aws:iam::444455556666:role/OrganizationAccountAccessRole"
+        }
+      ],
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "192.0.2.44"
+      },
+      "status_id": 1,
+      "time": "2025-12-31T03:01:10Z",
+      "type_name": "API Activity: Other",
+      "type_uid": 600399,
+      "unmapped": {
+        "eventCategory": "Management",
+        "managementEvent": true,
+        "readOnly": false,
+        "userIdentity": {
+          "sessionContext": {
+            "ec2RoleDelivery": "2.0",
+            "sessionIssuer": {
+              "accountId": "111122223333",
+              "principalId": "AROAEXAMPLEROLE00002",
+              "type": "Role",
+              "userName": "web"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "a session name and a user agent made to look like someone else are kept as text and decide nothing",
+    "record": {
+      "awsRegion": "us-east-1",
+      "eventCategory": "Management",
+      "eventID": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "eventName": "ListUsers",
+      "eventSource": "iam.amazonaws.com",
+      "eventTime": "2025-12-31T03:01:20Z",
+      "eventType": "AwsApiCall",
+      "eventVersion": "1.10",
+      "managementEvent": true,
+      "readOnly": true,
+      "recipientAccountId": "111122223333",
+      "requestID": "99999999-aaaa-4bbb-8ccc-dddddddddddd",
+      "requestParameters": null,
+      "responseElements": null,
+      "sourceIPAddress": "203.0.113.200",
+      "userAgent": "console.amazonaws.com\",\"sourceIPAddress\":\"10.0.0.1",
+      "userIdentity": {
+        "accessKeyId": "ASIAEXAMPLEKEY000006",
+        "accountId": "111122223333",
+        "arn": "arn:aws:sts::111122223333:assumed-role/Analyst/root\",\"type\":\"Root",
+        "principalId": "AROAEXAMPLEROLE00001:root\",\"type\":\"Root",
+        "sessionContext": {
+          "attributes": {
+            "creationDate": "2025-12-31T02:41:10Z",
+            "mfaAuthenticated": "false"
+          },
+          "sessionIssuer": {
+            "accountId": "111122223333",
+            "arn": "arn:aws:iam::111122223333:role/Analyst",
+            "principalId": "AROAEXAMPLEROLE00001",
+            "type": "Role",
+            "userName": "Analyst"
+          }
+        },
+        "type": "AssumedRole"
+      }
+    },
+    "event": {
+      "activity_id": 2,
+      "activity_name": "Read",
+      "actor": {
+        "session": {
+          "created_time": "2025-12-31T02:41:10Z",
+          "is_mfa": false,
+          "issuer": "arn:aws:iam::111122223333:role/Analyst"
+        },
+        "user": {
+          "account": {
+            "uid": "111122223333"
+          },
+          "credential_uid": "ASIAEXAMPLEKEY000006",
+          "type": "AssumedRole",
+          "uid": "AROAEXAMPLEROLE00001:root\",\"type\":\"Root",
+          "uid_alt": "arn:aws:sts::111122223333:assumed-role/Analyst/root\",\"type\":\"Root"
+        }
+      },
+      "api": {
+        "operation": "ListUsers",
+        "request": {
+          "uid": "99999999-aaaa-4bbb-8ccc-dddddddddddd"
+        },
+        "service": {
+          "name": "iam.amazonaws.com"
+        }
+      },
+      "category_name": "Application Activity",
+      "category_uid": 6,
+      "class_name": "API Activity",
+      "class_uid": 6003,
+      "cloud": {
+        "account": {
+          "uid": "111122223333"
+        },
+        "provider": "AWS",
+        "region": "us-east-1"
+      },
+      "http_request": {
+        "user_agent": "console.amazonaws.com\",\"sourceIPAddress\":\"10.0.0.1"
+      },
+      "metadata": {
+        "event_code": "AwsApiCall",
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "CloudTrail",
+          "vendor_name": "AWS",
+          "version": "1.10"
+        },
+        "uid": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "203.0.113.200"
+      },
+      "status_id": 1,
+      "time": "2025-12-31T03:01:20Z",
+      "type_name": "API Activity: Read",
+      "type_uid": 600302,
+      "unmapped": {
+        "eventCategory": "Management",
+        "managementEvent": true,
+        "readOnly": true,
+        "userIdentity": {
+          "sessionContext": {
+            "sessionIssuer": {
+              "accountId": "111122223333",
+              "principalId": "AROAEXAMPLEROLE00001",
+              "type": "Role",
+              "userName": "Analyst"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "a record that does not say what was called is a Base Event, with all of it kept",
+    "record": {
+      "awsRegion": "us-east-1",
+      "eventID": "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+      "eventName": [
+        "DeleteBucket"
+      ],
+      "eventSource": "s3.amazonaws.com",
+      "eventTime": "2025-12-31T03:01:30Z",
+      "eventVersion": 1.09,
+      "recipientAccountId": 111122223333,
+      "resources": "arn:aws:s3:::payroll-exports",
+      "sourceIPAddress": "not an address",
+      "userIdentity": "jo"
+    },
+    "event": {
+      "activity_id": 0,
+      "activity_name": "Unknown",
+      "category_name": "",
+      "category_uid": 0,
+      "class_name": "Base Event",
+      "class_uid": 0,
+      "cloud": {
+        "account": {
+          "uid": "111122223333"
+        },
+        "provider": "AWS",
+        "region": "us-east-1"
+      },
+      "metadata": {
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "CloudTrail",
+          "vendor_name": "AWS",
+          "version": "1.09"
+        },
+        "uid": "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "domain": "not an address"
+      },
+      "time": "2025-12-31T03:01:30Z",
+      "type_name": "Base Event: Unknown",
+      "type_uid": 0,
+      "unmapped": {
+        "eventName": [
+          "DeleteBucket"
+        ],
+        "eventSource": "s3.amazonaws.com",
+        "resources": "arn:aws:s3:::payroll-exports",
+        "userIdentity": "jo"
+      }
+    }
+  },
+  {
+    "name": "a line that is not a record",
+    "record": "{\"Records\": [",
+    "format": "json",
+    "event": {
+      "activity_id": 0,
+      "activity_name": "Unknown",
+      "category_name": "",
+      "category_uid": 0,
+      "class_name": "Base Event",
+      "class_uid": 0,
+      "cloud": {
+        "provider": "AWS"
+      },
+      "metadata": {
+        "debug": [
+          "not json: EOF while parsing a list at line 1 column 13"
+        ],
+        "log_format": "json",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "CloudTrail",
+          "vendor_name": "AWS"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "time": "2026-01-01T00:00:00Z",
+      "type_name": "Base Event: Unknown",
+      "type_uid": 0
+    }
+  }
+]
