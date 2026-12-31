@@ -12,6 +12,7 @@ The packs here:
 | [sshd](sshd) | `sshd` | OpenSSH's lines in syslog | Authentication |
 | [aws-cloudtrail](aws-cloudtrail) | `aws.cloudtrail` | One record of a trail to a line, as JSON | API Activity; Authentication for a sign-in to the console |
 | [linux-kernel](linux-kernel) | `linux.kernel` | The kernel's lines in syslog | Network Activity for a firewall's log of a packet, as a UniFi gateway, ufw and `-j LOG` write it |
+| [dhcp](dhcp) | `dhcp` | The lines of ISC dhcpd and of dnsmasq's DHCP server in syslog | DHCP Activity |
 | [home-assistant](home-assistant) | `home_assistant` | Events from Home Assistant's bus, as JSON | API Activity for a service called, Application Lifecycle, Account Change; a change of state is a Base Event, since OCSF has no class for the state of a physical thing |
 
 What a record of a known source does not fit is a Base Event with the record kept,
@@ -20,8 +21,10 @@ in every pack.
 The samples of `sshd` and `linux-kernel` follow what those programs write, which
 is fixed by their source. The samples of `aws-cloudtrail` and `home-assistant`
 were written from those formats as documented, not captured from a real account
-or a real house: the first records from a real one are the test that counts, and
-`helios pack test --show` on a file of them is how to run it.
+or a real house, and those of `dhcp` from the lines those two servers are known
+to write, not from a running server: the first records from a real one are the
+test that counts, and `helios pack test --show` on a file of them is how to run
+it.
 
 ```text
 sshd/
@@ -30,7 +33,7 @@ sshd/
   samples/sshd.json  records of that dataset, and the event each must become
   rules/*.yml        Sigma rules for its datasets
   rules/*.json       for each rule, records and whether it fires on each
-  derivations/*.yml  events made from the datasets' events, and edges
+  derivations/*.yml  events made from the datasets' events, edges, and what names mean
   derivations/*.json for each derivation, records and the events they must make
   attacks/*.json     what an attack left, and the rules that must see it
 ```
@@ -974,7 +977,8 @@ The words are closed sets, so that two packs that mean one thing say one word:
 
 - **Kinds:** `address`, `host`, `user`, `process`, `resource` (anything a
   provider gives an id to), `domain`, `file`, `key` (a credential that is not
-  a password), `service`.
+  a password), `service`, `interface` (a network interface, by its hardware
+  address).
 - **Predicates:** `authenticated_to`, `connected_to`, `spawned`, `assumed`,
   `read`, `wrote`, `resolved`.
 - **Outcomes:** `succeeded`, `failed` (tried, and it did not work), `denied`
@@ -993,9 +997,13 @@ out.
 
 **An entity is a name and no more.** `web-1` in one log and `WEB-1` in another
 are one host: the case of a host, a domain or an address is dropped, with the
-dot a full domain name ends in. Nothing else is: `root` on one host and `root`
-on another are one `user:root`, and `alice` and `CORP\alice` are two, until
-Helios is told which names are whose. An event whose column for either end is
+dot a full domain name ends in, and a hardware address is written with colons
+however the log wrote it. Nothing else is: `root` on one host and `root` on
+another are one `user:root`, and `alice` and `CORP\alice` are two, until
+Helios is told which names are whose. A [binding](#bindings) is how it is told
+that a name meant something else for a time, and an end that is such a name is
+an end of what it meant: the row says the entity, and keeps the name in
+`subject_was` or `object_was`. An event whose column for either end is
 empty makes no edge, and is counted as without a key.
 
 The cases beside an interaction say the rows it must make, by the table's
@@ -1014,6 +1022,73 @@ What to know:
   front of them makes it one.
 - Nothing reads `edges` as a derivation reads a dataset, and no rule is
   written on it yet.
+
+### Bindings
+
+`10.0.4.17` is one laptop at nine and another at two. A binding says of an
+event that from then a name means something, so that what the name did is
+what that did (DESIGN 5.3). What it makes is not an event: every change of
+what a name means is a row of the table `bindings`.
+
+```yaml
+title: The address a DHCP server lent an interface
+kind: binding
+reads: dhcp
+where:
+  lease:
+    class_uid: 4004
+    activity_id:
+      - 5
+      - 7
+  condition: lease
+name:
+  kind: address
+  is: src_endpoint.ip
+means:
+  kind: interface
+  is: src_endpoint.mac
+lasts: 1d
+ends:
+  of: activity_id
+  is:
+    - 7
+```
+
+| Field | Says |
+|---|---|
+| `reads`, `where` | Which events, as for any derivation |
+| `name` | The name: its `kind`, and the column that holds it (`is`) |
+| `means` | What it means from the event's time: likewise |
+| `lasts` | For how long, unless it is said again: a time, from `1m` to `30d`, and a day unless it says. Or `{seconds: column, or: 8h}`, where the event says for how long |
+| `ends` | The events that end it: a column (`of`) and the values of it that do (`is`) |
+
+A name means one thing at a time. An event that says it means what it meant
+already makes it last longer and is no change. One that says it means
+something else ends what it meant, then. An event that ends it and names what
+is giving it up ends it only if that is what has it. What is older than what
+is already known of a name is left out and counted, so a binding is as good
+as the order its events arrive in.
+
+**Bind to what the source knows.** A DHCP server knows which hardware address
+it lent an address to. The name beside it is what the client called itself,
+and a client may call itself `web-1`. The `dhcp` pack binds to the first and
+not the second, and anything else that binds should ask the same of its
+columns: which of them could the other end have chosen?
+
+Names are followed: an address that means an interface that means a host is
+the host's, four names deep at most. An interaction asks when it writes an
+edge, by the time of the first of the edge's events. What is bound after the
+edge is written does not change it.
+
+A case says the rows that must be made, by the table's columns, and `null`
+for a column that must be empty:
+
+```json
+"emits": [
+  { "from_kind": "address", "from": "10.0.4.17", "to_kind": "interface", "to": "aa:bb:cc:00:11:22" },
+  { "from": "10.0.4.17", "to": null }
+]
+```
 
 ### Publishing
 

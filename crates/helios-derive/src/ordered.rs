@@ -211,7 +211,7 @@ impl Ordered {
                         Kind::StateChange => self.change(definition, counts, event, &mut out),
                         Kind::Sequence => self.step(definition, counts, event, &mut out),
                         Kind::Fusion => self.account(definition, counts, event),
-                        Kind::Aggregate | Kind::Interaction => {}
+                        Kind::Aggregate | Kind::Interaction | Kind::Binding => {}
                     }
                 }
             }

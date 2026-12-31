@@ -228,6 +228,23 @@ pub struct State {
     pub ordered: Ordered,
     pub rates: crate::rate::Rates,
     pub counts: Counts,
+    /// What a binding's events said, until the engine takes it up: it is
+    /// the engine that knows what every name means.
+    pub said: Vec<Said>,
+}
+
+/// One event of a binding: that from `time` a name means something, or
+/// stopped meaning what it did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub time: i64,
+    pub name: helios_graph::Entity,
+    /// What the event says it means, or meant: an event that ends a
+    /// meaning need not say which.
+    pub means: Option<helios_graph::Entity>,
+    /// Whether the event ends it.
+    pub ends: bool,
+    pub lasting: i64,
 }
 
 impl Default for State {
@@ -239,6 +256,7 @@ impl Default for State {
             ordered: Ordered::default(),
             rates: crate::rate::Rates::default(),
             counts: Counts::default(),
+            said: Vec::new(),
         }
     }
 }

@@ -1,0 +1,490 @@
+[
+  {
+    "name": "dnsmasq grants an address, with the name the client gave",
+    "record": "<30>Dec 29 09:00:01 gw dnsmasq-dhcp[1310]: DHCPACK(br0) 10.0.4.17 aa:bb:cc:00:11:22 laptop-3",
+    "event": {
+      "activity_id": 5,
+      "activity_name": "Ack",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "DHCP Activity",
+      "class_uid": 4004,
+      "dst_endpoint": {
+        "hostname": "gw"
+      },
+      "message": "DHCPACK(br0) 10.0.4.17 aa:bb:cc:00:11:22 laptop-3",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "dnsmasq"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "hostname": "laptop-3",
+        "interface_name": "br0",
+        "ip": "10.0.4.17",
+        "mac": "aa:bb:cc:00:11:22"
+      },
+      "status_id": 1,
+      "time": "2025-12-29T09:00:01Z",
+      "type_name": "DHCP Activity: Ack",
+      "type_uid": 400405,
+      "unmapped": {
+        "facility": 3,
+        "procid": "1310",
+        "severity": 6
+      }
+    }
+  },
+  {
+    "name": "dnsmasq grants an address to a client that gave no name",
+    "record": "<30>Dec 29 09:00:02 gw dnsmasq-dhcp[1310]: DHCPACK(br0) 10.0.4.18 AA:BB:CC:00:11:33",
+    "event": {
+      "activity_id": 5,
+      "activity_name": "Ack",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "DHCP Activity",
+      "class_uid": 4004,
+      "dst_endpoint": {
+        "hostname": "gw"
+      },
+      "message": "DHCPACK(br0) 10.0.4.18 AA:BB:CC:00:11:33",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "dnsmasq"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "interface_name": "br0",
+        "ip": "10.0.4.18",
+        "mac": "aa:bb:cc:00:11:33"
+      },
+      "status_id": 1,
+      "time": "2025-12-29T09:00:02Z",
+      "type_name": "DHCP Activity: Ack",
+      "type_uid": 400405,
+      "unmapped": {
+        "facility": 3,
+        "procid": "1310",
+        "severity": 6
+      }
+    }
+  },
+  {
+    "name": "dnsmasq hears a client looking for a server",
+    "record": "<30>Dec 29 09:00:00 gw dnsmasq-dhcp[1310]: DHCPDISCOVER(br0) aa:bb:cc:00:11:22",
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Discover",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "DHCP Activity",
+      "class_uid": 4004,
+      "dst_endpoint": {
+        "hostname": "gw"
+      },
+      "message": "DHCPDISCOVER(br0) aa:bb:cc:00:11:22",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "dnsmasq"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "interface_name": "br0",
+        "mac": "aa:bb:cc:00:11:22"
+      },
+      "time": "2025-12-29T09:00:00Z",
+      "type_name": "DHCP Activity: Discover",
+      "type_uid": 400401,
+      "unmapped": {
+        "facility": 3,
+        "procid": "1310",
+        "severity": 6
+      }
+    }
+  },
+  {
+    "name": "dnsmasq refuses a request, and says why",
+    "record": "<30>Dec 29 09:00:03 gw dnsmasq-dhcp[1310]: DHCPNAK(br0) 10.0.9.9 aa:bb:cc:00:11:44 wrong network",
+    "event": {
+      "activity_id": 6,
+      "activity_name": "Nak",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "DHCP Activity",
+      "class_uid": 4004,
+      "dst_endpoint": {
+        "hostname": "gw"
+      },
+      "message": "DHCPNAK(br0) 10.0.9.9 aa:bb:cc:00:11:44 wrong network",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "dnsmasq"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "interface_name": "br0",
+        "ip": "10.0.9.9",
+        "mac": "aa:bb:cc:00:11:44"
+      },
+      "status_detail": "wrong network",
+      "status_id": 2,
+      "time": "2025-12-29T09:00:03Z",
+      "type_name": "DHCP Activity: Nak",
+      "type_uid": 400406,
+      "unmapped": {
+        "facility": 3,
+        "procid": "1310",
+        "severity": 6
+      }
+    }
+  },
+  {
+    "name": "dnsmasq is told an address is given up",
+    "record": "<30>Dec 29 14:00:00 gw dnsmasq-dhcp[1310]: DHCPRELEASE(br0) 10.0.4.17 aa:bb:cc:00:11:22",
+    "event": {
+      "activity_id": 7,
+      "activity_name": "Release",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "DHCP Activity",
+      "class_uid": 4004,
+      "dst_endpoint": {
+        "hostname": "gw"
+      },
+      "message": "DHCPRELEASE(br0) 10.0.4.17 aa:bb:cc:00:11:22",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "dnsmasq"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "interface_name": "br0",
+        "ip": "10.0.4.17",
+        "mac": "aa:bb:cc:00:11:22"
+      },
+      "time": "2025-12-29T14:00:00Z",
+      "type_name": "DHCP Activity: Release",
+      "type_uid": 400407,
+      "unmapped": {
+        "facility": 3,
+        "procid": "1310",
+        "severity": 6
+      }
+    }
+  },
+  {
+    "name": "ISC dhcpd grants an address",
+    "record": "<30>Dec 29 09:00:01 dhcp-1 dhcpd[801]: DHCPACK on 10.0.4.17 to aa:bb:cc:00:11:22 (laptop-3) via eth0",
+    "event": {
+      "activity_id": 5,
+      "activity_name": "Ack",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "DHCP Activity",
+      "class_uid": 4004,
+      "dst_endpoint": {
+        "hostname": "dhcp-1"
+      },
+      "message": "DHCPACK on 10.0.4.17 to aa:bb:cc:00:11:22 (laptop-3) via eth0",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "ISC DHCP"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "hostname": "laptop-3",
+        "interface_name": "eth0",
+        "ip": "10.0.4.17",
+        "mac": "aa:bb:cc:00:11:22"
+      },
+      "status_id": 1,
+      "time": "2025-12-29T09:00:01Z",
+      "type_name": "DHCP Activity: Ack",
+      "type_uid": 400405,
+      "unmapped": {
+        "facility": 3,
+        "procid": "801",
+        "severity": 6
+      }
+    }
+  },
+  {
+    "name": "ISC dhcpd is asked for an address, through another server",
+    "record": "<30>Dec 29 09:00:01 dhcp-1 dhcpd[801]: DHCPREQUEST for 10.0.4.17 (10.0.4.1) from aa:bb:cc:00:11:22 (laptop-3) via eth0",
+    "event": {
+      "activity_id": 3,
+      "activity_name": "Request",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "DHCP Activity",
+      "class_uid": 4004,
+      "dst_endpoint": {
+        "hostname": "dhcp-1"
+      },
+      "message": "DHCPREQUEST for 10.0.4.17 (10.0.4.1) from aa:bb:cc:00:11:22 (laptop-3) via eth0",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "ISC DHCP"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "hostname": "laptop-3",
+        "interface_name": "eth0",
+        "ip": "10.0.4.17",
+        "mac": "aa:bb:cc:00:11:22"
+      },
+      "time": "2025-12-29T09:00:01Z",
+      "type_name": "DHCP Activity: Request",
+      "type_uid": 400403,
+      "unmapped": {
+        "facility": 3,
+        "procid": "801",
+        "severity": 6
+      }
+    }
+  },
+  {
+    "name": "ISC dhcpd is told an address is given up",
+    "record": "<30>Dec 29 14:00:00 dhcp-1 dhcpd[801]: DHCPRELEASE of 10.0.4.17 from aa:bb:cc:00:11:22 (laptop-3) via eth0 (found)",
+    "event": {
+      "activity_id": 7,
+      "activity_name": "Release",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "DHCP Activity",
+      "class_uid": 4004,
+      "dst_endpoint": {
+        "hostname": "dhcp-1"
+      },
+      "message": "DHCPRELEASE of 10.0.4.17 from aa:bb:cc:00:11:22 (laptop-3) via eth0 (found)",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "ISC DHCP"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "hostname": "laptop-3",
+        "interface_name": "eth0",
+        "ip": "10.0.4.17",
+        "mac": "aa:bb:cc:00:11:22"
+      },
+      "status_detail": "found",
+      "time": "2025-12-29T14:00:00Z",
+      "type_name": "DHCP Activity: Release",
+      "type_uid": 400407,
+      "unmapped": {
+        "facility": 3,
+        "procid": "801",
+        "severity": 6
+      }
+    }
+  },
+  {
+    "name": "ISC dhcpd has no address left to offer",
+    "record": "<30>Dec 29 09:00:00 dhcp-1 dhcpd[801]: DHCPDISCOVER from aa:bb:cc:00:11:55 via eth0: network 10.0.4.0/24: no free leases",
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Discover",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "DHCP Activity",
+      "class_uid": 4004,
+      "dst_endpoint": {
+        "hostname": "dhcp-1"
+      },
+      "message": "DHCPDISCOVER from aa:bb:cc:00:11:55 via eth0: network 10.0.4.0/24: no free leases",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "ISC DHCP"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "interface_name": "eth0",
+        "mac": "aa:bb:cc:00:11:55"
+      },
+      "status_detail": "network 10.0.4.0/24: no free leases",
+      "time": "2025-12-29T09:00:00Z",
+      "type_name": "DHCP Activity: Discover",
+      "type_uid": 400401,
+      "unmapped": {
+        "facility": 3,
+        "procid": "801",
+        "severity": 6
+      }
+    }
+  },
+  {
+    "name": "a client that calls itself something meant to be read as the rest of the line",
+    "record": "<30>Dec 29 09:00:04 dhcp-1 dhcpd[801]: DHCPACK on 10.0.4.19 to aa:bb:cc:00:11:66 (web-1) via eth0 (x) via eth0",
+    "event": {
+      "activity_id": 5,
+      "activity_name": "Ack",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "DHCP Activity",
+      "class_uid": 4004,
+      "dst_endpoint": {
+        "hostname": "dhcp-1"
+      },
+      "message": "DHCPACK on 10.0.4.19 to aa:bb:cc:00:11:66 (web-1) via eth0 (x) via eth0",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "ISC DHCP"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "hostname": "web-1) via eth0 (x",
+        "interface_name": "eth0",
+        "ip": "10.0.4.19",
+        "mac": "aa:bb:cc:00:11:66"
+      },
+      "status_id": 1,
+      "time": "2025-12-29T09:00:04Z",
+      "type_name": "DHCP Activity: Ack",
+      "type_uid": 400405,
+      "unmapped": {
+        "facility": 3,
+        "procid": "801",
+        "severity": 6
+      }
+    }
+  },
+  {
+    "name": "the same trick against dnsmasq",
+    "record": "<30>Dec 29 09:00:05 gw dnsmasq-dhcp[1310]: DHCPACK(br0) 10.0.4.20 aa:bb:cc:00:11:77 10.0.0.1 00:00:00:00:00:01 web-1",
+    "event": {
+      "activity_id": 5,
+      "activity_name": "Ack",
+      "category_name": "Network Activity",
+      "category_uid": 4,
+      "class_name": "DHCP Activity",
+      "class_uid": 4004,
+      "dst_endpoint": {
+        "hostname": "gw"
+      },
+      "message": "DHCPACK(br0) 10.0.4.20 aa:bb:cc:00:11:77 10.0.0.1 00:00:00:00:00:01 web-1",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "dnsmasq"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "hostname": "10.0.0.1 00:00:00:00:00:01 web-1",
+        "interface_name": "br0",
+        "ip": "10.0.4.20",
+        "mac": "aa:bb:cc:00:11:77"
+      },
+      "status_id": 1,
+      "time": "2025-12-29T09:00:05Z",
+      "type_name": "DHCP Activity: Ack",
+      "type_uid": 400405,
+      "unmapped": {
+        "facility": 3,
+        "procid": "1310",
+        "severity": 6
+      }
+    }
+  },
+  {
+    "name": "something a DHCP server says that is not part of the exchange",
+    "record": "<30>Dec 29 08:59:00 gw dnsmasq-dhcp[1310]: DHCP, IP range 10.0.4.10 -- 10.0.4.250, lease time 12h",
+    "event": {
+      "activity_id": 0,
+      "activity_name": "Unknown",
+      "category_name": "",
+      "category_uid": 0,
+      "class_name": "Base Event",
+      "class_uid": 0,
+      "dst_endpoint": {
+        "hostname": "gw"
+      },
+      "message": "DHCP, IP range 10.0.4.10 -- 10.0.4.250, lease time 12h",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "dnsmasq"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "time": "2025-12-29T08:59:00Z",
+      "type_name": "Base Event: Unknown",
+      "type_uid": 0,
+      "unmapped": {
+        "facility": 3,
+        "procid": "1310",
+        "severity": 6
+      }
+    }
+  }
+]

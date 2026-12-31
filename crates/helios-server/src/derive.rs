@@ -137,17 +137,17 @@ impl Derivations {
         let mut tables = HashMap::new();
         let mut running = Vec::new();
         for derivation in compiled {
-            // An interaction's rows go to the table of edges, which is
-            // there already and is no derivation's own.
-            if derivation.definition.edge.is_some() {
-                if let Some(schema) = store.schema(helios_graph::EDGES) {
-                    let edges = helios_graph::EDGES.to_string();
-                    tables.insert(edges.clone(), (edges, schema));
+            // An interaction's rows go to the table of edges, and a
+            // binding's to the table of bindings, which are there already
+            // and are no derivation's own.
+            if let Some(kept) = derivation.definition.table() {
+                if let Some(schema) = store.schema(kept) {
+                    tables.insert(kept.to_string(), (kept.to_string(), schema));
                     running.push(derivation);
                 } else {
                     refused.push(Refused {
                         name: derivation.name.clone(),
-                        why: "the table of edges is not there".to_string(),
+                        why: format!("the table {kept} is not there"),
                     });
                 }
                 continue;
@@ -273,6 +273,51 @@ impl Derivations {
         conformed(&inner.tables, made)
     }
 
+    /// What a name meant at a time, with what it resolves to once every
+    /// name on the way is followed, and what else it has lately meant.
+    pub fn meant(&self, name: &helios_graph::Entity, at: i64) -> serde_json::Value {
+        let inner = self.inner.lock().unwrap();
+        let bindings = inner.engine.bindings();
+        let time = |micros: i64| {
+            chrono::DateTime::from_timestamp_micros(micros)
+                .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
+        };
+        let history: Vec<serde_json::Value> = bindings
+            .history(name)
+            .into_iter()
+            .map(|meaning| {
+                serde_json::json!({
+                    "means": meaning.to.to_string(),
+                    "since": time(meaning.since),
+                    "until": time(meaning.until),
+                    "said_by": meaning.by,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "name": name.to_string(),
+            "at": time(at),
+            "means": bindings.meant(name, at).map(|meaning| meaning.to.to_string()),
+            "resolves_to": bindings.resolve(name, at).map(|entity| entity.to_string()),
+            "history": history,
+        })
+    }
+
+    /// How many names mean something, and what became of what bindings
+    /// said.
+    pub fn bound(&self) -> serde_json::Value {
+        let inner = self.inner.lock().unwrap();
+        let bindings = inner.engine.bindings();
+        serde_json::json!({
+            "names": bindings.len(),
+            "most_names": helios_graph::MOST_BOUND,
+            "renewed": bindings.counts.renewed,
+            "late": bindings.counts.late,
+            "names_not_held": bindings.counts.over,
+            "endings_not_theirs": bindings.counts.not_theirs,
+        })
+    }
+
     /// Says that Helios has only now begun to listen again, once the log
     /// has been given: what was not heard while it was stopped is not
     /// taken for what was not sent.
@@ -327,8 +372,9 @@ impl Derivations {
             .engine
             .running()
             .iter()
-            // Edges are not events, and no rule is written on them.
-            .filter(|running| running.derivation.definition.edge.is_none())
+            // Edges and bindings are not events, and no rule is written
+            // on them.
+            .filter(|running| running.derivation.definition.table().is_none())
             .filter_map(|running| {
                 let mut described = running.derivation.readable().described;
                 let (table, schema) = inner.tables.get(&described.name)?;

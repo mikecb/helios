@@ -130,7 +130,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "propose_mapping",
-            description: "Proposes a mapping for one dataset: a VRL program that makes an OCSF                 event of each of its records, with sample records. You change nothing by this.                 Helios tries the mapping in a process of its own, on your samples and on the                 dataset's records of the last day, and the answer says what it found: the                 event each sample becomes, how many recent records came out in a class, and,                 if the dataset has a mapping already, which columns yours would add, alter or                 empty. Read that answer: a mapping that does not compile, or leaves every                 sample a Base Event, is refused with the reason, and you may propose again.                 What you say of your own mapping is not evidence; the trial is. The program                 sees the parsed record as `.record` and writes OCSF attributes at the root                 (`.class_uid = 3002`, `.user.name = del(.record.user)`). Whatever is left in                 `.record` is kept in `unmapped`, so take with `del()` what you place. Take the                 samples from sample_records, unaltered.",
+            description: "Proposes a mapping for one dataset: a VRL program that makes an OCSF event of each of its records, with sample records. You change nothing by this. Helios tries the mapping in a process of its own, on your samples and on the dataset's records of the last day, and the answer says what it found: the event each sample becomes, how many recent records came out in a class, and, if the dataset has a mapping already, which columns yours would add, alter or empty. Read that answer: a mapping that does not compile, or leaves every sample a Base Event, is refused with the reason, and you may propose again. What you say of your own mapping is not evidence; the trial is. The program sees the parsed record as `.record` and writes OCSF attributes at the root (`.class_uid = 3002`, `.user.name = del(.record.user)`). Whatever is left in `.record` is kept in `unmapped`, so take with `del()` what you place. Take the samples from sample_records, unaltered.",
             input: object(
                 json!({
                     "dataset": {"type": "string"},
@@ -356,8 +356,27 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "graph_meant",
+            description: "What a name meant at a time: the host an address was leased to, \
+                for one. `means` is what it was bound to then, `resolves_to` what that comes \
+                to once every name on the way is followed, and `history` what else it has \
+                meant in the last three days, newest first. An edge is of what its names \
+                meant when it happened, and says the name in `written_as`; this is how to \
+                ask the same of a name seen anywhere else. Nothing in `means` is no \
+                evidence the name was unused: only that no binding said what it was.",
+            input: object(
+                json!({
+                    "name": {"type": "string",
+                        "description": "The name, as kind:name, such as address:10.0.4.17"},
+                    "at": {"type": "string",
+                        "description": "A date or an ISO time; now if not given"},
+                }),
+                &["name"],
+            ),
+        },
+        Tool {
             name: "list_proposals",
-            description: "The proposals there are, newest first: what each would change, who                 proposed it, its tier (`adds` takes nothing away from what is seen; `changes`                 alters or takes away something) and where it stands.",
+            description: "The proposals there are, newest first: what each would change, who proposed it, its tier (`adds` takes nothing away from what is seen; `changes` alters or takes away something) and where it stands.",
             input: object(
                 json!({
                     "state": {"type": "string",
@@ -369,7 +388,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "get_proposal",
-            description: "One proposal in full: what trying it found, the decision if there is                 one, and the pack itself (its manifest, its mapping, and its samples with the                 events they become).",
+            description: "One proposal in full: what trying it found, the decision if there is one, and the pack itself (its manifest, its mapping, and its samples with the events they become).",
             input: object(json!({"id": {"type": "string"}}), &["id"]),
         },
     ]
@@ -436,6 +455,7 @@ pub(crate) async fn call_as(
         "propose_detection" => propose_detection(api, by, arguments).await,
         "graph_neighbours" => graph_neighbours(api, arguments),
         "graph_between" => graph_between(api, arguments),
+        "graph_meant" => graph_meant(api, arguments),
         "list_proposals" => list_proposals(api, arguments),
         "get_proposal" => get_proposal(api, arguments),
         _ => unreachable!("every tool listed is run here"),
@@ -507,6 +527,15 @@ fn graph_between(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
             text(arguments, "to")?,
         )
         .map_err(|why| failed("invalid_arguments", why))
+}
+
+fn graph_meant(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+    crate::graph::meant(
+        &api.core.derivations,
+        text(arguments, "name")?,
+        text(arguments, "at")?,
+    )
+    .map_err(|why| failed("invalid_arguments", why))
 }
 
 fn list_datasets(api: &Api) -> Value {

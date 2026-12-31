@@ -270,9 +270,10 @@ pub fn test(pack: &Pack, derivations: &[PackDerivation]) -> Vec<DerivationResult
                 };
                 let events = match closed(&made, &derivation.definition.dataset) {
                     // Every interaction's rows are in the one table of
-                    // edges: a case is of its own.
+                    // edges, and every binding's in the one of bindings:
+                    // a case is of its own.
                     Ok(mut events) => {
-                        if derivation.definition.edge.is_some() {
+                        if derivation.definition.table().is_some() {
                             events.retain(|row| {
                                 at(row, "derivation") == Some(Json::from(derivation.name.as_str()))
                             });
@@ -430,6 +431,8 @@ pub fn at(event: &Json, path: &str) -> Option<Json> {
 fn same(has: Option<&Json>, want: &Json) -> bool {
     match (has, want) {
         (Some(has), want) if has == want => true,
+        // A case that says null says the column is empty.
+        (None, Json::Null) => true,
         (Some(Json::String(text)), want) if !want.is_string() => {
             serde_json::from_str::<Json>(text).is_ok_and(|held| &held == want)
         }

@@ -58,6 +58,96 @@ pub enum Kind {
     /// An edge between two entities, with how it went (DESIGN 7.1): what
     /// it makes is rows of the table of edges, and not events.
     Interaction,
+    /// What a name meant, and from when (DESIGN 5.3): what it makes is
+    /// rows of the table of bindings, and not events.
+    Binding,
+}
+
+/// The names a binding's key has for its parts.
+pub const NAME: &str = "name";
+pub const MEANS: &str = "means";
+pub const LASTS: &str = "lasts";
+pub const ENDS: &str = "ends";
+/// How long a name means what it was said to, where a binding does not
+/// say, and the shortest and the longest it may.
+const DEFAULT_LASTING: Span = Span(86_400 * SECOND);
+const SHORTEST_LASTING: i64 = 60 * SECOND;
+pub const LONGEST_LASTING: i64 = 30 * 86_400 * SECOND;
+/// The most values of a column a binding may give as its ending.
+const MOST_ENDING_VALUES: usize = 64;
+
+/// What a binding says an event is: that a name means an entity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Binds {
+    pub name: helios_graph::Kind,
+    pub means: helios_graph::Kind,
+    /// For how long, where the event does not say.
+    pub lasts: i64,
+    /// What the column of `ends` holds in an event that ends it.
+    pub ends: std::collections::BTreeSet<String>,
+}
+
+/// How long a binding lasts, as it is written: a time, or the column of
+/// an event that says in seconds and the time where it does not.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum LastsFile {
+    For(Span),
+    Of {
+        seconds: String,
+        #[serde(default)]
+        or: Option<Span>,
+    },
+}
+
+/// Which events end a binding, as it is written.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndsFile {
+    of: String,
+    is: Vec<serde_yaml_ng::Value>,
+}
+
+/// A binding as it is written.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BindingFile {
+    title: String,
+    #[serde(default)]
+    description: String,
+    #[allow(dead_code)]
+    kind: Kind,
+    reads: Reads,
+    #[serde(default, rename = "where")]
+    picks: Option<serde_yaml_ng::Value>,
+    name: EndFile,
+    means: EndFile,
+    #[serde(default)]
+    lasts: Option<LastsFile>,
+    #[serde(default)]
+    ends: Option<EndsFile>,
+}
+
+/// A value of a column as a file writes it, as the text it is compared
+/// with. `None` for what is not text, a number, true or false.
+fn written(value: serde_yaml_ng::Value) -> Option<String> {
+    match value {
+        serde_yaml_ng::Value::String(text) => Some(text),
+        serde_yaml_ng::Value::Number(number) => Some(number.to_string()),
+        serde_yaml_ng::Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    }
+}
+
+/// The kind of entity a file names, or why it is none.
+fn kind_of(end: &str, named: &str) -> Result<helios_graph::Kind, String> {
+    helios_graph::Kind::named(named).ok_or_else(|| {
+        let kinds: Vec<&str> = helios_graph::Kind::ALL.iter().map(|k| k.as_str()).collect();
+        format!(
+            "the {end} is a {named:?}, which is not a kind of entity: the kinds are {}",
+            kinds.join(", ")
+        )
+    })
 }
 
 /// The shortest and the longest stretch an edge is counted over.
@@ -204,13 +294,14 @@ impl Kind {
             Kind::Sequence => "sequence",
             Kind::Fusion => "fusion",
             Kind::Interaction => "interaction",
+            Kind::Binding => "binding",
         }
     }
 
     /// Whether it takes its events in the order they happened, and so
     /// only once the records received are `wait` past them.
     pub fn in_order(self) -> bool {
-        !self.is_counted()
+        !self.is_counted() && self != Kind::Binding
     }
 
     /// Whether it counts events alike in windows, as an aggregate does.
@@ -441,6 +532,10 @@ pub struct Definition {
     /// an interaction's file is read by [`Definition::of_interaction`].
     #[serde(skip)]
     pub edge: Option<Edge>,
+    /// For a binding: what it says an event is. Read by
+    /// [`Definition::of_binding`].
+    #[serde(skip)]
+    pub binds: Option<Binds>,
 }
 
 /// In place of a column in a measure: the rules of `counted` an event
@@ -579,6 +674,7 @@ impl Definition {
                 .collect(),
             in_log_names: true,
             edge: None,
+            binds: None,
         };
         definition.check()?;
         Ok(definition)
@@ -590,15 +686,7 @@ impl Definition {
     fn of_interaction(source: &str) -> Result<Definition, String> {
         let file: InteractionFile = serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
         let words = |all: &[&str]| all.join(", ");
-        let kind = |end: &str, named: &str| {
-            helios_graph::Kind::named(named).ok_or_else(|| {
-                let kinds: Vec<&str> = helios_graph::Kind::ALL.iter().map(|k| k.as_str()).collect();
-                format!(
-                    "the {end} is a {named:?}, which is not a kind of entity: the kinds are {}",
-                    words(&kinds)
-                )
-            })
-        };
+        let kind = kind_of;
         let predicate = helios_graph::Predicate::named(&file.predicate).ok_or_else(|| {
             let all: Vec<&str> = helios_graph::Predicate::ALL
                 .iter()
@@ -619,7 +707,7 @@ impl Definition {
             Some(OutcomeFile::Always(word)) => {
                 Outcomes::Always(helios_graph::Outcome::named(&word).ok_or_else(|| {
                     format!(
-                        "outcome is {word:?}, and is succeeded, failed, denied or unknown, or                          a column with what its values mean"
+                        "outcome is {word:?}, and is succeeded, failed, denied or unknown, or a column with what its values mean"
                     )
                 })?)
             }
@@ -630,19 +718,17 @@ impl Definition {
                 denied,
             }) => {
                 let mut values = BTreeMap::new();
-                for (outcome, written) in [
+                for (outcome, values_written) in [
                     (helios_graph::Outcome::Succeeded, succeeded),
                     (helios_graph::Outcome::Failed, failed),
                     (helios_graph::Outcome::Denied, denied),
                 ] {
-                    for value in written {
-                        let text = match value {
-                            serde_yaml_ng::Value::String(text) => text,
-                            serde_yaml_ng::Value::Number(number) => number.to_string(),
-                            serde_yaml_ng::Value::Bool(flag) => flag.to_string(),
-                            _ => {
+                    for value in values_written {
+                        let text = match written(value) {
+                            Some(text) => text,
+                            None => {
                                 return Err(format!(
-                                    "outcome: what {of} may hold is written as text, a number,                                      true or false"
+                                    "outcome: what {of} may hold is written as text, a number, true or false"
                                 ));
                             }
                         };
@@ -659,7 +745,7 @@ impl Definition {
                 }
                 if values.is_empty() {
                     return Err(format!(
-                        "outcome: nothing {of} may hold is said to mean anything: give                          succeeded, failed or denied the values that mean it"
+                        "outcome: nothing {of} may hold is said to mean anything: give succeeded, failed or denied the values that mean it"
                     ));
                 }
                 if values.len() > MOST_OUTCOME_VALUES {
@@ -712,9 +798,108 @@ impl Definition {
                 object: kind("object", &file.object.kind)?,
                 outcome,
             }),
+            binds: None,
         };
         definition.check()?;
         Ok(definition)
+    }
+
+    /// A binding as a derivation: each event it picks says that a name
+    /// means an entity from then, or that it stopped, and each change of
+    /// what a name means is a row of the table of bindings.
+    fn of_binding(source: &str) -> Result<Definition, String> {
+        let file: BindingFile = serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
+        let mut key = BTreeMap::from([
+            (NAME.to_string(), file.name.is.clone()),
+            (MEANS.to_string(), file.means.is.clone()),
+        ]);
+        let lasts = match file.lasts {
+            None => DEFAULT_LASTING,
+            Some(LastsFile::For(lasts)) => lasts,
+            Some(LastsFile::Of { seconds, or }) => {
+                key.insert(LASTS.to_string(), seconds);
+                or.unwrap_or(DEFAULT_LASTING)
+            }
+        };
+        if !(SHORTEST_LASTING..=LONGEST_LASTING).contains(&lasts.0) {
+            return Err(format!(
+                "lasts is {lasts}: a name means what it was said to for from 1m to 30d, and a \
+                 day unless it says"
+            ));
+        }
+        let mut ends = std::collections::BTreeSet::new();
+        if let Some(file) = file.ends {
+            for value in file.is {
+                let Some(text) = written(value) else {
+                    return Err(format!(
+                        "ends: what {} may hold is written as text, a number, true or false",
+                        file.of
+                    ));
+                };
+                ends.insert(text);
+            }
+            if ends.is_empty() {
+                return Err(format!(
+                    "ends: nothing {} may hold is said to end it: give `is` the values that do",
+                    file.of
+                ));
+            }
+            if ends.len() > MOST_ENDING_VALUES {
+                return Err(format!(
+                    "ends: {} values are given, and {MOST_ENDING_VALUES} may be",
+                    ends.len()
+                ));
+            }
+            key.insert(ENDS.to_string(), file.of);
+        }
+        let binds = Binds {
+            name: kind_of("name", &file.name.kind)?,
+            means: kind_of("meaning", &file.means.kind)?,
+            lasts: lasts.0,
+            ends,
+        };
+        let definition = Definition {
+            title: file.title,
+            description: file.description,
+            kind: Kind::Binding,
+            dataset: helios_graph::BINDINGS.to_string(),
+            reads: file.reads,
+            picks: file.picks,
+            key,
+            starts: None,
+            ends: None,
+            gap: None,
+            takes: Takes::Final,
+            publish: false,
+            steps: Vec::new(),
+            change: None,
+            beyond: None,
+            learn: None,
+            after: None,
+            within: lasts,
+            wait: None,
+            measures: BTreeMap::new(),
+            carry: BTreeMap::new(),
+            when: BTreeMap::new(),
+            most: None,
+            emit: String::new(),
+            counted: Vec::new(),
+            in_log_names: false,
+            edge: None,
+            binds: Some(binds),
+        };
+        definition.check()?;
+        Ok(definition)
+    }
+
+    /// The table Helios keeps that this fills, where what it makes is
+    /// rows of one and not events: edges, or bindings.
+    pub fn table(&self) -> Option<&'static str> {
+        match self.kind {
+            Kind::Interaction => Some(helios_graph::EDGES),
+            Kind::Binding => Some(helios_graph::BINDINGS),
+            _ => None,
+        }
     }
 
     /// Reads one derivation and holds it to its bounds.
@@ -725,15 +910,17 @@ impl Definition {
                 source.len()
             ));
         }
-        // An interaction is written in words of its own, so which this
-        // is has to be known before it is read as either.
+        // An interaction and a binding are written in words of their
+        // own, so which this is has to be known before it is read.
         #[derive(Deserialize)]
         struct Which {
             kind: Option<Kind>,
         }
         let which: Result<Which, _> = serde_yaml_ng::from_str(source);
-        if which.is_ok_and(|which| which.kind == Some(Kind::Interaction)) {
-            return Definition::of_interaction(source);
+        match which.ok().and_then(|which| which.kind) {
+            Some(Kind::Interaction) => return Definition::of_interaction(source),
+            Some(Kind::Binding) => return Definition::of_binding(source),
+            _ => {}
         }
         let read: Definition = serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
         read.check()?;
@@ -754,6 +941,12 @@ impl Definition {
             return Err(format!(
                 "{} is the table of edges, which interactions fill, and not a dataset to make",
                 helios_graph::EDGES
+            ));
+        }
+        if self.dataset == helios_graph::BINDINGS && self.kind != Kind::Binding {
+            return Err(format!(
+                "{} is the table of bindings, which bindings fill, and not a dataset to make",
+                helios_graph::BINDINGS
             ));
         }
         let reads = self.reads.all();
@@ -830,6 +1023,7 @@ impl Definition {
         }
         let longest = match self.kind {
             Kind::Aggregate | Kind::Interaction => LONGEST_WINDOW,
+            Kind::Binding => LONGEST_LASTING,
             Kind::Span | Kind::Sequence => LONGEST_SPAN,
             Kind::StateChange => LONGEST_MEMORY,
             Kind::Fusion => LONGEST_FUSION,
@@ -855,12 +1049,17 @@ impl Definition {
                 "most is {most}, and may be from 1 to {CEILING_MOST}"
             ));
         }
-        if self.kind == Kind::Interaction {
-            return match self.edge {
-                Some(_) => Ok(()),
-                None => {
-                    Err("an interaction is a file of its own, and not written as this".to_string())
-                }
+        let own = match self.kind {
+            Kind::Interaction => Some(("an interaction", self.edge.is_some())),
+            Kind::Binding => Some(("a binding", self.binds.is_some())),
+            _ => None,
+        };
+        if let Some((what, is_read)) = own {
+            return match is_read {
+                true => Ok(()),
+                false => Err(format!(
+                    "{what} is a file of its own, and not written as this"
+                )),
             };
         }
         if self.emit.trim().is_empty() {
@@ -898,7 +1097,7 @@ impl Definition {
             not_for("steps", !self.steps.is_empty())?;
         }
         match self.kind {
-            Kind::Aggregate | Kind::Interaction => {}
+            Kind::Aggregate | Kind::Interaction | Kind::Binding => {}
             Kind::Fusion => {
                 not_for("measures", !self.measures.is_empty())?;
                 if self.reads.all().len() < 2 {
@@ -1183,6 +1382,90 @@ outcome:
             Definition::read(&format!("{word}outcome: worked\n"))
                 .unwrap_err()
                 .contains("succeeded, failed, denied or unknown")
+        );
+    }
+
+    const LEASE: &str = r#"
+title: The address a lease gives an interface
+kind: binding
+reads: dhcp
+where:
+  lease:
+    activity_id: [5, 7]
+  condition: lease
+name:
+  kind: address
+  is: src_endpoint.ip
+means:
+  kind: interface
+  is: src_endpoint.mac
+lasts:
+  seconds: lease_dur
+  or: 8h
+ends:
+  of: activity_id
+  is: [7, "Release"]
+"#;
+
+    #[test]
+    fn a_binding_is_read_as_what_it_says_a_name_means() {
+        let d = Definition::read(LEASE).unwrap();
+        assert_eq!(d.kind, Kind::Binding);
+        assert_eq!(d.dataset, helios_graph::BINDINGS);
+        assert_eq!(d.table(), Some(helios_graph::BINDINGS));
+        let key: Vec<(&str, &str)> = d
+            .key
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            key,
+            vec![
+                ("ends", "activity_id"),
+                ("lasts", "lease_dur"),
+                ("means", "src_endpoint.mac"),
+                ("name", "src_endpoint.ip"),
+            ]
+        );
+        let binds = d.binds.unwrap();
+        assert_eq!(binds.name, helios_graph::Kind::Address);
+        assert_eq!(binds.means, helios_graph::Kind::Interface);
+        assert_eq!(binds.lasts, 8 * 3_600 * SECOND);
+        assert!(binds.ends.contains("7") && binds.ends.contains("Release"));
+
+        // The least it may say: a day, and nothing ends it but another.
+        let least = LEASE.split("lasts:").next().unwrap();
+        let d = Definition::read(least).unwrap();
+        assert_eq!(d.key.len(), 2);
+        let binds = d.binds.unwrap();
+        assert_eq!(binds.lasts, 86_400 * SECOND);
+        assert!(binds.ends.is_empty());
+        // A time alone.
+        let d = Definition::read(&format!("{least}lasts: 30m\n")).unwrap();
+        assert_eq!(d.binds.unwrap().lasts, 1_800 * SECOND);
+    }
+
+    #[test]
+    fn a_binding_that_says_what_it_may_not_is_refused_for_it() {
+        let refused = |from: &str, to: &str| {
+            assert!(LEASE.contains(from), "{from}");
+            Definition::read(&LEASE.replace(from, to)).unwrap_err()
+        };
+        assert!(refused("kind: interface", "kind: nic").contains("not a kind of entity"));
+        assert!(refused("or: 8h", "or: 10s").contains("from 1m to 30d"));
+        assert!(refused("or: 8h", "or: 60d").contains("from 1m to 30d"));
+        assert!(refused("is: [7, \"Release\"]", "is: []").contains("said to end it"));
+        assert!(refused("is: [7, \"Release\"]", "is: [[7]]").contains("written as text"));
+        // It writes no event, counts nothing, and is not an edge.
+        assert!(refused("reads: dhcp", "reads: dhcp\nemit: .a = 1").contains("emit"));
+        assert!(refused("reads: dhcp", "reads: dhcp\nwithin: 5m").contains("within"));
+        assert!(refused("reads: dhcp", "reads: dhcp\npredicate: read").contains("predicate"));
+        // And no other kind may make the table.
+        let burst = BURST.replace("dataset: sshd.guessing", "dataset: bindings");
+        assert!(
+            Definition::read(&burst)
+                .unwrap_err()
+                .contains("the table of bindings")
         );
     }
 

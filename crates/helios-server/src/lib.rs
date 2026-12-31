@@ -224,6 +224,10 @@ pub async fn start(config: Config) -> Result<Running> {
         .ensure_edges(&helios_graph::fields())
         .await
         .context("the table of edges")?;
+    store
+        .ensure_bindings(&helios_graph::bindings::fields())
+        .await
+        .context("the table of bindings")?;
     let detections = detect::Detections::open(&config.data_dir)?;
     // First the tables there are, each taking what it took: the log is
     // replayed by the routes its records were first sent by.

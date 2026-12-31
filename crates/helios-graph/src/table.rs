@@ -37,6 +37,11 @@ pub struct Row {
     pub reads: String,
     /// The row's id: the same however often the stretch is told of.
     pub uid: String,
+    /// What the events named, where that is not what the edge is of: the
+    /// name a binding said meant the subject, or the object, at the time
+    /// (DESIGN 5.3). So that it can be explained, and done again.
+    pub subject_was: Option<Entity>,
+    pub object_was: Option<Entity>,
 }
 
 /// The columns of the table of edges.
@@ -67,6 +72,10 @@ pub fn fields() -> Fields {
         text("version"),
         text("reads"),
         text("uid"),
+        // The name in the events, as kind:name, where a binding said it
+        // meant the entity above. Null where the events named the entity.
+        Field::new("subject_was", DataType::Utf8, true),
+        Field::new("object_was", DataType::Utf8, true),
     ])
 }
 
@@ -82,6 +91,13 @@ pub fn batch(rows: &[Row]) -> Result<RecordBatch, String> {
     };
     let numbers = |of: &dyn Fn(&Row) -> i64| -> ArrayRef {
         Arc::new(Int64Array::from_iter_values(rows.iter().map(of)))
+    };
+    let was = |of: &dyn Fn(&Row) -> Option<&Entity>| -> ArrayRef {
+        Arc::new(
+            rows.iter()
+                .map(|row| of(row).map(Entity::to_string))
+                .collect::<StringArray>(),
+        )
     };
     let columns: Vec<ArrayRef> = vec![
         times(&|row| row.time),
@@ -99,6 +115,8 @@ pub fn batch(rows: &[Row]) -> Result<RecordBatch, String> {
         texts(&|row| &row.version),
         texts(&|row| &row.reads),
         texts(&|row| &row.uid),
+        was(&|row| row.subject_was.as_ref()),
+        was(&|row| row.object_was.as_ref()),
     ];
     RecordBatch::try_new(Arc::new(Schema::new(fields())), columns).map_err(|e| e.to_string())
 }
@@ -140,6 +158,9 @@ pub fn rows(batch: &RecordBatch) -> Result<(Vec<Row>, u64), String> {
     let (predicate, outcome) = (texts("predicate")?, texts("outcome")?);
     let (derivation, version) = (texts("derivation")?, texts("version")?);
     let (reads, uid) = (texts("reads")?, texts("uid")?);
+    // Not in a table made before there were bindings.
+    let was = |name: &str| batch.column_by_name(name).map(|_| texts(name)).transpose();
+    let (subject_was, object_was) = (was("subject_was")?, was("object_was")?);
 
     let mut read = Vec::with_capacity(batch.num_rows());
     let mut not_edges = 0;
@@ -165,6 +186,8 @@ pub fn rows(batch: &RecordBatch) -> Result<(Vec<Row>, u64), String> {
                 version: version.value(at).to_string(),
                 reads: reads.value(at).to_string(),
                 uid: uid.value(at).to_string(),
+                subject_was: written(&subject_was, at),
+                object_was: written(&object_was, at),
             })
         })();
         match row {
@@ -173,6 +196,15 @@ pub fn rows(batch: &RecordBatch) -> Result<(Vec<Row>, u64), String> {
         }
     }
     Ok((read, not_edges))
+}
+
+/// The name a row says its events had, where it says one that reads.
+fn written(column: &Option<StringArray>, at: usize) -> Option<Entity> {
+    let column = column.as_ref()?;
+    if column.is_null(at) {
+        return None;
+    }
+    Entity::parse(column.value(at)).ok()
 }
 
 fn numbers_of(times: &ArrayRef) -> Option<Int64Array> {
@@ -202,12 +234,14 @@ mod tests {
             version: "0011223344556677".to_string(),
             reads: "[\"sshd\"]".to_string(),
             uid: format!("{subject}{object}{time}"),
+            subject_was: None,
+            object_was: None,
         }
     }
 
     #[test]
     fn rows_written_are_the_rows_read() {
-        let written = vec![
+        let mut written = vec![
             row("address:10.0.0.5", "host:web-1", Outcome::Succeeded, 0, 3),
             row(
                 "address:10.0.0.9",
@@ -217,10 +251,20 @@ mod tests {
                 41,
             ),
         ];
+        written[1].subject = Entity::parse("host:laptop-3").unwrap();
+        written[1].subject_was = Some(Entity::parse("address:10.0.0.9").unwrap());
         let batch = batch(&written).unwrap();
         assert_eq!(batch.schema().fields(), &fields());
         let (read, not_edges) = rows(&batch).unwrap();
         assert_eq!(read, written);
         assert_eq!(not_edges, 0);
+
+        // A table made before there were bindings has no such columns.
+        let older = batch
+            .project(&(0..batch.num_columns() - 2).collect::<Vec<_>>())
+            .unwrap();
+        let (read, _) = rows(&older).unwrap();
+        assert_eq!(read[1].subject_was, None);
+        assert_eq!(read[1].subject, written[1].subject);
     }
 }

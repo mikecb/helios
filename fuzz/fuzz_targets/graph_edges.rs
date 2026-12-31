@@ -78,6 +78,8 @@ fuzz_target!(|input: Input| {
             version: "v".to_string(),
             reads: "[]".to_string(),
             uid: String::new(),
+            subject_was: None,
+            object_was: None,
         };
         let count = step.count as u64 + 1;
         let mut give = |count: u64| {

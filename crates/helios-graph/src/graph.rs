@@ -38,7 +38,16 @@ struct Key {
     object: u32,
     outcome: Outcome,
     said_by: u32,
+    /// What the events named, where a binding said that meant the entity:
+    /// the name's own id, or [`AS_ITSELF`].
+    subject_as: u32,
+    object_as: u32,
 }
+
+/// In place of a name: the events named the entity itself.
+const AS_ITSELF: u32 = u32::MAX;
+/// How many of the names an entity went by are given in an answer.
+const MOST_NAMES: usize = 10;
 
 impl Key {
     fn lowest(subject: u32) -> Key {
@@ -48,6 +57,8 @@ impl Key {
             object: 0,
             outcome: Outcome::ALL[0],
             said_by: 0,
+            subject_as: 0,
+            object_as: 0,
         }
     }
 
@@ -58,6 +69,8 @@ impl Key {
             object: u32::MAX,
             outcome: Outcome::ALL[Outcome::ALL.len() - 1],
             said_by: u32::MAX,
+            subject_as: u32::MAX,
+            object_as: u32::MAX,
         }
     }
 }
@@ -133,6 +146,9 @@ pub struct Neighbour {
     /// The interactions that say so. Two that tell of one occurrence from
     /// two logs are both counted.
     pub said_by: Vec<Said>,
+    /// The names the entity at the other end went by in the events, where
+    /// a binding said they meant it: the address a host had. At most ten.
+    pub written_as: Vec<String>,
 }
 
 /// What an entity touched and what touched it.
@@ -174,6 +190,10 @@ pub struct Between {
     pub subjects_of_object: usize,
     pub objects_of_subject: usize,
     pub said_by: Vec<Said>,
+    /// The names each went by in the events, where a binding said they
+    /// meant it. At most ten of each.
+    pub subject_written_as: Vec<String>,
+    pub object_written_as: Vec<String>,
 }
 
 /// How much is held.
@@ -308,12 +328,18 @@ impl Graph {
     pub fn add(&mut self, row: &Row) -> bool {
         let sayer = (row.derivation.clone(), row.version.clone());
         let known = (|| {
+            let named = |was: &Option<Entity>| match was {
+                None => Some(AS_ITSELF),
+                Some(name) => self.id(name),
+            };
             Some(Key {
                 subject: self.id(&row.subject)?,
                 predicate: row.predicate,
                 object: self.id(&row.object)?,
                 outcome: row.outcome,
                 said_by: *self.sayer_ids.get(&sayer)?,
+                subject_as: named(&row.subject_was)?,
+                object_as: named(&row.object_was)?,
             })
         })()
         .filter(|key| self.edges.contains_key(key));
@@ -333,12 +359,16 @@ impl Graph {
                         id
                     }
                 };
+                let subject_as = row.subject_was.as_ref().map(|name| self.intern(name));
+                let object_as = row.object_was.as_ref().map(|name| self.intern(name));
                 let key = Key {
                     subject: self.intern(&row.subject),
                     predicate: row.predicate,
                     object: self.intern(&row.object),
                     outcome: row.outcome,
                     said_by,
+                    subject_as: subject_as.unwrap_or(AS_ITSELF),
+                    object_as: object_as.unwrap_or(AS_ITSELF),
                 };
                 self.into.insert((key.object, key));
                 key
@@ -434,6 +464,14 @@ impl Graph {
             .collect()
     }
 
+    fn names(&self, of: &BTreeSet<u32>) -> Vec<String> {
+        of.iter()
+            .filter(|name| **name != AS_ITSELF)
+            .take(MOST_NAMES)
+            .map(|name| self.entities[*name as usize].to_string())
+            .collect()
+    }
+
     /// What an entity did and what was done to it in a window, the latest
     /// first, and at most `limit` of them.
     pub fn neighbours(
@@ -459,6 +497,7 @@ impl Graph {
             seen: Seen,
             first_ever: i64,
             by: BTreeMap<u32, u64>,
+            written_as: BTreeSet<u32>,
         }
         let mut groups: BTreeMap<(&'static str, u32, Predicate, Outcome), Group> = BTreeMap::new();
         let (mut first_seen, mut last_seen) = (None::<i64>, None::<i64>);
@@ -493,10 +532,9 @@ impl Graph {
             let Some(seen) = seen(stretches, window) else {
                 continue;
             };
-            let other = if way == "out" {
-                key.object
-            } else {
-                key.subject
+            let (other, other_as) = match way {
+                "out" => (key.object, key.object_as),
+                _ => (key.subject, key.subject_as),
             };
             let group = groups
                 .entry((way, other, key.predicate, key.outcome))
@@ -504,7 +542,9 @@ impl Graph {
                     seen: Seen { count: 0, ..seen },
                     first_ever: earliest,
                     by: BTreeMap::new(),
+                    written_as: BTreeSet::new(),
                 });
+            group.written_as.insert(other_as);
             group.seen = Seen {
                 count: group.seen.count.saturating_add(seen.count),
                 first: group.seen.first.min(seen.first),
@@ -527,6 +567,7 @@ impl Graph {
                 first_ever: group.first_ever,
                 approximate: group.seen.approximate,
                 said_by: self.said(&group.by),
+                written_as: self.names(&group.written_as),
             })
             .collect();
         neighbours.sort_by(|a, b| {
@@ -562,6 +603,8 @@ impl Graph {
             first_ever: i64,
             last_ever: i64,
             by: BTreeMap<u32, u64>,
+            subject_as: BTreeSet<u32>,
+            object_as: BTreeSet<u32>,
         }
         let mut groups: BTreeMap<(Predicate, Outcome), Group> = BTreeMap::new();
         for (key, stretches) in self.edges.range(Key::lowest(from)..=Key::highest(from)) {
@@ -574,7 +617,11 @@ impl Graph {
                 first_ever: i64::MAX,
                 last_ever: i64::MIN,
                 by: BTreeMap::new(),
+                subject_as: BTreeSet::new(),
+                object_as: BTreeSet::new(),
             });
+            group.subject_as.insert(key.subject_as);
+            group.object_as.insert(key.object_as);
             let ever: u64 = stretches.iter().map(|s| s.count).sum();
             group.count_ever = group.count_ever.saturating_add(ever);
             for stretch in stretches {
@@ -622,6 +669,8 @@ impl Graph {
                     subjects_of_object: subjects.len(),
                     objects_of_subject: objects.len(),
                     said_by: self.said(&group.by),
+                    subject_written_as: self.names(&group.subject_as),
+                    object_written_as: self.names(&group.object_as),
                 }
             })
             .collect()
@@ -649,7 +698,52 @@ mod tests {
             version: "0011223344556677".to_string(),
             reads: "[\"sshd\"]".to_string(),
             uid: format!("{subject}{object}{time}"),
+            subject_was: None,
+            object_was: None,
         }
+    }
+
+    #[test]
+    fn an_edge_of_what_a_name_meant_says_the_name() {
+        let mut graph = Graph::default();
+        // The laptop logged in twice in one minute, from two addresses.
+        for address in ["address:10.0.4.17", "address:10.0.4.99"] {
+            let mut told = row("host:laptop-3", "host:web-1", Outcome::Succeeded, 0, 1);
+            told.subject_was = Some(entity(address));
+            assert!(graph.add(&told));
+            // Told of again, it is the same row.
+            graph.add(&told);
+        }
+        // And once under its own name.
+        graph.add(&row(
+            "host:laptop-3",
+            "host:web-1",
+            Outcome::Succeeded,
+            0,
+            1,
+        ));
+        let done = all(&graph, "host:web-1", Direction::In);
+        assert_eq!(done.neighbours.len(), 1);
+        assert_eq!(done.neighbours[0].entity, "host:laptop-3");
+        assert_eq!(done.neighbours[0].count, 3);
+        assert_eq!(
+            done.neighbours[0].written_as,
+            vec!["address:10.0.4.17", "address:10.0.4.99"]
+        );
+        let between = graph.between(
+            &entity("host:laptop-3"),
+            &entity("host:web-1"),
+            Window::default(),
+        );
+        assert_eq!(between[0].count_ever, 3);
+        assert_eq!(between[0].subject_written_as.len(), 2);
+        assert!(between[0].object_written_as.is_empty());
+        // The address did nothing itself: what it meant did.
+        assert!(
+            all(&graph, "address:10.0.4.17", Direction::Both)
+                .neighbours
+                .is_empty()
+        );
     }
 
     fn entity(text: &str) -> Entity {

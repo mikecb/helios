@@ -136,6 +136,21 @@ impl Edges {
     }
 }
 
+/// What a name meant at a time, or now. `Err` is what is wrong with the
+/// question.
+pub fn meant(
+    derivations: &crate::derive::Derivations,
+    name: Option<&str>,
+    at: Option<&str>,
+) -> Result<Value, String> {
+    let name = Entity::parse(name.ok_or("name: which, as address:10.0.4.17")?)?;
+    let at = match at {
+        None => chrono::Utc::now().timestamp_micros(),
+        Some(text) => crate::feeds::parse_time(text).ok_or("at is a date or a time")?,
+    };
+    Ok(derivations.meant(&name, at))
+}
+
 /// A question about one entity, as it is asked: in words, not yet read.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Neighbourhood<'a> {
@@ -201,6 +216,8 @@ mod tests {
             version: "0".repeat(16),
             reads: "[\"sshd\"]".to_string(),
             uid: format!("{subject}{time}"),
+            subject_was: None,
+            object_was: None,
         };
         // 2026-12-29T00:10:00Z and a minute later.
         let at = 1_798_503_000_000_000;

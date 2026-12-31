@@ -1,0 +1,30 @@
+[
+  {
+    "title": "Granted, said again, taken by another, and given up",
+    "records": [
+      { "record": "<30>Dec 29 09:00:00 gw dnsmasq-dhcp[1310]: DHCPDISCOVER(br0) aa:bb:cc:00:11:22" },
+      { "record": "<30>Dec 29 09:00:01 gw dnsmasq-dhcp[1310]: DHCPACK(br0) 10.0.4.17 AA:BB:CC:00:11:22 laptop-3" },
+      { "record": "<30>Dec 29 15:00:00 gw dnsmasq-dhcp[1310]: DHCPACK(br0) 10.0.4.17 aa:bb:cc:00:11:22 laptop-3" },
+      { "record": "<30>Dec 29 16:00:00 gw dnsmasq-dhcp[1310]: DHCPACK(br0) 10.0.4.17 aa:bb:cc:00:11:99" },
+      { "record": "<30>Dec 29 16:30:00 gw dnsmasq-dhcp[1310]: DHCPRELEASE(br0) 10.0.4.17 aa:bb:cc:00:11:22" },
+      { "record": "<30>Dec 29 17:00:00 gw dnsmasq-dhcp[1310]: DHCPRELEASE(br0) 10.0.4.17 aa:bb:cc:00:11:99" },
+      { "record": "<30>Dec 29 17:00:05 gw dnsmasq-dhcp[1310]: DHCPRELEASE(br0) 10.0.4.17 aa:bb:cc:00:11:99" }
+    ],
+    "emits": [
+      { "from_kind": "address", "from": "10.0.4.17", "to_kind": "interface", "to": "aa:bb:cc:00:11:22", "derivation": "dhcp/lease" },
+      { "from": "10.0.4.17", "to": "aa:bb:cc:00:11:99" },
+      { "from": "10.0.4.17", "to": null, "until": null }
+    ]
+  },
+  {
+    "title": "ISC dhcpd's lines, and a name that is only the client's word",
+    "records": [
+      { "record": "<30>Dec 29 09:00:01 dhcp-1 dhcpd[801]: DHCPREQUEST for 10.0.4.19 from aa:bb:cc:00:11:66 (web-1) via eth0" },
+      { "record": "<30>Dec 29 09:00:01 dhcp-1 dhcpd[801]: DHCPACK on 10.0.4.19 to aa:bb:cc:00:11:66 (web-1) via eth0" },
+      { "record": "<30>Dec 29 09:00:02 dhcp-1 dhcpd[801]: DHCPNAK on 10.0.9.9 to aa:bb:cc:00:11:44 via eth0" }
+    ],
+    "emits": [
+      { "from": "10.0.4.19", "to_kind": "interface", "to": "aa:bb:cc:00:11:66" }
+    ]
+  }
+]

@@ -1,0 +1,13 @@
+name = "dhcp"
+version = "1"
+description = "DHCP servers' leases from syslog, as ISC dhcpd and dnsmasq write them: which interface had which address, and when"
+ocsf = "1.9.0"
+
+[[dataset]]
+name = "dhcp"
+format = "syslog"
+mapping = "dhcp.vrl"
+personal = ["src_endpoint.ip", "src_endpoint.mac", "src_endpoint.hostname"]
+# Searched for one value: each data file keeps a filter of what it holds.
+index = ["src_endpoint.ip", "src_endpoint.mac"]
+syslog_app = ["dhcpd", "dnsmasq-dhcp"]
