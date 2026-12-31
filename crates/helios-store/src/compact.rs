@@ -249,7 +249,6 @@ pub async fn replace(
     table_dir: &Path,
     inputs: &[Live],
     outputs: Vec<DataFile>,
-    now: SystemTime,
     manifests: &mut Manifests,
 ) -> Result<()> {
     let metadata = table.metadata();
@@ -414,7 +413,11 @@ pub async fn replace(
         }
     }
 
-    // A snapshot is not dated before the one it follows.
+    // Dated by the clock, as the library dates the commits it makes, and
+    // not by the time the caller reckons hours from: a snapshot dated ahead
+    // of the clock would have every later commit refused as earlier than
+    // it. Nor is it dated before the one it follows.
+    let now = SystemTime::now();
     let at = (now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()) as i64)
         .max(metadata.last_updated_ms());
     let snapshot = Snapshot::builder()
