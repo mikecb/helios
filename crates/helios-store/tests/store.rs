@@ -818,3 +818,159 @@ async fn nothing_is_removed_while_a_file_the_table_needs_is_missing() {
     assert!(stray.exists());
     assert_eq!(files_under(dir.path(), ".parquet").0.len(), 3);
 }
+
+/// A store with two commits to the table of records, the first covering the
+/// log to segment 1 and the second to segment 2, closed. Returns the data
+/// file the second commit wrote.
+async fn two_commits(dir: &std::path::Path) -> std::path::PathBuf {
+    let store = Store::open(dir).await.unwrap();
+    append(&store, &[json("a", NOON, r#"{"n":1}"#)], Some(1));
+    store.flush().await.unwrap().unwrap();
+    let (first, _) = files_under(dir, ".parquet");
+    append(&store, &[json("a", NOON + HOUR, r#"{"n":2}"#)], Some(2));
+    store.flush().await.unwrap().unwrap();
+    let (both, _) = files_under(dir, ".parquet");
+    both.into_iter().find(|f| !first.contains(f)).unwrap()
+}
+
+fn newest_metadata(dir: &std::path::Path) -> std::path::PathBuf {
+    files_under(dir, ".metadata.json").0.pop().unwrap()
+}
+
+async fn failure(opening: impl Future<Output = anyhow::Result<Store>>) -> String {
+    match opening.await {
+        Ok(_) => panic!("the store opened"),
+        Err(e) => format!("{e:#}"),
+    }
+}
+
+#[tokio::test]
+async fn a_commit_whose_metadata_never_reached_the_disk_is_stepped_back_for_the_log_to_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    two_commits(dir.path()).await;
+    // A power cut just after the second commit: the catalog has it, and the
+    // file it names was never written out.
+    let lost = newest_metadata(dir.path());
+    std::fs::write(&lost, b"").unwrap();
+
+    // With no log to make up for it, that is an error, and says what.
+    let said = failure(Store::open(dir.path())).await;
+    assert!(said.contains("is not all on the disk"), "{said}");
+    assert!(said.contains("missing or cut short"), "{said}");
+    // So it is if the log has been trimmed past what the commit before
+    // covers: then the rows were synced once, and this is other damage.
+    for log in [&[][..], &[3], &[3, 4]] {
+        let said = failure(Store::open_with_log(dir.path(), log)).await;
+        assert!(said.contains("Nothing has been changed"), "{log:?}: {said}");
+    }
+
+    // The log still holds segment 2, so the table goes back to the commit
+    // that covers segment 1.
+    let store = Store::open_with_log(dir.path(), &[2]).await.unwrap();
+    let back = store.stepped_back();
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].table, RECORDS);
+    assert!(
+        back[0]
+            .from
+            .ends_with(lost.file_name().unwrap().to_str().unwrap())
+    );
+    assert_ne!(back[0].from, back[0].to);
+    assert_eq!(store.committed_wal_seq(RECORDS), Some(1));
+    assert_eq!(
+        strings(&committed(&store).await, "raw"),
+        [Some(r#"{"n":1}"#.into())]
+    );
+
+    // The log is replayed, and the table goes on from there.
+    append(&store, &[json("a", NOON + HOUR, r#"{"n":2}"#)], Some(2));
+    store.flush().await.unwrap().unwrap();
+    drop(store);
+    let store = Store::open(dir.path()).await.unwrap();
+    assert!(store.stepped_back().is_empty());
+    assert_eq!(committed(&store).await.num_rows(), 2);
+    assert_eq!(store.committed_wal_seq(RECORDS), Some(2));
+}
+
+#[tokio::test]
+async fn a_commit_whose_data_never_reached_the_disk_is_stepped_back_too() {
+    for cut_short in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let data = two_commits(dir.path()).await;
+        if cut_short {
+            let whole = std::fs::read(&data).unwrap();
+            std::fs::write(&data, &whole[..whole.len() / 2]).unwrap();
+        } else {
+            std::fs::remove_file(&data).unwrap();
+        }
+
+        // The commit itself can be read, and says it covers segment 2. A
+        // log with no segment 2 means the commit was synced and the log
+        // trimmed, so this is not a commit that failed to reach the disk and
+        // there is nothing to rebuild it from. The table is left as it is,
+        // and said to be damaged; so it is where there is no log at all.
+        for log in [None, Some(&[][..]), Some(&[3][..])] {
+            let store = match log {
+                None => Store::open(dir.path()).await.unwrap(),
+                Some(log) => Store::open_with_log(dir.path(), log).await.unwrap(),
+            };
+            assert!(store.stepped_back().is_empty(), "{log:?}");
+            let damaged = store.damaged();
+            assert_eq!(damaged.len(), 1, "{log:?}");
+            assert_eq!(damaged[0].table, RECORDS);
+            let why = &damaged[0].why;
+            let wanted = if cut_short {
+                "bytes and was written as"
+            } else {
+                "is missing"
+            };
+            assert!(why.contains(wanted), "{why}");
+            assert_eq!(store.committed_wal_seq(RECORDS), Some(2));
+            // Nothing is removed from a table in that state.
+            let later = std::time::SystemTime::now() + hours(7);
+            if !cut_short {
+                assert!(store.tidy(&Retention::default(), later).await.is_err());
+            }
+        }
+
+        let store = Store::open_with_log(dir.path(), &[2, 3]).await.unwrap();
+        assert_eq!(store.stepped_back().len(), 1);
+        assert!(store.damaged().is_empty());
+        assert_eq!(store.committed_wal_seq(RECORDS), Some(1));
+        assert_eq!(committed(&store).await.num_rows(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_lost_commit_that_only_expired_snapshots_is_stepped_back_too() {
+    let dir = tempfile::tempdir().unwrap();
+    two_commits(dir.path()).await;
+    let store = Store::open(dir.path()).await.unwrap();
+    append(&store, &[json("a", NOON, r#"{"n":3}"#)], Some(3));
+    store.flush().await.unwrap().unwrap();
+    // Expiring snapshots is a commit too, and holds no rows.
+    let later = std::time::SystemTime::now() + hours(7);
+    let tidied = store.tidy(&Retention::default(), later).await.unwrap();
+    assert_eq!(tidied.snapshots, 1);
+    drop(store);
+    std::fs::write(newest_metadata(dir.path()), b"").unwrap();
+
+    // What the lost commit covered cannot be read from it. The commit before
+    // it covers segment 3, and the log begins at 4, so nothing is missing.
+    let store = Store::open_with_log(dir.path(), &[4]).await.unwrap();
+    assert_eq!(store.stepped_back().len(), 1);
+    assert_eq!(store.committed_wal_seq(RECORDS), Some(3));
+    assert_eq!(committed(&store).await.num_rows(), 3);
+    // The snapshots are expired again in time, and the table reopens.
+    assert_eq!(
+        store
+            .tidy(&Retention::default(), later)
+            .await
+            .unwrap()
+            .snapshots,
+        1
+    );
+    drop(store);
+    let store = Store::open(dir.path()).await.unwrap();
+    assert_eq!(committed(&store).await.num_rows(), 3);
+}

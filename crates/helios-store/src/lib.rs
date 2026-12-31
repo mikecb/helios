@@ -15,6 +15,7 @@
 //! what it held.
 
 mod batch;
+mod recover;
 mod table;
 mod tidy;
 
@@ -31,6 +32,7 @@ use iceberg::table::Table;
 
 pub use batch::{build_batch, conform};
 pub use helios_types::TimeBounds;
+pub use recover::{Damaged, SteppedBack};
 pub use tidy::{Retention, Tidied};
 
 /// The table of records whose dataset has no mapping.
@@ -57,6 +59,10 @@ pub struct Store {
     flushing: tokio::sync::Mutex<()>,
     /// What tidying has read of the tables' manifests.
     manifests: tokio::sync::Mutex<tidy::Manifests>,
+    /// The tables that were stepped back when the store was opened, and
+    /// those found damaged and left.
+    stepped_back: Vec<SteppedBack>,
+    damaged: Vec<Damaged>,
 }
 
 #[derive(Default)]
@@ -66,6 +72,9 @@ struct State {
     appended: Option<u64>,
     /// The last log segment a flush has said is wholly committed.
     covered: Option<u64>,
+    /// The files of commits whose sync failed: a table's directory and its
+    /// new data files. The log is not said to be covered while any wait.
+    unsynced: Vec<(PathBuf, Vec<PathBuf>)>,
 }
 
 struct Held {
@@ -156,11 +165,37 @@ pub struct Buffered {
 
 impl Store {
     /// Opens the store under `dir`, creating the catalog and the table of
-    /// records on first use.
+    /// records on first use. With no log to make up for it, a table whose
+    /// newest commit is not all on the disk is left as it is and listed by
+    /// [`Store::damaged`]: see [`Store::open_with_log`].
     pub async fn open(dir: &Path) -> Result<Self> {
+        Self::open_with(dir, None).await
+    }
+
+    /// Opens the store beside a write-ahead log that holds the segments
+    /// `log`, in order.
+    ///
+    /// A power cut just after a commit can leave the catalog naming files
+    /// the disk never got. The log still has their rows, since it is trimmed
+    /// only once a commit is synced. Such a table is stepped back to its
+    /// newest commit that is whole, for the log to be replayed onto, and is
+    /// listed by [`Store::stepped_back`]. If the log does not hold what the
+    /// dropped commit covered, nothing is changed: the table is opened as it
+    /// is and listed by [`Store::damaged`], or, where not even its metadata
+    /// can be read, this fails.
+    pub async fn open_with_log(dir: &Path, log: &[u64]) -> Result<Self> {
+        Self::open_with(dir, Some(log)).await
+    }
+
+    async fn open_with(dir: &Path, log: Option<&[u64]>) -> Result<Self> {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let dir = dir.canonicalize()?;
-        let (catalog, loaded) = table::open(&dir).await?;
+        let table::Opened {
+            catalog,
+            tables: loaded,
+            stepped_back,
+            damaged,
+        } = table::open(&dir, log).await?;
         let mut tables = BTreeMap::new();
         for table in loaded {
             tables.insert(table.identifier().name().to_string(), Held::new(table)?);
@@ -173,7 +208,21 @@ impl Store {
             }),
             flushing: tokio::sync::Mutex::new(()),
             manifests: tokio::sync::Mutex::default(),
+            stepped_back,
+            damaged,
         })
+    }
+
+    /// The tables found with something of their newest commit missing that
+    /// the log could not make up for. They were left as they were.
+    pub fn damaged(&self) -> &[Damaged] {
+        &self.damaged
+    }
+
+    /// The tables whose newest commit had not reached the disk when the
+    /// store was opened, and were stepped back to the one before.
+    pub fn stepped_back(&self) -> &[SteppedBack] {
+        &self.stepped_back
     }
 
     /// Every table, by name.
@@ -323,6 +372,26 @@ impl Store {
     pub async fn flush(&self) -> Result<Option<Flushed>> {
         let _one = self.flushing.lock().await;
 
+        // First what an earlier flush committed and could not sync. Until
+        // it is on the disk the log must not be said to be covered, by this
+        // flush or any other.
+        let waiting = std::mem::take(&mut self.state.write().unwrap().unsynced);
+        if !waiting.is_empty() {
+            let synced = tokio::task::spawn_blocking(move || {
+                for (at, (dir, files)) in waiting.iter().enumerate() {
+                    if let Err(e) = table::sync_commit(dir, files) {
+                        return Err((e, waiting[at..].to_vec()));
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+            if let Err((e, still)) = synced {
+                self.state.write().unwrap().unsynced.extend(still);
+                return Err(e).context("syncing the files of an earlier commit");
+            }
+        }
+
         // Taken at one moment: what each table is to write, and the log
         // segment that all of it together covers.
         let (work, wal_seq, said) = {
@@ -423,10 +492,16 @@ impl Store {
         }
 
         // The commit is in the catalog, but the files it names may still be in
-        // the page cache. Sync them before anyone is told the log can go.
-        tokio::task::spawn_blocking(move || table::sync_commit(&dir, &data_paths))
-            .await?
-            .context("syncing committed files")?;
+        // the page cache. Sync them before anyone is told the log can go. If
+        // that fails the rows are no longer buffered to be written again, so
+        // the files are kept on a list and the next flush syncs them first.
+        let (sync_dir, sync_files) = (dir.clone(), data_paths.clone());
+        let synced =
+            tokio::task::spawn_blocking(move || table::sync_commit(&sync_dir, &sync_files)).await?;
+        if let Err(e) = synced {
+            self.state.write().unwrap().unsynced.push((dir, data_paths));
+            return Err(e).context("syncing committed files");
+        }
         Ok((rows, count, bytes))
     }
 }
@@ -538,4 +613,64 @@ struct Work {
 
 fn dataset_of(table: &Table) -> Option<String> {
     table.metadata().properties().get(DATASET_PROPERTY).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use helios_types::{Format, Record};
+
+    use super::*;
+
+    fn rows(store: &Store, n: i64) -> Vec<(String, RecordBatch)> {
+        let record = Record {
+            dataset: "a".into(),
+            source: "test".into(),
+            received_at: 1_798_632_000_000_000 + n,
+            format: Format::Json,
+            body: format!(r#"{{"n":{n}}}"#).into(),
+        };
+        let parsed = helios_parse::parse(record.format, &record.body, record.received_at);
+        let schema = store.schema(RECORDS).unwrap();
+        let batch = build_batch(&schema, &[record], &[parsed], TimeBounds::default()).unwrap();
+        vec![(RECORDS.to_string(), batch)]
+    }
+
+    #[tokio::test]
+    async fn the_log_is_not_said_to_be_covered_while_a_commit_waits_to_be_synced() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        store.append(Some(1), rows(&store, 1)).unwrap();
+        assert_eq!(store.flush().await.unwrap().unwrap().wal_seq, Some(1));
+
+        // As if the sync after that commit had failed: one of its files is
+        // still to be synced, and cannot be.
+        let table_dir = store.state.read().unwrap().tables[RECORDS].dir.clone();
+        let file = table_dir.join("data").join("not-there-yet.parquet");
+        store
+            .state
+            .write()
+            .unwrap()
+            .unsynced
+            .push((table_dir, vec![file.clone()]));
+
+        // More arrives. Nothing may be said to cover the log, and what
+        // arrived stays buffered, and visible.
+        store.append(Some(2), rows(&store, 2)).unwrap();
+        for _ in 0..2 {
+            let failed = store.flush().await.unwrap_err();
+            assert!(
+                format!("{failed:#}").contains("an earlier commit"),
+                "{failed:#}"
+            );
+            assert_eq!(store.buffered().rows, 1);
+            assert_eq!(store.committed_wal_seq(RECORDS), Some(1));
+        }
+
+        // Once it can be synced, everything goes through.
+        std::fs::write(&file, b"x").unwrap();
+        let flushed = store.flush().await.unwrap().unwrap();
+        assert_eq!((flushed.rows, flushed.wal_seq), (1, Some(2)));
+        assert!(store.state.read().unwrap().unsynced.is_empty());
+        assert_eq!(store.buffered().rows, 0);
+    }
 }

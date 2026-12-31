@@ -229,6 +229,8 @@ async fn stats(State(api): State<Api>) -> Response {
         "datasets": api.core.routes.read().unwrap().counts(),
         "replayed_segments": load(&s.replayed_segments),
         "damaged_segments": load(&s.damaged_segments),
+        "stepped_back": load(&s.stepped_back),
+        "damaged_tables": load(&s.damaged_tables),
         "flushes": load(&s.flushes),
         "flush_failures": load(&s.flush_failures),
         "flushed_rows": load(&s.flushed_rows),

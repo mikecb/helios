@@ -1377,7 +1377,12 @@ schema changes, Puffin files and the variant type. What it lacks bears on step 2
   write it itself, beside the library, for this catalog.
 - **No commit of row-level deletes**, which erasure and retention by row would want.
 - **Its local storage does not sync.** Helios syncs the files of each commit itself
-  before the WAL is trimmed.
+  before the WAL is trimmed. The catalog's row is durable before those files are,
+  so a power cut between the two leaves a commit that names files the disk never
+  got. At start each table's newest commit is checked, and a table whose commit is
+  not whole is stepped back to the newest that is, but only when the log still
+  holds what the dropped commit covered (8.1). A sync that fails is retried before
+  the log is next said to be covered.
 - **Its scan is one stream**, so a query decodes Parquet on one core whatever the
   machine has, and it reads every column when asked for none.
 - **Its reader fills in a missing column only at the top of a table.** A file
@@ -1420,7 +1425,8 @@ Licence: MIT, as the siblings.
    firewall log and Home Assistant's events. UniFi's other logs (its own events
    in CEF, and intrusion detection) wait for lines from a real gateway; OTLP logs
    over HTTP and gRPC (5.1); expiring snapshots and removing what nothing refers
-   to (8.1). Next: compaction, which needs a commit Helios must write itself (16),
+   to (8.1); stepping a table back from a commit that a power cut kept off the
+   disk (16). Next: compaction, which needs a commit Helios must write itself (16),
    and indexes; then coverage; and last the MCP tools, proposals and the two
    agents, which need all of it to act on.*
 3. **Rules.** Sigma single-event rules, the combined matcher, signals, replay. The
@@ -1499,6 +1505,7 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | The state of a physical thing | A Base Event naming the entity, with both states in `unmapped`. OCSF 1.9 has no class for a lock, a door or a lamp; an extension class is the schema agent's to propose (12.1) | 2026-12-31 |
 | Samples nobody captured | A pack written from a format's documentation says so. Real records are the test, and the onboarding agent's first job on a source (12.1) | 2026-12-31 |
 | Reading committed files | Iceberg chooses the files and DataFusion's Parquet reader reads them, matching columns by name. Iceberg's Rust reader cannot read a file older than a column inside an object (8.1) | 2026-12-31 |
+| A commit that did not reach the disk | Found at start by checking each table's newest commit, and stepped back to the newest whole one for the log to replay. Only when the log holds what the dropped commit covered; otherwise the table is left as found, said to be damaged, and Helios starts all the same, since a SIEM that will not take records is worse than one with a table it cannot read (16) | 2026-12-31 |
 | Snapshots | Kept six hours after being replaced, and the newest two always. A reader has that long; a table's metadata stops growing (8.1) | 2026-12-31 |
 | Removing files | Only on certain knowledge: of a kind Helios writes, in the table's directory, over an hour old, named by nothing kept; and not at all unless every manifest was read and every file named is present (8.1) | 2026-12-31 |
 | An OTLP log record | One JSON record, with its resource and scope written into it, filed by the resource's `helios.dataset`. It costs a second parse and repeats the resource in every record, which columnar storage mostly takes back; in exchange a mapping, a query and a replay see OTLP as they see everything else. A path that skips the JSON waits for a measurement that says it is needed (5.1) | 2026-12-31 |
