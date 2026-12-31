@@ -683,9 +683,11 @@ yet, and the list says so.
 
 A pack can say what its events add up to (DESIGN 6;
 [packs/README.md](packs/README.md#derivations) has the form). The `sshd` pack has
-two: one address that failed under five names or more in ten minutes, and one
-account failed for five times or more from one address in five. Each is an
-event in a table of its own, made as the records arrive:
+four: one address that failed under five names or more in ten minutes; one
+account failed for five times or more from one address in five; a session,
+from the login to the disconnect; and a login from an address the account has
+not used in thirty days. Each is an event in a table of its own, made as the
+records arrive:
 
 ```bash
 ./target/release/helios query "SELECT time, src_endpoint.ip, \"count\", helios.is_open, helios.revision FROM sshd_names_tried ORDER BY time DESC LIMIT 20"
@@ -721,8 +723,12 @@ What to know about it:
   they are `wait` past its end; where none are, when the clock is. A source that
   delivers later than `wait` has its events counted as late and left out.
 - Windows do not overlap, so a burst across the edge of one is split in two.
-- Only aggregates are built. Spans, sequences, state changes and fusion are not,
-  nor running a derivation again over what is stored when it changes.
+- A session or anything else that needs its events in order is told of `wait`
+  after it happened, thirty seconds unless its derivation says: that long is
+  waited for an earlier event still on its way.
+- Aggregates, spans and two state changes (appeared, and gone silent) are built.
+  Sequences and fusion are not, nor running a derivation again over what is
+  stored when it changes.
 - No rule can yet be written on a derived event, so a derivation finds
   something and nothing is told.
 

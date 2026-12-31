@@ -51,7 +51,7 @@ fn pack_test_runs_a_pack_s_rules_over_their_cases() {
         "{out}"
     );
     assert!(
-        out.ends_with("15 samples, 2 rules, 2 derivations and 3 planted attacks passed\n"),
+        out.ends_with("15 samples, 2 rules, 4 derivations and 3 planted attacks passed\n"),
         "{out}"
     );
 }

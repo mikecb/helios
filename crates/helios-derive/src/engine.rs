@@ -90,7 +90,6 @@ pub fn compile(
             let readable = Readable {
                 described: described.clone(),
                 level: 0,
-                lag: 0,
             };
             (name.clone(), readable)
         })
@@ -233,7 +232,7 @@ impl Engine {
             // What a lower level has just closed reaches this one first.
             self.run(&mut queue, bounds, &mut made);
             let running = &mut self.running[at];
-            let tellings = running.state.close(&running.derivation.definition, now);
+            let tellings = running.derivation.close(&mut running.state, now);
             self.tell(at, &tellings, bounds, &mut made, &mut queue);
         }
         self.run(&mut queue, bounds, &mut made);
@@ -321,7 +320,9 @@ impl Engine {
             if let Some(kept) = snapshot.derivations.remove(&running.derivation.name)
                 && kept.version == running.derivation.version
             {
-                running.state.restore(kept.state);
+                running
+                    .state
+                    .restore(&running.derivation.definition, kept.state);
             }
         }
     }

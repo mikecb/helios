@@ -47,10 +47,18 @@ pub struct CaseRecord {
 pub struct Case {
     pub title: String,
     pub records: Vec<CaseRecord>,
-    /// The events there are to be once every window has closed, in any
-    /// order: for each, the columns it must have and their values, a column
-    /// by its path. Nothing, where the records are to make no event.
+    /// When the case ends, where that is not the end of time: what is
+    /// still open then stays so. `2025-12-31T05:00:00Z`.
+    #[serde(default)]
+    pub until: Option<String>,
+    /// The events there are to be once everything that will close has, in
+    /// any order: for each, the columns it must have and their values, a
+    /// column by its path. Nothing, where the records are to make no event.
     pub emits: Vec<BTreeMap<String, Json>>,
+    /// The events told of as open that nothing closed, likewise. Not
+    /// looked at where it is left out.
+    #[serde(default)]
+    pub open: Option<Vec<BTreeMap<String, Json>>>,
 }
 
 /// A derivation as a pack keeps it.
@@ -188,7 +196,7 @@ pub fn test(pack: &Pack, derivations: &[PackDerivation]) -> Vec<DerivationResult
             result.title = derivation.definition.title.clone();
             result.warnings = derivation.warnings.clone();
             for case in &kept.cases {
-                let made = match run(pack, &compiled, &case.records) {
+                let made = match run(pack, &compiled, &case.records, case.until.as_deref()) {
                     Ok(made) => made,
                     Err(why) => {
                         result.failures.push(format!("{:?}: {why}", case.title));
@@ -202,8 +210,16 @@ pub fn test(pack: &Pack, derivations: &[PackDerivation]) -> Vec<DerivationResult
                         continue;
                     }
                 };
-                for failure in compare(&events, &case.emits) {
+                for failure in compare(&events, &case.emits, "emits") {
                     result.failures.push(format!("{:?}: {failure}", case.title));
+                }
+                if let Some(wanted) = &case.open {
+                    let found = left_open(&made, &derivation.definition.dataset)
+                        .map(|open| compare(&open, wanted, "open"))
+                        .unwrap_or_else(|why| vec![why]);
+                    for failure in found {
+                        result.failures.push(format!("{:?}: {failure}", case.title));
+                    }
                 }
             }
             result
@@ -211,13 +227,20 @@ pub fn test(pack: &Pack, derivations: &[PackDerivation]) -> Vec<DerivationResult
         .collect()
 }
 
-/// Runs records through a pack's mappings and derivations until every
-/// window has closed. Returns everything made.
+/// Runs records through a pack's mappings and derivations until `until`,
+/// or until everything that will close has. Returns everything made.
 pub fn run(
     pack: &Pack,
     compiled: &[std::sync::Arc<crate::derivation::Derivation>],
     records: &[CaseRecord],
+    until: Option<&str>,
 ) -> Result<Vec<crate::engine::Made>, String> {
+    let until = match until {
+        None => i64::MAX,
+        Some(text) => chrono::DateTime::parse_from_rfc3339(text)
+            .map(|at| at.timestamp_micros())
+            .map_err(|e| format!("until is {text:?}, which is not a time: {e}"))?,
+    };
     let mut by_dataset: Vec<(&helios_map::Dataset, Vec<helios_types::Record>)> = Vec::new();
     for (at, left) in records.iter().enumerate() {
         let here = |why: String| format!("record {}: {why}", at + 1);
@@ -262,8 +285,24 @@ pub fn run(
         let events = dataset.events(&records).map_err(|e| format!("{e:#}"))?;
         made.extend(engine.take(&dataset.name, &events, bounds));
     }
-    made.extend(engine.close(i64::MAX, bounds));
+    made.extend(engine.close(until, bounds));
     Ok(made)
+}
+
+/// The events of one dataset told of as open and never closed, as JSON.
+pub fn left_open(made: &[crate::engine::Made], dataset: &str) -> Result<Vec<Json>, String> {
+    let uid = |event: &Json| at(event, "metadata.uid");
+    let closed: Vec<Option<Json>> = closed(made, dataset)?.iter().map(uid).collect();
+    let mut open = Vec::new();
+    for made in made.iter().filter(|made| made.dataset == dataset) {
+        for event in as_json(&made.batch)? {
+            let is_open = at(&event, &format!("{}.is_open", helios_ocsf::EXTENSION));
+            if is_open == Some(Json::Bool(true)) && !closed.contains(&uid(&event)) {
+                open.push(event);
+            }
+        }
+    }
+    Ok(open)
 }
 
 /// The events of one dataset among those made, each as it stands once its
@@ -311,13 +350,26 @@ pub fn at(event: &Json, path: &str) -> Option<Json> {
 /// Where the events made differ from the events a case says there are to
 /// be. Each wanted event is matched with one made event that has every
 /// value it names.
-fn compare(made: &[Json], wanted: &[BTreeMap<String, Json>]) -> Vec<String> {
+/// Whether an event has the value a case says. A column that holds JSON as
+/// text is read as what it holds where the case gives something other than
+/// text.
+fn same(has: Option<&Json>, want: &Json) -> bool {
+    match (has, want) {
+        (Some(has), want) if has == want => true,
+        (Some(Json::String(text)), want) if !want.is_string() => {
+            serde_json::from_str::<Json>(text).is_ok_and(|held| &held == want)
+        }
+        _ => false,
+    }
+}
+
+fn compare(made: &[Json], wanted: &[BTreeMap<String, Json>], list: &str) -> Vec<String> {
     let mut failures = Vec::new();
     let mut taken = vec![false; made.len()];
     for (number, want) in wanted.iter().enumerate() {
         let fits = |event: &Json| {
             want.iter()
-                .all(|(path, value)| at(event, path).as_ref() == Some(value))
+                .all(|(path, value)| same(at(event, path).as_ref(), value))
         };
         match (0..made.len()).find(|&i| !taken[i] && fits(&made[i])) {
             Some(i) => taken[i] = true,
@@ -325,7 +377,7 @@ fn compare(made: &[Json], wanted: &[BTreeMap<String, Json>]) -> Vec<String> {
                 // The nearest thing to it, to say what is different.
                 let nearest = (0..made.len()).filter(|&i| !taken[i]).max_by_key(|&i| {
                     want.iter()
-                        .filter(|(path, value)| at(&made[i], path).as_ref() == Some(*value))
+                        .filter(|(path, value)| same(at(&made[i], path).as_ref(), value))
                         .count()
                 });
                 let why = match nearest {
@@ -334,7 +386,7 @@ fn compare(made: &[Json], wanted: &[BTreeMap<String, Json>]) -> Vec<String> {
                         .iter()
                         .filter_map(|(path, value)| {
                             let has = at(&made[i], path);
-                            (has.as_ref() != Some(value)).then(|| {
+                            (!same(has.as_ref(), value)).then(|| {
                                 format!(
                                     "{path} is {}, not {value}",
                                     has.map_or("not there".to_string(), |v| v.to_string())
@@ -344,14 +396,17 @@ fn compare(made: &[Json], wanted: &[BTreeMap<String, Json>]) -> Vec<String> {
                         .collect::<Vec<_>>()
                         .join("; "),
                 };
-                failures.push(format!("event {} of emits was not made: {why}", number + 1));
+                failures.push(format!(
+                    "event {} of {list} was not made: {why}",
+                    number + 1
+                ));
             }
         }
     }
     let extra = taken.iter().filter(|taken| !**taken).count();
     if extra > 0 {
         failures.push(format!(
-            "{} events were made, and emits has {}",
+            "{} such events were made, and {list} has {}",
             made.len(),
             wanted.len()
         ));

@@ -1,0 +1,52 @@
+title: An SSH session
+description: >
+  From a login accepted to the disconnect that ends it, by the account, the
+  address and the port it came from, which together are one connection. One
+  event with a length where sshd wrote two lines some hours apart. A session
+  whose disconnect never came (the host went down, or the line was lost) is
+  closed after a day as unfinished, which is worth a look in itself.
+kind: span
+dataset: sshd.session
+reads: sshd
+where:
+  of_a_session:
+    class_uid: 3002
+    activity_id:
+      - 1
+      - 2
+    status_id: 1
+  condition: of_a_session
+starts:
+  login:
+    activity_id: 1
+  condition: login
+ends:
+  logout:
+    activity_id: 2
+  condition: logout
+key:
+  user: user.name
+  address: src_endpoint.ip
+  port: src_endpoint.port
+within: 1d
+carry:
+  host: dst_endpoint.hostname
+  method: auth_protocol
+emit: |
+  .class_uid = 3002
+  .activity_id = 1
+  .status_id = 1
+  .is_remote = true
+  .user.name = .record.key.user
+  .src_endpoint.ip = .record.key.address
+  .src_endpoint.port = to_int!(.record.key.port)
+  .dst_endpoint.hostname = .record.first.host
+  .auth_protocol_id = 99
+  .auth_protocol = .record.first.method
+  .service.name = "sshd"
+  .status_detail = .record.outcome
+  .message = if .record.open == true {
+    "an SSH session began"
+  } else {
+    join!(["an SSH session", .record.outcome], " ")
+  }

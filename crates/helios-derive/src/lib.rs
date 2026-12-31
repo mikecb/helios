@@ -13,11 +13,12 @@ pub mod aggregate;
 pub mod define;
 pub mod derivation;
 pub mod engine;
+pub mod ordered;
 pub mod pack;
 mod read;
 
 pub use aggregate::Counts;
-pub use define::{Definition, Kind, Span};
+pub use define::{Change, Definition, Kind, Span};
 pub use derivation::{Derivation, PRODUCT, Readable, SOURCE};
 pub use engine::{Engine, Made, Refused, Running, Snapshot, Source, compile};
 pub use pack::{Case, DerivationResult, PackDerivation};
