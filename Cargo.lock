@@ -2823,6 +2823,7 @@ dependencies = [
  "arrow",
  "chrono",
  "helios-detect",
+ "helios-graph",
  "helios-map",
  "helios-ocsf",
  "helios-parse",
@@ -2851,6 +2852,16 @@ dependencies = [
  "serde_yaml_ng",
  "sha2 0.10.9",
  "tempfile",
+]
+
+[[package]]
+name = "helios-graph"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "chrono",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2947,6 +2958,7 @@ dependencies = [
  "helios-agents",
  "helios-derive",
  "helios-detect",
+ "helios-graph",
  "helios-ingest",
  "helios-map",
  "helios-ocsf",

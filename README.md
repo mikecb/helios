@@ -30,8 +30,10 @@ propose mappings, and Helios can run two of its own. Rules a person has turned
 on run on events as they arrive and write what they find to a table of signals.
 A pack's derivations make events of their own from groups of those: eight failed
 logins under eight names are one event. Two [feeds](FEEDS.md) publish what
-happened and what moved for the systems beside Helios. Nothing gathers signals
-into alerts yet, and there is no graph.
+happened and what moved for the systems beside Helios. A pack's interactions
+make edges of events, who did what to what and how it went, and Helios answers
+from them what an entity touched and what touched it. Nothing gathers signals
+into alerts yet.
 
 ```bash
 cargo build --release
@@ -750,6 +752,47 @@ What to know about it:
 - A fusion's accounts are of one thing by having the same values in the same
   columns. Two logs that name a host differently are not fused until Helios
   knows they are one host (DESIGN 7).
+
+### The graph
+
+A pack's interactions say of an event who did what to what, and how it went
+([packs/README.md](packs/README.md#interactions); DESIGN 7). Each is an edge
+between two entities, counted by the minute and kept as a row of the table
+`edges`. The `sshd` pack has two: the address a login came from, and the
+account it named, each to the host, with whether it worked.
+
+```bash
+curl -sS 'http://127.0.0.1:8760/v1/graph/neighbours?entity=host:web-1&direction=in&outcome=failed'
+curl -sS 'http://127.0.0.1:8760/v1/graph/between?subject=address:203.0.113.9&object=host:web-1'
+./target/release/helios query "SELECT subject, object, outcome, sum(\"count\") FROM edges GROUP BY 1, 2, 3"
+```
+
+`neighbours` gives what an entity did (`out`) and what was done to it (`in`):
+each other entity, what was done, how it went, how many times in the time
+asked about (`from`, `to`), when first and last, and when first ever.
+`between` gives what one entity did to another, in the time asked about and
+ever, with how many entities have done that to the object and to how many the
+subject has done it: whether the edge is new, and whether it is one of few.
+An entity is written `kind:name`. Agents ask the same two questions over MCP
+(`graph_neighbours`, `graph_between`).
+
+The table is the record. The graph in memory is read from it at every start
+and added to as rows are stored, and a row told of twice after a crash is
+counted once. What to know about it:
+
+- An edge is there a minute or two after its events: a row is written when
+  its minute is over.
+- An entity is a name. Nothing yet says that an address was a given host at
+  a given time, or which thing in Nomos an entity is (DESIGN 5.3).
+- A stretch is kept as narrow as it was told of for two days, then by the
+  hour for ninety, then by the day. A question about part of a wide stretch
+  is answered with the whole of it, and `approximate` says so.
+- It holds a million edges unless told otherwise, and says in
+  `GET /v1/stats` how many rows it did not take (`graph.edges_not_held`).
+  They are in the table. At start it reads the whole table, which will not do
+  for a large one.
+- It answers about one entity or two. Walks, paths and patterns are not
+  built, and no rule reads the graph.
 
 ### Feeds
 

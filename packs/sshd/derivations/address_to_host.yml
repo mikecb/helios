@@ -1,0 +1,25 @@
+title: An address logged in to a host over SSH, or tried to
+description: >
+  Every login sshd reports is an edge from the address it came from to the
+  host it was made to, with whether it worked. The failures are kept as
+  the successes are: an address that tried forty hosts and got into one is
+  told apart from one that only ever logged in to its own by the thirty-nine
+  it did not get into.
+kind: interaction
+reads: sshd
+where:
+  login:
+    class_uid: 3002
+    activity_id: 1
+  condition: login
+subject:
+  kind: address
+  is: src_endpoint.ip
+predicate: authenticated_to
+object:
+  kind: host
+  is: dst_endpoint.hostname
+outcome:
+  of: status_id
+  succeeded: [1]
+  failed: [2]

@@ -1,0 +1,313 @@
+//! The behaviour graph as the server holds it (DESIGN 7): the rows of the
+//! table of edges in memory, to be asked about.
+//!
+//! The table is the record. What is here is read from it at every start,
+//! and added to as rows are stored, so that a question about one entity is
+//! answered without reading the table.
+
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+
+use anyhow::{Context, Result};
+use arrow::array::RecordBatch;
+use arrow::datatypes::Fields;
+use futures::StreamExt;
+use helios_graph::{Direction, Entity, Graph, Outcome, Predicate, Window};
+use helios_store::Store;
+use serde_json::{Value, json};
+
+/// How many neighbours are given where a question does not say, and at
+/// most.
+pub const USUAL_NEIGHBOURS: usize = 100;
+pub const MOST_NEIGHBOURS: usize = 1_000;
+
+const HOUR: i64 = 3_600_000_000;
+
+#[derive(Default)]
+pub struct Edges {
+    graph: RwLock<Graph>,
+    /// Rows of the table that are not edges this Helios knows how to read.
+    not_edges: AtomicU64,
+    tidied: AtomicI64,
+}
+
+impl Edges {
+    /// Takes rows of the table of edges, as they are stored.
+    pub fn take(&self, batch: &RecordBatch) {
+        match helios_graph::rows(batch) {
+            Ok((rows, not_edges)) => {
+                self.not_edges.fetch_add(not_edges, Ordering::Relaxed);
+                let mut graph = self.graph.write().unwrap();
+                for row in &rows {
+                    graph.add(row);
+                }
+            }
+            Err(why) => tracing::error!("rows of edges could not be read into the graph: {why}"),
+        }
+    }
+
+    /// Reads the table of edges, all of it. Returns the rows read.
+    pub async fn load(&self, store: &Store, events: &Fields, now: i64) -> Result<u64> {
+        let sql = format!("SELECT * FROM {}", helios_graph::EDGES);
+        let mut stream = helios_query::query(store, events, &sql, &Default::default())
+            .await
+            .context("reading the table of edges")?;
+        let mut read = 0;
+        while let Some(batch) = stream.next().await {
+            let batch = batch.context("reading the table of edges")?;
+            read += batch.num_rows() as u64;
+            self.take(&batch);
+        }
+        self.tidy(now);
+        Ok(read)
+    }
+
+    /// Widens what is old enough to be, if that was last done an hour ago.
+    pub fn tidy_if_due(&self, now: i64) {
+        if now - self.tidied.load(Ordering::Relaxed) >= HOUR {
+            self.tidy(now);
+        }
+    }
+
+    fn tidy(&self, now: i64) {
+        self.tidied.store(now, Ordering::Relaxed);
+        self.graph.write().unwrap().tidy(now);
+    }
+
+    pub fn stats(&self) -> Value {
+        let stats = self.graph.read().unwrap().stats();
+        json!({
+            "entities": stats.entities,
+            "edges": stats.edges,
+            "stretches": stats.stretches,
+            "most_edges": stats.most,
+            "edges_not_held": stats.not_held,
+            "rows_not_edges": self.not_edges.load(Ordering::Relaxed),
+        })
+    }
+
+    /// What an entity did and what was done to it. `Err` is what is wrong
+    /// with the question.
+    pub fn neighbours(&self, asked: &Neighbourhood<'_>) -> Result<Value, String> {
+        let entity = Entity::parse(asked.entity.ok_or("entity: which, as host:web-1")?)?;
+        let direction = match asked.direction {
+            None => Direction::Both,
+            Some(word) => {
+                Direction::named(word).ok_or("direction is out, in or both".to_string())?
+            }
+        };
+        let outcome = asked.outcome.map(outcome).transpose()?;
+        let predicate = asked.predicate.map(predicate).transpose()?;
+        let window = window(asked.from, asked.to)?;
+        let limit = match asked.limit {
+            None => USUAL_NEIGHBOURS,
+            Some(limit) if (1..=MOST_NEIGHBOURS).contains(&limit) => limit,
+            Some(_) => return Err(format!("limit is from 1 to {MOST_NEIGHBOURS}")),
+        };
+        let found = self
+            .graph
+            .read()
+            .unwrap()
+            .neighbours(&entity, direction, window, outcome, predicate, limit);
+        serde_json::to_value(found).map_err(|e| e.to_string())
+    }
+
+    /// What one entity did to another.
+    pub fn between(
+        &self,
+        subject: Option<&str>,
+        object: Option<&str>,
+        from: Option<&str>,
+        to: Option<&str>,
+    ) -> Result<Value, String> {
+        let subject = Entity::parse(subject.ok_or("subject: which, as address:10.0.0.5")?)?;
+        let object = Entity::parse(object.ok_or("object: which, as host:web-1")?)?;
+        let window = window(from, to)?;
+        let between = self
+            .graph
+            .read()
+            .unwrap()
+            .between(&subject, &object, window);
+        Ok(json!({
+            "subject": subject.to_string(),
+            "object": object.to_string(),
+            "between": between,
+        }))
+    }
+}
+
+/// A question about one entity, as it is asked: in words, not yet read.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Neighbourhood<'a> {
+    pub entity: Option<&'a str>,
+    pub direction: Option<&'a str>,
+    pub outcome: Option<&'a str>,
+    pub predicate: Option<&'a str>,
+    pub from: Option<&'a str>,
+    pub to: Option<&'a str>,
+    pub limit: Option<usize>,
+}
+
+fn outcome(word: &str) -> Result<Outcome, String> {
+    Outcome::named(word).ok_or_else(|| {
+        let all: Vec<&str> = Outcome::ALL.iter().map(|o| o.as_str()).collect();
+        format!("outcome is one of {}", all.join(", "))
+    })
+}
+
+fn predicate(word: &str) -> Result<Predicate, String> {
+    Predicate::named(word).ok_or_else(|| {
+        let all: Vec<&str> = Predicate::ALL.iter().map(|p| p.as_str()).collect();
+        format!("predicate is one of {}", all.join(", "))
+    })
+}
+
+fn window(from: Option<&str>, to: Option<&str>) -> Result<Window, String> {
+    let read = |name: &str, text: Option<&str>| match text {
+        None => Ok(None),
+        Some(text) => crate::feeds::parse_time(text)
+            .map(Some)
+            .ok_or_else(|| format!("{name} is a date or a time")),
+    };
+    let window = Window {
+        from: read("from", from)?,
+        to: read("to", to)?,
+    };
+    if let (Some(from), Some(to)) = (window.from, window.to)
+        && from >= to
+    {
+        return Err("from is before to".to_string());
+    }
+    Ok(window)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn held() -> Edges {
+        let edges = Edges::default();
+        let row = |subject: &str, time: i64, outcome| helios_graph::Row {
+            time,
+            within: 60_000_000,
+            subject: Entity::parse(subject).unwrap(),
+            predicate: Predicate::AuthenticatedTo,
+            object: Entity::parse("host:web-1").unwrap(),
+            outcome,
+            count: 2,
+            first: time,
+            last: time + 1,
+            derivation: "sshd/address_to_host".to_string(),
+            version: "0".repeat(16),
+            reads: "[\"sshd\"]".to_string(),
+            uid: format!("{subject}{time}"),
+        };
+        // 2026-12-29T00:10:00Z and a minute later.
+        let at = 1_798_503_000_000_000;
+        let rows = [
+            row("address:10.0.0.5", at, Outcome::Succeeded),
+            row("address:203.0.113.1", at + 60_000_000, Outcome::Failed),
+        ];
+        edges.take(&helios_graph::batch(&rows).unwrap());
+        edges
+    }
+
+    #[test]
+    fn the_table_s_name_is_one_the_store_keeps() {
+        assert_eq!(helios_graph::EDGES, helios_store::EDGES);
+        assert!(helios_store::RESERVED.contains(&helios_graph::EDGES));
+    }
+
+    #[test]
+    fn a_question_is_answered_or_said_to_be_wrong() {
+        let edges = held();
+        let all = edges
+            .neighbours(&Neighbourhood {
+                entity: Some("host:WEB-1"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(all["known"], true);
+        assert_eq!(all["neighbours"].as_array().unwrap().len(), 2);
+        assert_eq!(all["neighbours"][0]["entity"], "address:203.0.113.1");
+        assert_eq!(all["neighbours"][0]["first"], "2026-12-29T00:11:00.000000Z");
+
+        let failed = edges
+            .neighbours(&Neighbourhood {
+                entity: Some("host:web-1"),
+                direction: Some("in"),
+                outcome: Some("failed"),
+                from: Some("2026-12-29"),
+                to: Some("2026-12-30T00:00:00Z"),
+                limit: Some(5),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(failed["neighbours"].as_array().unwrap().len(), 1);
+
+        let wrong = |asked: Neighbourhood<'_>| edges.neighbours(&asked).unwrap_err();
+        let of = Neighbourhood {
+            entity: Some("host:web-1"),
+            ..Default::default()
+        };
+        assert!(wrong(Neighbourhood::default()).contains("entity"));
+        assert!(
+            wrong(Neighbourhood {
+                entity: Some("web-1"),
+                ..of
+            })
+            .contains("kind:name")
+        );
+        assert_eq!(
+            wrong(Neighbourhood {
+                direction: Some("up"),
+                ..of
+            }),
+            "direction is out, in or both"
+        );
+        assert!(
+            wrong(Neighbourhood {
+                outcome: Some("worked"),
+                ..of
+            })
+            .contains("succeeded, failed, denied, unknown")
+        );
+        assert!(
+            wrong(Neighbourhood {
+                predicate: Some("poked"),
+                ..of
+            })
+            .contains("authenticated_to")
+        );
+        assert_eq!(
+            wrong(Neighbourhood {
+                from: Some("yesterday"),
+                ..of
+            }),
+            "from is a date or a time"
+        );
+        assert_eq!(
+            wrong(Neighbourhood {
+                from: Some("2026-12-30"),
+                to: Some("2026-12-29"),
+                ..of
+            }),
+            "from is before to"
+        );
+        assert_eq!(
+            wrong(Neighbourhood {
+                limit: Some(0),
+                ..of
+            }),
+            "limit is from 1 to 1000"
+        );
+
+        let between = edges
+            .between(Some("address:10.0.0.5"), Some("host:web-1"), None, None)
+            .unwrap();
+        assert_eq!(between["between"][0]["count_ever"], 2);
+        assert_eq!(between["between"][0]["subjects_of_object"], 2);
+        assert!(edges.between(None, Some("host:web-1"), None, None).is_err());
+        assert_eq!(edges.stats()["edges"], 2);
+    }
+}

@@ -30,7 +30,7 @@ sshd/
   samples/sshd.json  records of that dataset, and the event each must become
   rules/*.yml        Sigma rules for its datasets
   rules/*.json       for each rule, records and whether it fires on each
-  derivations/*.yml  events made from the datasets' events
+  derivations/*.yml  events made from the datasets' events, and edges
   derivations/*.json for each derivation, records and the events they must make
   attacks/*.json     what an attack left, and the rules that must see it
 ```
@@ -932,6 +932,88 @@ never saw did not go by the proxy.
 
 No pack kept here has two accounts of one thing yet, so there is no fusion
 among them: the one above is in `crates/helios-derive/tests/fusion.rs`.
+
+### Interactions
+
+An interaction says of an event who did what to what, and how it went. What
+it makes is not an event: it is an **edge** between two **entities**, a row of
+the table `edges`, and the graph Helios answers questions from (DESIGN 7).
+
+```yaml
+title: An address logged in to a host over SSH, or tried to
+kind: interaction
+reads: sshd
+where:
+  login:
+    class_uid: 3002
+    activity_id: 1
+  condition: login
+subject:
+  kind: address
+  is: src_endpoint.ip
+predicate: authenticated_to
+object:
+  kind: host
+  is: dst_endpoint.hostname
+outcome:
+  of: status_id
+  succeeded: [1]
+  failed: [2]
+```
+
+| Field | Says |
+|---|---|
+| `reads`, `where` | Which events, as for any derivation |
+| `subject`, `object` | The entity at each end: its `kind`, and the column that names it (`is`) |
+| `predicate` | What the subject did to the object |
+| `outcome` | How it went. One word for all its events, or a column (`of`) and the values of it that mean `succeeded`, `failed` or `denied`. Any other value, and none, is `unknown`; so is everything where `outcome` is left out |
+| `within` | The stretch edges are counted over. A minute unless it says, and from `1s` to `1h` |
+| `wait`, `most` | As for an aggregate |
+
+The words are closed sets, so that two packs that mean one thing say one word:
+
+- **Kinds:** `address`, `host`, `user`, `process`, `resource` (anything a
+  provider gives an id to), `domain`, `file`, `key` (a credential that is not
+  a password), `service`.
+- **Predicates:** `authenticated_to`, `connected_to`, `spawned`, `assumed`,
+  `read`, `wrote`, `resolved`.
+- **Outcomes:** `succeeded`, `failed` (tried, and it did not work), `denied`
+  (tried, and something said no), `unknown`.
+
+An event is one edge. Events with the same two ends that went the same way in
+the same stretch are one row with a count, the first time and the last time:
+forty failed logins in a minute are a row that says forty. The row is written
+when its stretch is over, so an edge is there to be asked about a minute or
+two after its events.
+
+**Say the failures.** An attempt that was refused is an edge. An attacker
+fails far more often than it succeeds, and the failures are most of the trail
+(DESIGN 7.5). An interaction that only tells of what worked leaves most of it
+out.
+
+**An entity is a name and no more.** `web-1` in one log and `WEB-1` in another
+are one host: the case of a host, a domain or an address is dropped, with the
+dot a full domain name ends in. Nothing else is: `root` on one host and `root`
+on another are one `user:root`, and `alice` and `CORP\alice` are two, until
+Helios is told which names are whose. An event whose column for either end is
+empty makes no edge, and is counted as without a key.
+
+The cases beside an interaction say the rows it must make, by the table's
+columns:
+
+```json
+"emits": [
+  { "subject": "203.0.113.1", "object": "web-1", "outcome": "failed", "count": 2 }
+]
+```
+
+What to know:
+
+- What it reads should already be one account of each thing. Two interactions
+  that tell of one connection from two logs are both counted; a fusion in
+  front of them makes it one.
+- Nothing reads `edges` as a derivation reads a dataset, and no rule is
+  written on it yet.
 
 ### Publishing
 

@@ -1,0 +1,14 @@
+[
+  {
+    "title": "The names tried on a host, and the one that got in",
+    "records": [
+      { "record": "<38>Dec 29 00:10:00 web-1 sshd[1000]: Failed password for root from 203.0.113.1 port 5000 ssh2" },
+      { "record": "<38>Dec 29 00:10:20 web-1 sshd[1001]: Failed password for root from 198.51.100.44 port 5001 ssh2" },
+      { "record": "<38>Dec 29 00:10:40 web-1 sshd[1002]: Accepted password for deploy from 203.0.113.1 port 5002 ssh2" }
+    ],
+    "emits": [
+      { "subject_kind": "user", "subject": "root", "object": "web-1", "outcome": "failed", "count": 2 },
+      { "subject_kind": "user", "subject": "deploy", "object": "web-1", "outcome": "succeeded", "count": 1 }
+    ]
+  }
+]

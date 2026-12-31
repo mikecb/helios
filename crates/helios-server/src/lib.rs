@@ -13,6 +13,7 @@ pub mod coverage;
 pub mod derive;
 pub mod detect;
 pub mod feeds;
+pub mod graph;
 mod mcp;
 mod process;
 pub mod proposals;
@@ -219,6 +220,10 @@ pub async fn start(config: Config) -> Result<Running> {
         .ensure_signals(&helios_detect::signal::fields())
         .await
         .context("the table of signals")?;
+    store
+        .ensure_edges(&helios_graph::fields())
+        .await
+        .context("the table of edges")?;
     let detections = detect::Detections::open(&config.data_dir)?;
     // First the tables there are, each taking what it took: the log is
     // replayed by the routes its records were first sent by.
@@ -251,11 +256,19 @@ pub async fn start(config: Config) -> Result<Running> {
         detections,
         derivations,
         feeds: Arc::new(feeds::Feeds::open(&config.data_dir).await?),
+        graph: graph::Edges::default(),
         stats,
         time_bounds: config.time_bounds,
         flush_bytes: config.flush_bytes,
         flush_now: Notify::new(),
     });
+    // The graph is what the table of edges says, read before the log is
+    // given again: what the log adds is added as it is stored.
+    let edges = core
+        .graph
+        .load(&core.store, &core.every_event, helios_types::now_micros())
+        .await?;
+    tracing::info!(rows = edges, "the graph was read from the table of edges");
     let next_seq = core
         .recover()
         .await

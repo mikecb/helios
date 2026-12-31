@@ -10,6 +10,7 @@ description = "Derived events: what happened, made from the events that report i
 arrow.workspace = true
 chrono.workspace = true
 helios-detect.workspace = true
+helios-graph.workspace = true
 helios-map.workspace = true
 helios-ocsf.workspace = true
 helios-parse.workspace = true

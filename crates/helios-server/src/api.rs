@@ -72,6 +72,8 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/detections", get(detections))
         .route("/v1/attacks", get(attacks))
         .route("/v1/derivations", get(derivations))
+        .route("/v1/graph/neighbours", get(graph_neighbours))
+        .route("/v1/graph/between", get(graph_between))
         .route("/feeds/v1/{feed}/snapshot", get(feed_snapshot))
         .route("/feeds/v1/{feed}/changes", get(feed_changes))
         .route("/v1/detections/{pack}/{rule}/enable", post(enable))
@@ -148,6 +150,54 @@ fn asked<'a>(given: &'a [(String, String)], may: &[&str]) -> Result<Vec<Option<&
             }
         })
         .collect()
+}
+
+/// `GET /v1/graph/neighbours?entity=host:web-1`: what an entity did and
+/// what was done to it (DESIGN 7.4).
+async fn graph_neighbours(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+    let may = [
+        "entity",
+        "direction",
+        "outcome",
+        "predicate",
+        "from",
+        "to",
+        "limit",
+    ];
+    let answered = asked(&given, &may).and_then(|values| {
+        let limit = match values[6].map(|limit| limit.parse::<usize>()) {
+            None => None,
+            Some(Ok(limit)) => Some(limit),
+            Some(Err(_)) => return Err("limit is a number".to_string()),
+        };
+        api.core.graph.neighbours(&crate::graph::Neighbourhood {
+            entity: values[0],
+            direction: values[1],
+            outcome: values[2],
+            predicate: values[3],
+            from: values[4],
+            to: values[5],
+            limit,
+        })
+    });
+    match answered {
+        Ok(found) => Json(found).into_response(),
+        Err(why) => error(StatusCode::BAD_REQUEST, &why),
+    }
+}
+
+/// `GET /v1/graph/between?subject=address:10.0.0.5&object=host:web-1`:
+/// what one entity did to another.
+async fn graph_between(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+    let answered = asked(&given, &["subject", "object", "from", "to"]).and_then(|values| {
+        api.core
+            .graph
+            .between(values[0], values[1], values[2], values[3])
+    });
+    match answered {
+        Ok(found) => Json(found).into_response(),
+        Err(why) => error(StatusCode::BAD_REQUEST, &why),
+    }
 }
 
 fn feed_named(feed: &str) -> Result<&'static str, Response> {
@@ -909,6 +959,7 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
     stats["derived_events"] = load(&s.derived_events).into();
     stats["feed_lines"] = load(&s.feed_lines).into();
     stats["feed_failures"] = load(&s.feed_failures).into();
+    stats["graph"] = api.core.graph.stats();
     stats
 }
 

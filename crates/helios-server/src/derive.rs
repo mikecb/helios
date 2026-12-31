@@ -137,6 +137,21 @@ impl Derivations {
         let mut tables = HashMap::new();
         let mut running = Vec::new();
         for derivation in compiled {
+            // An interaction's rows go to the table of edges, which is
+            // there already and is no derivation's own.
+            if derivation.definition.edge.is_some() {
+                if let Some(schema) = store.schema(helios_graph::EDGES) {
+                    let edges = helios_graph::EDGES.to_string();
+                    tables.insert(edges.clone(), (edges, schema));
+                    running.push(derivation);
+                } else {
+                    refused.push(Refused {
+                        name: derivation.name.clone(),
+                        why: "the table of edges is not there".to_string(),
+                    });
+                }
+                continue;
+            }
             let dataset = derivation.definition.dataset.clone();
             let table = table_name(&dataset);
             let made = async {
@@ -312,6 +327,8 @@ impl Derivations {
             .engine
             .running()
             .iter()
+            // Edges are not events, and no rule is written on them.
+            .filter(|running| running.derivation.definition.edge.is_none())
             .filter_map(|running| {
                 let mut described = running.derivation.readable().described;
                 let (table, schema) = inner.tables.get(&described.name)?;

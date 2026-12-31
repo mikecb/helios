@@ -632,6 +632,38 @@ Three families, all with time:
   projection, rebuilt from the tables, in the way Nomos treats any graph engine
   (Nomos 5.5): Helios owns the storage model, and no graph database is the record.
 
+**As built** (step 5, the first of it). An interaction is a file in a pack, with
+the pack's derivations: which events, the kind of entity at each end and the
+column that names it, the predicate, and how the outcome is read. Kinds,
+predicates and outcomes are closed sets in the code, so that two packs that mean
+one thing say one word. It runs on the aggregate's operator (6.6), keyed by the two
+ends and the outcome, a minute to a window: so its counts are checkpointed with
+every other derivation's, and given again from the log after a crash.
+
+- **There are summaries and no edge events.** What an interaction writes is one row
+  for each edge in each minute it was seen: the count, the first time, the last.
+  The one-row-an-edge table above is not written, because every such row would say
+  again what its event says, at the volume of the events. A walk that must be exact
+  to less than a minute reads the events, which the row says where to find.
+- **One table, `edges`**, that holds no dataset and is not among the events, as
+  `signals` is not. Rows by the minute for ever: the rolling up by age is done in
+  memory only, and the table is trimmed by retention like any other.
+- **In memory**, every edge with the stretches it was seen in: as told of for two
+  days, by the hour for ninety, by the day beyond. Two days and not one, so that
+  nothing can be told of for the first time into a stretch already widened: the
+  longest stretch and the longest wait are an hour and a day. A row told of twice is
+  counted once by being the same stretch of the same edge from the same version of
+  the same interaction. Each interaction's count is kept apart and they are added
+  when asked: two that tell of one occurrence from two logs are both counted, and
+  the answer says who said what.
+- **A million edges** are held unless a deployment says otherwise. Past that a new
+  edge is in the table and not in memory, and is counted.
+- **An entity is a kind and a name**, the name as the event has it but for the case
+  of a host, a domain or an address. Nothing is resolved yet (5.3).
+- **Two questions of 7.4** are answered: the neighbourhood of an entity, by outcome
+  and over any interval, and whether an edge has been seen before and how often,
+  with how many others share each end.
+
 ### 7.2 Profiles
 
 For each entity, a compact summary of its behaviour over time: when it is active,
@@ -1944,6 +1976,9 @@ Licence: MIT, as the siblings.
    interactions, edge summaries, first-seen and neighbourhood queries. Counting
    baselines. Alerts and cases. The triage and tuning agents. Referrals to Horae.
    The `usage` feed to Nomos.
+   *In progress. Built: interactions in packs, edge summaries in a table and in
+   memory, and the neighbourhood and first-seen questions (7.1). Next: bindings
+   and Nomos's feeds.*
 6. **Graph patterns.** Rego, path questions, the anti-join with Nomos. Outcomes on
    edges, exploration and decoy patterns, where a case could go next. Requests for
    containment.
@@ -2050,6 +2085,8 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Which telling a reader of derived events takes | One of them, so an event is counted once: the final unless it asks for the first. A telling's time is by the events' times, not the clock (6.6) | 2026-12-31 |
 | How a sequence is found | Wherever its steps happened in order within its time, by keeping for each key the latest beginning of each length. Checked against trying every way (6.6) | 2026-12-31 |
 | What a deviation is judged by | Its own key's hour of the week, by Horae's rule: three buckets beyond four spreads, the spread no less than chance. Learnt from only as far as the edge, a burst only once over, and a shift settled after a week (6.6) | 2026-12-31 |
+| Edge events | Not written. An interaction writes one row an edge a minute, and the events are where they were (7.1) | 2026-12-31 |
+| What an interaction is | A derivation of a closed kind, in a pack, on the aggregate's operator; kinds, predicates and outcomes are closed sets (7.1) | 2026-12-31 |
 | What is published in `events` | What a derivation says to, with `publish: true`. Lines are written as events are made and a repeated or earlier telling is not written, so at-least-once tellings are published once (13.2) | 2026-12-31 |
 | What `series` is of | Each dataset by the hour, by time of receipt, and each key of a published rate. Not each sender: those are too many (13.2) | 2026-12-31 |
 | Helios's own outage and a rate | The buckets Helios was stopped for are not judged or learnt from (6.6) | 2026-12-31 |
