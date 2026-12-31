@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use helios_ingest::{Ingest, IngestConfig};
+pub use helios_store::{Retention, Tidied};
 use helios_store::{Store, TimeBounds};
 use helios_wal::Wal;
 use tokio::net::{TcpListener, UdpSocket};
@@ -46,6 +47,10 @@ pub struct Config {
     pub allow_unauthenticated: bool,
     /// The buffer is flushed to the table this often,
     pub flush_interval: Duration,
+    /// How often snapshots are expired and unreferenced files removed.
+    pub tidy_interval: Duration,
+    /// What is kept that the tables no longer need.
+    pub retention: Retention,
     /// or as soon as it holds this much. At twice this, processing waits for
     /// the flush, which in turn slows the receivers.
     pub flush_bytes: usize,
@@ -90,6 +95,8 @@ impl Config {
             token: None,
             allow_unauthenticated: false,
             flush_interval: Duration::from_secs(60),
+            tidy_interval: Duration::from_secs(600),
+            retention: Retention::default(),
             flush_bytes: 128 << 20,
             ingest: IngestConfig::default(),
             time_bounds: TimeBounds::default(),
@@ -111,6 +118,8 @@ pub struct Running {
     writer: JoinHandle<()>,
     processor: JoinHandle<()>,
     flusher: JoinHandle<()>,
+    tidier: JoinHandle<()>,
+    retention: Retention,
 }
 
 /// Opens the data directory, replays whatever the log holds that the table
@@ -202,6 +211,11 @@ pub async fn start(config: Config) -> Result<Running> {
         core.clone()
             .flush_periodically(config.flush_interval, stopped.clone()),
     );
+    let tidier = tokio::spawn(core.clone().tidy_periodically(
+        config.tidy_interval,
+        config.retention.clone(),
+        stopped.clone(),
+    ));
 
     let mut listeners = Vec::new();
     let listener = TcpListener::bind(config.http)
@@ -261,6 +275,8 @@ pub async fn start(config: Config) -> Result<Running> {
         writer,
         processor,
         flusher,
+        tidier,
+        retention: config.retention,
     })
 }
 
@@ -288,6 +304,7 @@ impl Running {
         }
         self.processor.await?;
         self.flusher.await?;
+        self.tidier.await?;
         self.core.flush().await
     }
 
@@ -299,6 +316,12 @@ impl Running {
         self.writer.abort();
         self.processor.abort();
         self.flusher.abort();
+        self.tidier.abort();
+    }
+
+    /// Expires old snapshots and removes unreferenced files now.
+    pub async fn tidy(&self) -> Result<Tidied> {
+        self.core.tidy(&self.retention).await
     }
 
     /// Flushes the buffer to the table now.

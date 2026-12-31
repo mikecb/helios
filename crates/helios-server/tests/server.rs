@@ -1352,3 +1352,57 @@ async fn otlp_logs_over_grpc_on_the_same_port_and_through_a_mapping() {
     assert_eq!(stats["datasets"]["door"]["unplaced"], 0);
     server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn snapshots_are_expired_while_helios_runs_and_nothing_queried_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = with_packs(dir.path());
+    // Nothing is kept for its age, so that a test need not wait six hours.
+    config.retention.snapshots = Duration::ZERO;
+    config.retention.unreferenced = Duration::ZERO;
+    let server = start(config.clone()).await.unwrap();
+    let client = Client::new(&server);
+    let line = |n: u32| {
+        format!(
+            "<38>Dec 30 12:00:{n:02} web-1 sshd[77]: Failed password for root \
+             from 203.0.113.{n} port 4242 ssh2"
+        )
+    };
+    for n in 0..6 {
+        client.syslog(&server, &[&line(n)]).await;
+        client.lines("other", &[&format!(r#"{{"n":{n}}}"#)]).await;
+        client.wait_for_counts(n as i64 + 1, n as i64 + 1).await;
+        server.flush().await.unwrap();
+    }
+    let seen = || async {
+        client
+            .query(
+                "SELECT src_endpoint.ip AS what, status_id FROM sshd \
+                 UNION ALL SELECT raw, 0 FROM records ORDER BY what",
+            )
+            .await
+    };
+    let before = seen().await;
+    assert_eq!(before.len(), 12);
+
+    // Six commits to each of two tables; the two newest snapshots of each stay.
+    let tidied = server.tidy().await.unwrap();
+    assert_eq!(tidied.snapshots, 8);
+    assert!(tidied.files >= 8, "{tidied:?}");
+    assert_eq!(seen().await, before);
+    let stats = client.stats().await;
+    assert_eq!(stats["expired_snapshots"], 8);
+    assert_eq!(stats["removed_files"], tidied.files);
+    assert_eq!(stats["tidy_failures"], 0);
+
+    // More arrives and is committed, and Helios starts again on what is left.
+    client.syslog(&server, &[&line(6)]).await;
+    client.wait_for_counts(7, 6).await;
+    server.shutdown().await.unwrap();
+    let server = start(config).await.unwrap();
+    let client = Client::new(&server);
+    client.wait_for_counts(7, 6).await;
+    assert_eq!(server.tidy().await.unwrap().snapshots, 1);
+    client.wait_for_counts(7, 6).await;
+    server.shutdown().await.unwrap();
+}

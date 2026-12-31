@@ -66,6 +66,10 @@ struct Serve {
     /// Commit what is buffered to the tables this often, in seconds.
     #[arg(long, default_value_t = 60)]
     flush_interval: u64,
+    /// Keep a snapshot of a table this many hours after a newer one has
+    /// replaced it, for whatever is still reading it.
+    #[arg(long, default_value_t = 6)]
+    snapshot_hours: u64,
     /// Commit sooner once this many megabytes are buffered.
     #[arg(long, default_value_t = 128)]
     flush_mb: usize,
@@ -120,6 +124,7 @@ async fn serve(args: Serve) -> Result<()> {
     config.token = args.token.filter(|t| !t.is_empty());
     config.allow_unauthenticated = args.allow_unauthenticated;
     config.flush_interval = Duration::from_secs(args.flush_interval.max(1));
+    config.retention.snapshots = Duration::from_secs(args.snapshot_hours * 3600);
     config.flush_bytes = args.flush_mb.max(1) << 20;
     config.ingest.linger = Duration::from_millis(args.linger_ms);
     config.query.memory_bytes = args.query_memory_mb.max(16) << 20;

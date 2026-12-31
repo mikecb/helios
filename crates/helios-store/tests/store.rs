@@ -11,7 +11,7 @@ use arrow::datatypes::{DataType, Field, Fields, TimeUnit, TimestampMicrosecondTy
 use bytes::Bytes;
 use futures::TryStreamExt;
 use helios_parse::parse;
-use helios_store::{Flushed, RECORDS, Store, TimeBounds, build_batch, conform};
+use helios_store::{Flushed, RECORDS, Retention, Store, Tidied, TimeBounds, build_batch, conform};
 use helios_types::{Format, Record};
 
 // 2026-12-30T12:00:00Z
@@ -629,4 +629,192 @@ async fn a_store_from_before_tables_of_events_keeps_its_records() {
     assert_eq!(store.tables().len(), 1);
     assert_eq!(store.committed_wal_seq(RECORDS), Some(3));
     assert_eq!(committed(&store).await.num_rows(), 1);
+}
+
+/// The files under `dir` whose names end in `suffix`, and what they come to.
+fn files_under(dir: &std::path::Path, suffix: &str) -> (Vec<std::path::PathBuf>, u64) {
+    let mut found = Vec::new();
+    let mut bytes = 0;
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                dirs.push(entry.path());
+            } else if entry.file_name().to_str().unwrap().ends_with(suffix) {
+                bytes += entry.metadata().unwrap().len();
+                found.push(entry.path());
+            }
+        }
+    }
+    found.sort();
+    (found, bytes)
+}
+
+fn hours(n: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(n * 3600)
+}
+
+/// Makes a file look as if it was last written `ago` before now.
+fn age(path: &std::path::Path, ago: std::time::Duration) {
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(std::time::SystemTime::now() - ago)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn old_snapshots_are_expired_and_what_only_they_needed_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    // More commits than a table remembers earlier metadata files for.
+    const COMMITS: u64 = 105;
+    for seq in 1..=COMMITS {
+        let body = format!(r#"{{"n":{seq}}}"#);
+        append(&store, &[json("a", NOON + seq as i64, &body)], Some(seq));
+        store.flush().await.unwrap().unwrap();
+    }
+    let (data_before, _) = files_under(dir.path(), ".parquet");
+    let (metadata_before, metadata_bytes_before) = files_under(dir.path(), ".metadata.json");
+    let (lists_before, _) = files_under(dir.path(), ".avro");
+    assert_eq!(data_before.len() as u64, COMMITS);
+    assert!(metadata_before.len() as u64 > COMMITS);
+
+    // Nothing is old yet, so nothing goes.
+    let retention = Retention::default();
+    let now = std::time::SystemTime::now();
+    assert_eq!(
+        store.tidy(&retention, now).await.unwrap(),
+        Tidied::default()
+    );
+    assert_eq!(files_under(dir.path(), ".metadata.json").0, metadata_before);
+
+    // Seven hours on: all but the newest snapshots have had their time, and
+    // so have the files only they needed.
+    let later = now + hours(7);
+    let tidied = store.tidy(&retention, later).await.unwrap();
+    assert_eq!(tidied.snapshots as u64, COMMITS - 2);
+    let (data_after, _) = files_under(dir.path(), ".parquet");
+    let (metadata_after, _) = files_under(dir.path(), ".metadata.json");
+    let (lists_after, _) = files_under(dir.path(), ".avro");
+    // Every row is in the newest snapshot, so no data goes.
+    assert_eq!(data_after, data_before);
+    // A manifest for each commit still, and a manifest list for each
+    // snapshot kept.
+    assert_eq!(lists_after.len() as u64, COMMITS + 2);
+    assert!(lists_before.len() as u64 >= 2 * COMMITS);
+    // The metadata file of now, and the hundred before it that it names.
+    assert_eq!(metadata_after.len(), 101);
+    assert_eq!(
+        tidied.files,
+        (lists_before.len() - lists_after.len()) + (metadata_before.len() + 1 - 101)
+    );
+    assert!(tidied.bytes > 0);
+    // The newest metadata file lists two snapshots, where it listed them
+    // all. What is left of it is mostly the names of the hundred before it.
+    let newest = metadata_after
+        .iter()
+        .map(|p| std::fs::metadata(p).unwrap().len())
+        .min()
+        .unwrap();
+    assert!(
+        newest * 2 < metadata_bytes_before / metadata_before.len() as u64,
+        "{newest} bytes, where the files averaged {}",
+        metadata_bytes_before / metadata_before.len() as u64
+    );
+
+    // Everything is still there, and how far the log is covered.
+    let all = committed(&store).await;
+    assert_eq!(all.num_rows() as u64, COMMITS);
+    assert_eq!(store.committed_wal_seq(RECORDS), Some(COMMITS));
+    // A second tidying finds nothing more.
+    assert_eq!(
+        store.tidy(&retention, later).await.unwrap(),
+        Tidied::default()
+    );
+
+    // The table takes commits as before, and reopens.
+    append(&store, &[json("a", NOON, r#"{"n":0}"#)], Some(COMMITS + 1));
+    store.flush().await.unwrap().unwrap();
+    drop(store);
+    let store = Store::open(dir.path()).await.unwrap();
+    assert_eq!(committed(&store).await.num_rows() as u64, COMMITS + 1);
+    assert_eq!(store.committed_wal_seq(RECORDS), Some(COMMITS + 1));
+}
+
+#[tokio::test]
+async fn a_file_nothing_refers_to_is_removed_only_if_old_and_of_a_kind_helios_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    append(&store, &[json("a", NOON, r#"{"n":1}"#)], Some(1));
+    store.flush().await.unwrap().unwrap();
+    let (data, _) = files_under(dir.path(), ".parquet");
+    let partition = data[0].parent().unwrap();
+    let metadata = files_under(dir.path(), ".metadata.json").0[0]
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    // Left by a flush that failed, long ago and just now.
+    let old = partition.join("left-behind.parquet");
+    let new = partition.join("just-written.parquet");
+    // Not Helios's to judge.
+    let notes = partition.join("notes.txt");
+    let manifest = metadata.join("left-behind.avro");
+    let earlier = metadata.join("00000-left-behind.metadata.json");
+    // A link to a file elsewhere, under a name Helios would remove.
+    let elsewhere = outside.path().join("precious.parquet");
+    let link = partition.join("link.parquet");
+    for path in [&old, &new, &notes, &manifest, &earlier, &elsewhere] {
+        std::fs::write(path, b"not really").unwrap();
+    }
+    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+    for path in [&old, &notes, &manifest, &earlier, &elsewhere] {
+        age(path, hours(2));
+    }
+    // The table's own files are old too, and are referred to.
+    for path in files_under(dir.path(), "").0 {
+        if path != new && path != link && !path.to_str().unwrap().contains("catalog") {
+            age(&path, hours(2));
+        }
+    }
+
+    let tidied = store
+        .tidy(&Retention::default(), std::time::SystemTime::now())
+        .await
+        .unwrap();
+    assert_eq!((tidied.snapshots, tidied.files, tidied.bytes), (0, 3, 30));
+    for gone in [&old, &manifest, &earlier] {
+        assert!(!gone.exists(), "{}", gone.display());
+    }
+    for kept in [&new, &notes, &elsewhere, &data[0]] {
+        assert!(kept.exists(), "{}", kept.display());
+    }
+    assert!(link.symlink_metadata().is_ok());
+    assert_eq!(committed(&store).await.num_rows(), 1);
+}
+
+#[tokio::test]
+async fn nothing_is_removed_while_a_file_the_table_needs_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    for seq in 1..=3 {
+        append(&store, &[json("a", NOON + seq * HOUR, r#"{"n":1}"#)], None);
+        store.flush().await.unwrap().unwrap();
+    }
+    let (data, _) = files_under(dir.path(), ".parquet");
+    let stray = data[0].parent().unwrap().join("left-behind.parquet");
+    std::fs::write(&stray, b"x").unwrap();
+    age(&stray, hours(2));
+    std::fs::remove_file(&data[1]).unwrap();
+
+    // Snapshots may still be expired: that removes no file. But with a file
+    // missing, what the table says of its files cannot be trusted to say
+    // which are not its own.
+    let later = std::time::SystemTime::now() + hours(7);
+    let failed = store.tidy(&Retention::default(), later).await.unwrap_err();
+    assert!(format!("{failed:#}").contains("is missing"), "{failed:#}");
+    assert!(stray.exists());
+    assert_eq!(files_under(dir.path(), ".parquet").0.len(), 3);
 }
