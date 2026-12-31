@@ -56,6 +56,35 @@ syslog_app = ["sshd", "sshd-session"]
 | `dataset.personal` | The columns that identify a person (DESIGN 14). Each must be one the mapping fills |
 | `dataset.syslog_app` | Programs whose syslog messages are this dataset's, by the name each gives itself. A syslog listener hears every program on one port, and this is how a message finds its mapping. No two datasets may claim one program |
 
+## Records that come by OTLP
+
+A program instrumented with OpenTelemetry, or a Collector, sends log records
+rather than lines. Helios writes each as one JSON record, and a mapping for its
+dataset reads it like any other (`format = "json"`):
+
+```json
+{
+  "time": "2026-12-30T12:00:00.123456789Z",
+  "severity_number": 9,
+  "severity_text": "INFO",
+  "event_name": "user.login",
+  "body": "login ok",
+  "attributes": { "user": "jo", "attempt": 2 },
+  "trace_id": "5b8efff798038103d269b633813fc60c",
+  "span_id": "eee19b7ec3c1b174",
+  "resource": { "attributes": { "service.name": "gate", "host.name": "web-1" } },
+  "scope": { "name": "auth", "version": "1.2" }
+}
+```
+
+What the sender left empty is left out. Attributes are an object, keyed as sent,
+so one with a dot in its name is written `.record.resource.attributes."host.name"`.
+Bytes are base64. `observed_time` is there when it differs from `time`.
+
+The records go to the dataset named by the resource's `helios.dataset` attribute,
+which a Collector sets with its `resource` processor, and to `otlp` where there is
+none. The source is the resource's `host.name`, else the sender's address.
+
 ## Using a pack
 
 ```bash

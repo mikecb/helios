@@ -15,6 +15,7 @@ for a panic, a hang, or a broken promise.
 | `syslog_frames` | A TCP stream, and how the network cut it up | No panic, no message over the limit, always progress, and the same messages however it was cut |
 | `http_lines` | A JSON Lines request body | The records are the body's lines, in order, with only blank ones left out |
 | `http_collector` | A Splunk collector request body | Each event is an object, and is exactly the bytes sent for it. A body that is not all events yields none |
+| `otlp_logs` | An OTLP logs request, as protobuf or as JSON | Each log record in it becomes one record: a JSON object, filed under a dataset's name, whose time reads back as the time the sender gave |
 | `events` | Records of any format, received at any time | Each becomes one row. The row holds the bytes that arrived. Its time is near the time received |
 | `map_records` | Records, run through the `sshd` mapping or through one that hands whatever a record holds to columns of every type | Each becomes one row that fits its table, in a class OCSF has, with a time near the time received and the record kept beside it, exactly. The rows can be arranged for a table that keeps its columns in another order and has one more. The same records are the same rows |
 
