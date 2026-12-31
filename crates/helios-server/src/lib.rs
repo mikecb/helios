@@ -9,8 +9,10 @@
 
 mod api;
 pub mod coverage;
+mod mcp;
 mod process;
 mod route;
+pub mod tools;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

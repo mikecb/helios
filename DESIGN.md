@@ -1082,6 +1082,14 @@ neighbourhood, a case, coverage, a replay, a proposal.
 **Helios calls agents.** It runs its own as jobs, on a trigger, each with a fixed
 set of tools and a bounded context.
 
+*Built in step 2: the first six tools, all of which read.* `list_datasets`,
+`describe_table`, `query`, `get_coverage`, `sample_records` and `get_stats`, at
+`POST /mcp` in the protocol's plain-JSON form (one message, one answer, no
+session), as Nomos serves its own. Text that came from the estate is given under
+names beginning `untrusted_`, as Nomos does, and a tool that is asked wrongly
+says so in its result, where the model reads it and can ask again. There is one
+caller, the holder of the token; principals come with roles (14).
+
 ### 12.1 Roles
 
 | Role | Triggered by | Produces |
@@ -1518,8 +1526,8 @@ Licence: MIT, as the siblings.
    itself and PyIceberg checks (8.1, 16); bloom filters on the columns a pack
    names, asked before a file is opened (8.2); a filter of words beside every
    data file and `has_word` to search by it (8.2); coverage by source, with
-   silence learned from each source's own habits (9.6). Next, and last: the MCP
-   tools, proposals and the two agents, which need all of it to act on.*
+   silence learned from each source's own habits (9.6); the first tools over MCP,
+   which read (12). Next, and last: proposals and the two agents.*
 3. **Rules.** Sigma single-event rules, the combined matcher, signals, replay. The
    detection agent, and the corpus of planted attacks.
 4. **Derived events.** The operators; spans, aggregates and state changes first,

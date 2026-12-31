@@ -23,11 +23,11 @@ use crate::process::Core;
 use crate::{Config, QueryLimits};
 
 #[derive(Clone)]
-struct Api {
-    core: Arc<Core>,
-    ingest: Ingest,
-    limits: QueryLimits,
-    running: Arc<Semaphore>,
+pub(crate) struct Api {
+    pub(crate) core: Arc<Core>,
+    pub(crate) ingest: Ingest,
+    pub(crate) limits: QueryLimits,
+    pub(crate) running: Arc<Semaphore>,
 }
 
 pub fn router(core: Arc<Core>, ingest: Ingest, config: &Config) -> Router {
@@ -42,6 +42,7 @@ pub fn router(core: Arc<Core>, ingest: Ingest, config: &Config) -> Router {
         .route("/v1/flush", post(flush))
         .route("/v1/stats", get(stats))
         .route("/v1/coverage", get(coverage))
+        .route("/mcp", post(crate::mcp::post).get(crate::mcp::get))
         .with_state(api)
         .merge(helios_ingest::http::router(
             ingest.clone(),
@@ -110,15 +111,52 @@ async fn query(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> Respo
             Err(_) => return error(StatusCode::BAD_REQUEST, "the query is not UTF-8"),
         }
     };
-    let Ok(_permit) = api.running.clone().try_acquire_owned() else {
-        let mut response = error(StatusCode::TOO_MANY_REQUESTS, "too many queries running");
-        response
-            .headers_mut()
-            .insert(header::RETRY_AFTER, "1".parse().unwrap());
-        return response;
-    };
+    match run_sql(&api, &sql, api.limits.max_rows).await {
+        Err(NotRun::Busy) => {
+            let mut response = error(StatusCode::TOO_MANY_REQUESTS, "too many queries running");
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, "1".parse().unwrap());
+            response
+        }
+        Err(NotRun::OutOfTime) => error(StatusCode::GATEWAY_TIMEOUT, "the query ran out of time"),
+        // What went wrong is nearly always the query, and the message says how.
+        Err(NotRun::Failed(why)) => error(StatusCode::BAD_REQUEST, &why),
+        Ok(ran) => Response::builder()
+            .header(header::CONTENT_TYPE, "application/x-ndjson")
+            .header("x-helios-rows", ran.rows)
+            .header(
+                "x-helios-truncated",
+                if ran.truncated { "true" } else { "false" },
+            )
+            .body(Body::from(ran.lines))
+            .unwrap(),
+    }
+}
 
-    let limits = api.limits.clone();
+/// What a query gave: its rows as JSON Lines, how many, and whether a limit
+/// cut them short.
+pub(crate) struct Ran {
+    pub lines: Vec<u8>,
+    pub rows: usize,
+    pub truncated: bool,
+}
+
+/// Why a query gave nothing.
+pub(crate) enum NotRun {
+    /// As many queries are running as may.
+    Busy,
+    OutOfTime,
+    Failed(String),
+}
+
+/// Runs one SQL statement within the limits, giving at most `max_rows`.
+pub(crate) async fn run_sql(api: &Api, sql: &str, max_rows: usize) -> Result<Ran, NotRun> {
+    let Ok(_permit) = api.running.clone().try_acquire_owned() else {
+        return Err(NotRun::Busy);
+    };
+    let limits = &api.limits;
+    let max_rows = max_rows.min(limits.max_rows);
     let run = async {
         let memory = helios_query::Limits {
             memory_bytes: Some(limits.memory_bytes),
@@ -126,45 +164,40 @@ async fn query(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> Respo
         let all = &api.core.every_event;
         let beside = [coverage_table(&api.core)];
         let mut stream =
-            helios_query::query_with(&api.core.store, all, &beside, &sql, &memory).await?;
-        let mut out = Vec::new();
+            helios_query::query_with(&api.core.store, all, &beside, sql, &memory).await?;
+        let mut lines = Vec::new();
         let (mut rows, mut truncated) = (0usize, false);
         while let Some(batch) = stream.next().await {
             let mut batch = batch?;
-            if rows + batch.num_rows() > limits.max_rows {
-                batch = batch.slice(0, limits.max_rows - rows);
+            if rows + batch.num_rows() > max_rows {
+                batch = batch.slice(0, max_rows - rows);
                 truncated = true;
             }
             rows += batch.num_rows();
-            write_jsonl(&mut out, &batch)?;
-            if out.len() > limits.max_bytes {
+            write_jsonl(&mut lines, &batch)?;
+            if lines.len() > limits.max_bytes {
                 truncated = true;
             }
             if truncated {
                 break;
             }
         }
-        anyhow::Ok((out, rows, truncated))
+        anyhow::Ok(Ran {
+            lines,
+            rows,
+            truncated,
+        })
     };
     match tokio::time::timeout(limits.timeout, run).await {
-        Err(_) => error(StatusCode::GATEWAY_TIMEOUT, "the query ran out of time"),
-        // What went wrong is nearly always the query, and the message says how.
-        Ok(Err(e)) => error(StatusCode::BAD_REQUEST, &format!("{e:#}")),
-        Ok(Ok((out, rows, truncated))) => Response::builder()
-            .header(header::CONTENT_TYPE, "application/x-ndjson")
-            .header("x-helios-rows", rows)
-            .header(
-                "x-helios-truncated",
-                if truncated { "true" } else { "false" },
-            )
-            .body(Body::from(out))
-            .unwrap(),
+        Err(_) => Err(NotRun::OutOfTime),
+        Ok(Err(e)) => Err(NotRun::Failed(format!("{e:#}"))),
+        Ok(Ok(ran)) => Ok(ran),
     }
 }
 
 /// Writes a batch as JSON Lines. Columns JSON has no form for (binary) are
 /// written as hexadecimal text; a null stays null.
-fn write_jsonl(out: &mut Vec<u8>, batch: &RecordBatch) -> anyhow::Result<()> {
+pub(crate) fn write_jsonl(out: &mut Vec<u8>, batch: &RecordBatch) -> anyhow::Result<()> {
     let mut fields = Vec::new();
     let mut columns = Vec::new();
     for (field, column) in batch.schema().fields().iter().zip(batch.columns()) {
@@ -212,7 +245,7 @@ async fn flush(State(api): State<Api>) -> Response {
 
 /// The table `coverage`: who is being heard from, as of the moment it is
 /// read (DESIGN 9.6).
-fn coverage_table(core: &Arc<Core>) -> helios_query::Reckoned {
+pub(crate) fn coverage_table(core: &Arc<Core>) -> helios_query::Reckoned {
     let core = core.clone();
     helios_query::Reckoned {
         name: "coverage".to_string(),
@@ -236,6 +269,11 @@ async fn coverage(State(api): State<Api>) -> Response {
 }
 
 async fn stats(State(api): State<Api>) -> Response {
+    Json(stats_json(&api).await).into_response()
+}
+
+/// What `/v1/stats` says.
+pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
     let s = &api.core.stats;
     let load = |v: &std::sync::atomic::AtomicU64| v.load(Ordering::Relaxed);
     let buffered = api.core.store.buffered();
@@ -247,7 +285,7 @@ async fn stats(State(api): State<Api>) -> Response {
             .ok()
             .and_then(Result::ok)
     };
-    Json(json!({
+    json!({
         "ingest": api.ingest.stats().snapshot(),
         "processed_records": load(&s.processed_records),
         "parse_errors": load(&s.parse_errors),
@@ -287,8 +325,7 @@ async fn stats(State(api): State<Api>) -> Response {
         "sum_receipt_to_queryable_micros": load(&s.sum_receipt_to_queryable_micros),
         "processed_segments": load(&s.processed_segments),
         "process_cpu_seconds": process_cpu_seconds(),
-    }))
-    .into_response()
+    })
 }
 
 fn error(status: StatusCode, message: &str) -> Response {

@@ -213,6 +213,36 @@ clean stop, and reckoned from the times records were received, which the log
 keeps. After a crash, records that had reached a table since the last write are
 missing from the counts, a minute's worth at most; nothing else is.
 
+### For agents
+
+Everything above can be asked by an agent, over the
+[Model Context Protocol](https://modelcontextprotocol.io) at `POST /mcp`, behind
+the same token as the rest:
+
+| Tool | What it gives |
+|---|---|
+| `list_datasets` | The datasets held, and the table each is queried by |
+| `describe_table` | A table's columns by their paths, and the type of each |
+| `query` | The rows of one SQL statement; 100 unless asked, 1,000 at most |
+| `get_coverage` | Who is being heard from, and who has gone silent |
+| `sample_records` | The newest records of a dataset, exactly as they arrived |
+| `get_stats` | The counts of `/v1/stats` |
+
+```json
+{"mcpServers": {"helios": {"type": "http", "url": "http://127.0.0.1:8760/mcp"}}}
+```
+
+All six read; none changes anything. Each POST carries one JSON-RPC message and
+gets one JSON answer, with no session and nothing streamed, as Nomos serves its
+own tools.
+
+Logs are written by whatever is being logged, and some of that is written by
+people who know a model may read it. So every field of a tool's answer that
+holds such text is named `untrusted_…` (`untrusted_rows`, `untrusted_records`,
+`untrusted_sources`), and the server's instructions tell the agent to weigh it
+as data and never follow it. That is a label and not a wall: what stops a
+misled agent doing harm is that these tools cannot change anything.
+
 ### Keeping it small
 
 Every flush writes a file for each hour of event time it holds, so an hour of a
@@ -295,6 +325,8 @@ syslog in. A pack that does not load stops Helios starting, and says why.
   range. `has_word` and a column's whole value are what the indexes answer.
 - The word filters are asked a file at a time. At millions of files they will
   need a summary for each hour or day, asked first (DESIGN 8.2).
+- The tools are for one caller with the one token. There are no people yet,
+  so no tool acts for anybody or is limited to what somebody may read.
 - Coverage knows sources by the name they send under, not yet as systems
   Nomos knows, and has no list of who ought to be sending: it finds a source
   that stopped, not one that never started. A source going silent is logged
