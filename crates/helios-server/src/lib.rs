@@ -1,0 +1,266 @@
+//! Helios as one process: every role of DESIGN 5 wired together.
+//!
+//! ```text
+//! receivers ─► log writer ─► processor ─► buffer ─► flusher ─► Iceberg table
+//!                  │                         ▲                      │
+//!                  ▼                         └──── queries ─────────┘
+//!           write-ahead log ◄── removed once a commit covers it
+//! ```
+
+mod api;
+mod process;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use helios_ingest::{Ingest, IngestConfig};
+use helios_store::{Store, TimeBounds};
+use helios_wal::Wal;
+use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::{Notify, mpsc, watch};
+use tokio::task::JoinHandle;
+
+pub use process::ServerStats;
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Everything Helios keeps lives under here.
+    pub data_dir: PathBuf,
+    pub http: SocketAddr,
+    pub syslog_udp: Option<SocketAddr>,
+    pub syslog_tcp: Option<SocketAddr>,
+    /// The dataset syslog messages are put in.
+    pub syslog_dataset: String,
+    /// If set, every request but `/healthz` must carry it.
+    pub token: Option<String>,
+    /// Allow listening beyond this machine with no token.
+    pub allow_unauthenticated: bool,
+    /// The buffer is flushed to the table this often,
+    pub flush_interval: Duration,
+    /// or as soon as it holds this much. At twice this, processing waits for
+    /// the flush, which in turn slows the receivers.
+    pub flush_bytes: usize,
+    pub ingest: IngestConfig,
+    pub time_bounds: TimeBounds,
+    /// The largest request body taken.
+    pub max_body_bytes: usize,
+    pub query: QueryLimits,
+}
+
+#[derive(Debug, Clone)]
+pub struct QueryLimits {
+    pub concurrent: usize,
+    pub timeout: Duration,
+    pub max_rows: usize,
+    pub max_bytes: usize,
+    /// The most memory one query's operators may hold.
+    pub memory_bytes: usize,
+}
+
+impl Default for QueryLimits {
+    fn default() -> Self {
+        Self {
+            concurrent: 4,
+            timeout: Duration::from_secs(60),
+            max_rows: 100_000,
+            max_bytes: 64 << 20,
+            memory_bytes: 1 << 30,
+        }
+    }
+}
+
+impl Config {
+    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            data_dir: data_dir.into(),
+            http: SocketAddr::from(([127, 0, 0, 1], 8760)),
+            syslog_udp: None,
+            syslog_tcp: None,
+            syslog_dataset: "syslog".to_string(),
+            token: None,
+            allow_unauthenticated: false,
+            flush_interval: Duration::from_secs(60),
+            flush_bytes: 128 << 20,
+            ingest: IngestConfig::default(),
+            time_bounds: TimeBounds::default(),
+            max_body_bytes: 32 << 20,
+            query: QueryLimits::default(),
+        }
+    }
+}
+
+/// A running Helios.
+pub struct Running {
+    pub http: SocketAddr,
+    pub syslog_udp: Option<SocketAddr>,
+    pub syslog_tcp: Option<SocketAddr>,
+    core: Arc<process::Core>,
+    ingest: Ingest,
+    stop: watch::Sender<bool>,
+    listeners: Vec<JoinHandle<()>>,
+    writer: JoinHandle<()>,
+    processor: JoinHandle<()>,
+    flusher: JoinHandle<()>,
+}
+
+/// Opens the data directory, replays whatever the log holds that the table
+/// does not, and starts listening.
+pub async fn start(config: Config) -> Result<Running> {
+    if config.token.is_none() && !config.allow_unauthenticated && !config.http.ip().is_loopback() {
+        bail!(
+            "refusing to listen on {} with no token: anyone who can reach it could read and \
+             write every event. Set HELIOS_TOKEN, or pass --allow-unauthenticated",
+            config.http
+        );
+    }
+    if !helios_types::valid_dataset(&config.syslog_dataset) {
+        bail!(
+            "syslog dataset {:?} is not a valid dataset name",
+            config.syslog_dataset
+        );
+    }
+
+    let store = Arc::new(
+        Store::open(&config.data_dir)
+            .await
+            .context("opening the store")?,
+    );
+    let wal_dir = config.data_dir.join("wal");
+    let wal = tokio::task::spawn_blocking(move || Wal::open(wal_dir)).await??;
+    let core = Arc::new(process::Core {
+        store,
+        wal,
+        stats: ServerStats::default(),
+        time_bounds: config.time_bounds,
+        flush_bytes: config.flush_bytes,
+        flush_now: Notify::new(),
+    });
+    let next_seq = core
+        .recover()
+        .await
+        .context("replaying the write-ahead log")?;
+
+    let (segments_tx, segments_rx) = mpsc::channel(4);
+    let (ingest, writer) = helios_ingest::start(
+        core.wal.clone(),
+        next_seq,
+        config.ingest.clone(),
+        segments_tx,
+    );
+    let processor = tokio::spawn(core.clone().process(segments_rx));
+    let (stop, stopped) = watch::channel(false);
+    let flusher = tokio::spawn(
+        core.clone()
+            .flush_periodically(config.flush_interval, stopped.clone()),
+    );
+
+    let mut listeners = Vec::new();
+    let listener = TcpListener::bind(config.http)
+        .await
+        .with_context(|| format!("listening on {}", config.http))?;
+    let http = listener.local_addr()?;
+    let app = api::router(core.clone(), ingest.clone(), &config);
+    let mut until = stopped.clone();
+    listeners.push(tokio::spawn(async move {
+        let serve = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = until.changed().await;
+        });
+        if let Err(e) = serve.await {
+            tracing::error!(error = %e, "the http listener failed");
+        }
+    }));
+
+    let mut syslog_udp = None;
+    if let Some(addr) = config.syslog_udp {
+        let socket = UdpSocket::bind(addr)
+            .await
+            .with_context(|| format!("syslog udp on {addr}"))?;
+        syslog_udp = Some(socket.local_addr()?);
+        listeners.push(tokio::spawn(helios_ingest::syslog::serve_udp(
+            socket,
+            config.syslog_dataset.clone(),
+            ingest.clone(),
+            stopped.clone(),
+        )));
+    }
+    let mut syslog_tcp = None;
+    if let Some(addr) = config.syslog_tcp {
+        let listener = TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("syslog tcp on {addr}"))?;
+        syslog_tcp = Some(listener.local_addr()?);
+        listeners.push(tokio::spawn(helios_ingest::syslog::serve_tcp(
+            listener,
+            config.syslog_dataset.clone(),
+            ingest.clone(),
+            stopped.clone(),
+        )));
+    }
+
+    Ok(Running {
+        http,
+        syslog_udp,
+        syslog_tcp,
+        core,
+        ingest,
+        stop,
+        listeners,
+        writer,
+        processor,
+        flusher,
+    })
+}
+
+impl Running {
+    /// Stops taking records, lets what was taken finish, and flushes it to the
+    /// table, so that a clean stop leaves nothing in the log.
+    pub async fn shutdown(self) -> Result<()> {
+        let _ = self.stop.send(true);
+        for mut listener in self.listeners {
+            if tokio::time::timeout(Duration::from_secs(10), &mut listener)
+                .await
+                .is_err()
+            {
+                listener.abort();
+            }
+        }
+        // With the listeners gone this is the last handle the server itself
+        // holds; the writer ends once any connection still handing in is done.
+        drop(self.ingest);
+        if tokio::time::timeout(Duration::from_secs(30), self.writer)
+            .await
+            .is_err()
+        {
+            bail!("the log writer did not stop; what it holds will be replayed at the next start");
+        }
+        self.processor.await?;
+        self.flusher.await?;
+        self.core.flush().await
+    }
+
+    /// Stops at once, flushing nothing, as a crash would. For tests.
+    pub fn abort(self) {
+        for task in self.listeners {
+            task.abort();
+        }
+        self.writer.abort();
+        self.processor.abort();
+        self.flusher.abort();
+    }
+
+    /// Flushes the buffer to the table now.
+    pub async fn flush(&self) -> Result<()> {
+        self.core.flush().await
+    }
+
+    pub fn stats(&self) -> &ServerStats {
+        &self.core.stats
+    }
+}

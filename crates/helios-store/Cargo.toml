@@ -1,0 +1,23 @@
+[package]
+name = "helios-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+helios-types.workspace = true
+helios-parse.workspace = true
+anyhow.workspace = true
+arrow.workspace = true
+iceberg.workspace = true
+iceberg-catalog-sql.workspace = true
+parquet.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+futures.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+bytes.workspace = true

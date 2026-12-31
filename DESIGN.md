@@ -221,6 +221,12 @@ for receivers that hold nothing, the same trade the diskless Kafka replacements 
 Backpressure reaches the sender as a slow acknowledgement or a 429, never a silent
 drop; what was refused is counted per source.
 
+How far the tables cover the WAL is written into the table itself: each commit
+carries, in its snapshot's summary, the number of the last segment whose records it
+holds. The commit and the checkpoint are then one atomic fact, a segment is removed
+only after a commit that covers it, and a restart reads the number and replays what
+follows. A crash at any point loses nothing acknowledged and repeats nothing.
+
 ### 5.2 Parse and normalize
 
 - A **parser** turns bytes into fields: JSON, key-value, CEF, LEEF, CSV, Windows
@@ -543,6 +549,15 @@ phase 1.
 
 Both must give a needle search over thirty days in seconds, and a streaming
 detection within ten seconds of receipt (9.7).
+
+Measured in phase 1, on four cloud cores and made-up records of 480 bytes (the
+README has the table): about 90 MB/s of raw log for each core to receive, log, parse
+and write as Parquet, so three cores for the mean above and eight for the peak
+before any later stage is counted, though one node as built stops near 160 MB/s on
+a stage that runs on one core; a sixth of raw when stored, not a tenth; a tenth
+of a second from receipt to queryable, a second at worst; and 0.9 GB of raw log a
+second for a needle search with no index. The NAS and a larger machine are still to
+be measured, and the stored size wants real logs.
 
 ### 8.5 The catalog
 
@@ -1134,7 +1149,7 @@ A Cargo workspace, split so the engine can be embedded and tested without a serv
 | Crate | Holds |
 |---|---|
 | `helios-types` | Record, event, entity, edge, signal; Arrow schemas for OCSF classes |
-| `helios-wal` | Segments on object storage |
+| `helios-wal` | Segments, on local disk until scale-out moves them to object storage |
 | `helios-ingest` | Receivers |
 | `helios-parse` | Parsers, template miner, VRL mappings |
 | `helios-resolve` | Bindings and entity resolution |
@@ -1151,9 +1166,22 @@ A Cargo workspace, split so the engine can be embedded and tested without a serv
 Expected dependencies: `tokio`, `arrow`, `parquet`, `datafusion`, `object_store`,
 `iceberg` with its SQL catalog and DataFusion integration, `vrl`, `regorus` for Rego,
 `tonic` for OTLP, `tantivy` behind a feature, `aho-corasick` and `regex-automata` for
-the matcher. Each is a choice to confirm when its crate is first written; how much of
-Iceberg's write path (compaction, variant, Puffin) the Rust implementation covers is
-the first to check.
+the matcher. Each is a choice to confirm when its crate is first written.
+
+Iceberg's Rust implementation was the first checked, at 0.11 in phase 1. It has what
+a log store's write path needs first: a SQL catalog, partitioned Parquet writers,
+append commits with properties of our own in the snapshot summary, snapshot expiry,
+schema changes, Puffin files and the variant type. What it lacks bears on step 2:
+
+- **No commit that replaces data files.** Compaction cannot be done through it as it
+  stands. Helios must write that commit itself or add it upstream.
+- **No commit of row-level deletes**, which erasure and retention by row would want.
+- **Its local storage does not sync.** Helios syncs the files of each commit itself
+  before the WAL is trimmed.
+- **Its scan is one stream**, so a query decodes Parquet on one core whatever the
+  machine has, and it reads every column when asked for none. Helios works round the
+  second. The first, and the page indexes and Bloom filters it does not use, are
+  reasons for Helios to plan its own scans over the table's file list in step 2.
 
 Licence: MIT, as the siblings.
 
@@ -1163,6 +1191,8 @@ Licence: MIT, as the siblings.
    SQLite catalog; SQL out. No schema beyond what the parser finds. Measure ingest
    and needle search on the NAS, bytes per core on a larger machine against 8.4, and
    the time from receipt to a queryable event against 9.7.
+   *Built. Measured on a four-core cloud machine (8.4, and the README); the NAS and
+   the larger machine remain.*
 2. **Events.** VRL mappings to OCSF for the first sources (the ones the homes and
    Horae already have: UniFi, Home Assistant, `sshd`, and one cloud trail). OTLP.
    Indexes and compaction. Coverage. The MCP tools, proposals, and the onboarding and
@@ -1223,6 +1253,9 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Threat intelligence | Matched on arrival, at query, and backwards over history | 2026-12-30 |
 | Personal data | Access rules by dataset to start; fields marked now for deterministic encryption later | 2026-12-30 |
 | Licence | MIT | 2026-12-30 |
+| WAL checkpoint | Kept in the table's own snapshot summary, so a commit and what it covers cannot disagree (5.1) | 2026-12-31 |
+| A record that cannot be parsed | Kept, with the reason beside it. One bad line never costs a sender its batch | 2026-12-31 |
+| An event time that cannot be believed | More than 400 days old or a day ahead: the time received is used and the reason kept, since the table is partitioned by event time | 2026-12-31 |
 
 ## 19. Prior art and what was taken from it
 
@@ -1278,8 +1311,9 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 6. **The assumptions under 20 TB a day.** Record size, peak against mean, and how
    long hot and cold retention are. The last sets the storage bill.
 7. **VRL at this rate** (5.2). Measure in phase 1 before building on it.
-8. **Iceberg in Rust.** What the implementation's write path covers today, and
-   whether a commit a minute for each table holds up over a year.
+8. **Iceberg in Rust.** What its write path covers is answered in 16: appends, not
+   compaction. So who writes the commit that replaces files, Helios or upstream? And
+   does a commit a minute for each table hold up over a year?
 9. **Double reporting.** The rule by which Horae skips series Helios has judged
    (9.3) needs writing on both sides.
 10. **Which estate is the 20 TB one.** The homes are the first deployment and are
