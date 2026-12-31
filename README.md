@@ -28,7 +28,9 @@ merged once the hour has settled. A search for one value in a column a pack has
 named opens only the files that could hold it. Agents can read all of it and
 propose mappings, and Helios can run two of its own. Rules a person has turned
 on run on events as they arrive and write what they find to a table of signals.
-Nothing gathers signals into alerts yet, and there is no graph.
+A pack's derivations make events of their own from groups of those: eight failed
+logins under eight names are one event. Nothing gathers signals into alerts yet,
+and there is no graph.
 
 ```bash
 cargo build --release
@@ -677,10 +679,57 @@ time, a stolen key used once from a new address, and two people whose ordinary
 calls on one bucket fit together across a weekend. Nothing here catches those
 yet, and the list says so.
 
+### Derived events
+
+A pack can say what its events add up to (DESIGN 6;
+[packs/README.md](packs/README.md#derivations) has the form). The `sshd` pack has
+two: one address that failed under five names or more in ten minutes, and one
+account failed for five times or more from one address in five. Each is an
+event in a table of its own, made as the records arrive:
+
+```bash
+./target/release/helios query "SELECT time, src_endpoint.ip, \"count\", helios.is_open, helios.revision FROM sshd_names_tried ORDER BY time DESC LIMIT 20"
+```
+
+A group is told of the moment it meets its bound, with `helios.is_open` true,
+and again when its window has closed, with everything it came to, under the
+same `metadata.uid` and the next `helios.revision`. The newest revision of an
+id is the one to believe.
+
+```bash
+./target/release/helios derivation list
+```
+
+```text
+running  sshd/names_tried                         One address tried many names
+         aggregate of sshd by address, every 10m; kept as sshd.names_tried (level 1)
+         read 5012, took 4770, made 6; holds 212 of 100000
+         3 received after their window had closed
+```
+
+What a derivation holds between events is written beside the tables at each
+flush, and the write-ahead log is kept until it is, so a stop or a crash loses
+none of it: a group begun before is gone on with after. `GET /v1/derivations`
+is the same list as JSON.
+
+What to know about it:
+
+- A window that closed after the last flush and before a crash closes again at
+  the next start, and its event is written a second time with the id and the
+  revision it had. Ask for one row to an id and revision where that matters.
+- Time is the records' own. Where records are arriving, a window closes when
+  they are `wait` past its end; where none are, when the clock is. A source that
+  delivers later than `wait` has its events counted as late and left out.
+- Windows do not overlap, so a burst across the edge of one is split in two.
+- Only aggregates are built. Spans, sequences, state changes and fusion are not,
+  nor running a derivation again over what is stored when it changes.
+- No rule can yet be written on a derived event, so a derivation finds
+  something and nothing is told.
+
 ### What it does not do yet
 
 - A replay is of one detection, takes ten minutes at most, and is not kept
-  beyond its counts. It cannot yet be run over a derivation (there are none).
+  beyond its counts. It cannot yet be run over a derivation.
 - Nothing weighs a replay but the one count that lets a new rule be turned on
   unseen. A person reads it and decides.
 - A proposed detection is one Sigma rule for one dataset, in the pack that
@@ -699,7 +748,8 @@ yet, and the list says so.
   there are no alerts or cases (DESIGN 9.5).
 - A detection that fires on everything writes a signal for everything. Nothing
   bounds it yet but the count in `helios detection list`.
-- Sigma's correlation rules are refused: they need derived events (DESIGN 6).
+- Sigma's correlation rules are refused: they are to be read as derivations,
+  and are not yet (DESIGN 6).
 - Compaction merges files and does not sort across them. Rows stay in the order
   they were committed, which is nearly the order of their times.
 - A search for part of a word (`raw LIKE '%allor%'`) reads every row in the time

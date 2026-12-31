@@ -71,6 +71,7 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/sources", get(sources))
         .route("/v1/detections", get(detections))
         .route("/v1/attacks", get(attacks))
+        .route("/v1/derivations", get(derivations))
         .route("/v1/detections/{pack}/{rule}/enable", post(enable))
         .route("/v1/detections/{pack}/{rule}/disable", post(disable))
         .route("/v1/detections/{pack}/{rule}/replay", post(replay_one))
@@ -394,6 +395,12 @@ async fn detections(State(api): State<Api>) -> Response {
 /// detections that see it.
 async fn attacks(State(api): State<Api>) -> Response {
     Json(json!({ "attacks": api.core.detections.attacks() })).into_response()
+}
+
+/// `GET /v1/derivations`: every derivation the packs have, whether it is
+/// running, and what has become of the events it read.
+async fn derivations(State(api): State<Api>) -> Response {
+    Json(json!({ "derivations": api.core.derivations.list() })).into_response()
 }
 
 /// `POST /v1/detections/{pack}/{rule}/enable`: a person turns a detection

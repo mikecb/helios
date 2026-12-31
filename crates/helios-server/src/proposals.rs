@@ -644,6 +644,14 @@ impl Proposals {
                         .filter(|rule| !rule.failures.is_empty())
                         .map(|rule| format!("{} ({})", rule.name, rule.failures.join("; ")))
                         .collect();
+                    // And so is a derivation that no longer makes the events
+                    // its cases say.
+                    let derived: Vec<String> = trial
+                        .derivations
+                        .iter()
+                        .filter(|one| !one.failures.is_empty())
+                        .map(|one| format!("{} ({})", one.name, one.failures.join("; ")))
+                        .collect();
                     let (tier, why) = match &tried.change {
                         _ if !broken.is_empty() => (
                             Tier::Changes,
@@ -652,6 +660,16 @@ impl Proposals {
                                 broken.len(),
                                 trial.rules.len(),
                                 broken.join("; ")
+                            ),
+                        ),
+                        _ if !derived.is_empty() => (
+                            Tier::Changes,
+                            format!(
+                                "with it, {} of the pack's {} derivations do not make the \
+                                 events their cases say: {}",
+                                derived.len(),
+                                trial.derivations.len(),
+                                derived.join("; ")
                             ),
                         ),
                         None => (
@@ -1677,7 +1695,9 @@ fn write_pack(
             // whether each still does as its cases say.
             // Nor are its planted attacks, which what is proposed is judged
             // by and has no way to alter.
-            for kept in [RULES_DIR, ATTACKS_DIR] {
+            // Nor its derivations, which read what the mapping makes as the
+            // rules do.
+            for kept in [RULES_DIR, ATTACKS_DIR, helios_derive::pack::DIR] {
                 if there.join(kept).is_dir() {
                     copy_dir(&there.join(kept), &pack_dir.join(kept))?;
                 }

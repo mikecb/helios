@@ -1,0 +1,346 @@
+//! Running derivations: events in, derived events out, level by level.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
+
+use arrow::array::RecordBatch;
+use helios_types::TimeBounds;
+use serde::{Deserialize, Serialize};
+
+use crate::aggregate::{Counts, Kept, State, Telling};
+use crate::derivation::{Derivation, Readable};
+
+/// A derivation and where it stands.
+pub struct Running {
+    pub derivation: Arc<Derivation>,
+    state: State,
+}
+
+impl Running {
+    pub fn counts(&self) -> &Counts {
+        &self.state.counts
+    }
+
+    /// How many groups it holds now.
+    pub fn held(&self) -> usize {
+        self.state.held()
+    }
+}
+
+/// Events a derivation made, as a batch with its own columns.
+#[derive(Debug, Clone)]
+pub struct Made {
+    pub dataset: String,
+    pub batch: RecordBatch,
+}
+
+/// A derivation that cannot run, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Refused {
+    pub name: String,
+    pub why: String,
+}
+
+/// One derivation's text, and what it is compiled for.
+#[derive(Debug, Clone)]
+pub struct Source {
+    pub name: String,
+    pub text: String,
+    pub ocsf: String,
+}
+
+/// The state of every derivation, as it is kept across a restart.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Snapshot {
+    /// The last log segment whose events are in it.
+    pub through: Option<u64>,
+    pub derivations: BTreeMap<String, KeptDerivation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeptDerivation {
+    pub version: String,
+    pub state: Kept,
+}
+
+#[derive(Default)]
+pub struct Engine {
+    /// In the order they are run: by level, then by name.
+    running: Vec<Running>,
+    readers: HashMap<String, Vec<usize>>,
+    /// The last log segment whose events have been taken.
+    pub through: Option<u64>,
+}
+
+/// Compiles derivations against the datasets there are to read, each one
+/// once everything it reads is there. Returns those that compile, in the
+/// order they are to run, and those that do not, with the reason.
+///
+/// A derivation may read what another makes, so the levels are found here:
+/// one that reads only events as mapped is level 1, and one that reads a
+/// level is the level above it. Derivations that read each other in a
+/// circle never have everything they read, and are refused for it.
+pub fn compile(
+    sources: &[Source],
+    mapped: &BTreeMap<String, helios_detect::Dataset>,
+) -> (Vec<Arc<Derivation>>, Vec<Refused>) {
+    let mut readable: BTreeMap<String, Readable> = mapped
+        .iter()
+        .map(|(name, described)| {
+            let readable = Readable {
+                described: described.clone(),
+                level: 0,
+                lag: 0,
+            };
+            (name.clone(), readable)
+        })
+        .collect();
+    let mut compiled: Vec<Arc<Derivation>> = Vec::new();
+    let mut refused: Vec<Refused> = Vec::new();
+    let mut makes: BTreeMap<String, String> = BTreeMap::new();
+    let mut waiting: Vec<(&Source, crate::define::Definition)> = Vec::new();
+    let refuse = |refused: &mut Vec<Refused>, name: &str, why: String| {
+        refused.push(Refused {
+            name: name.to_string(),
+            why,
+        })
+    };
+    for source in sources {
+        match crate::define::Definition::read(&source.text) {
+            Err(why) => refuse(&mut refused, &source.name, why),
+            Ok(definition) if mapped.contains_key(&definition.dataset) => refuse(
+                &mut refused,
+                &source.name,
+                format!(
+                    "{} is a dataset with a mapping, and not one to make",
+                    definition.dataset
+                ),
+            ),
+            Ok(definition) => match makes.get(&definition.dataset) {
+                Some(other) => refuse(
+                    &mut refused,
+                    &source.name,
+                    format!("{} is what {other} makes", definition.dataset),
+                ),
+                None => {
+                    makes.insert(definition.dataset.clone(), source.name.clone());
+                    waiting.push((source, definition));
+                }
+            },
+        }
+    }
+    loop {
+        let before = waiting.len();
+        let mut still = Vec::new();
+        for (source, definition) in waiting {
+            if !definition
+                .reads
+                .all()
+                .iter()
+                .all(|read| readable.contains_key(*read))
+            {
+                still.push((source, definition));
+                continue;
+            }
+            match Derivation::compile(&source.name, &source.text, &source.ocsf, &readable) {
+                Ok(derivation) => {
+                    readable.insert(definition.dataset.clone(), derivation.readable());
+                    compiled.push(Arc::new(derivation));
+                }
+                Err(why) => refuse(&mut refused, &source.name, why),
+            }
+        }
+        waiting = still;
+        if waiting.is_empty() || waiting.len() == before {
+            break;
+        }
+    }
+    for (source, definition) in waiting {
+        let lacks: Vec<&str> = definition
+            .reads
+            .all()
+            .into_iter()
+            .filter(|read| !readable.contains_key(*read))
+            .collect();
+        let why = match lacks.iter().find(|read| makes.contains_key(**read)) {
+            Some(read) => format!(
+                "it reads {read}, which {} makes, and that cannot be made: either it was \
+                 refused, or the two read each other",
+                makes[*read]
+            ),
+            None => format!(
+                "it reads {}, and there is no such dataset",
+                lacks.join(" and ")
+            ),
+        };
+        refuse(&mut refused, &source.name, why);
+    }
+    compiled.sort_by(|a, b| (a.level, &a.name).cmp(&(b.level, &b.name)));
+    refused.sort_by(|a, b| a.name.cmp(&b.name));
+    (compiled, refused)
+}
+
+impl Engine {
+    /// `derivations` in the order [`compile`] gives them.
+    pub fn new(derivations: Vec<Arc<Derivation>>) -> Engine {
+        let mut readers: HashMap<String, Vec<usize>> = HashMap::new();
+        for (at, derivation) in derivations.iter().enumerate() {
+            for read in derivation.definition.reads.all() {
+                readers.entry(read.to_string()).or_default().push(at);
+            }
+        }
+        Engine {
+            running: derivations
+                .into_iter()
+                .map(|derivation| Running {
+                    derivation,
+                    state: State::default(),
+                })
+                .collect(),
+            readers,
+            through: None,
+        }
+    }
+
+    pub fn running(&self) -> &[Running] {
+        &self.running
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.running.is_empty()
+    }
+
+    /// Whether any derivation reads this dataset.
+    pub fn reads(&self, dataset: &str) -> bool {
+        self.readers.contains_key(dataset)
+    }
+
+    /// Takes a batch of one dataset's events. Returns the events that are
+    /// made of it, and of those.
+    pub fn take(&mut self, dataset: &str, batch: &RecordBatch, bounds: TimeBounds) -> Vec<Made> {
+        let mut made = Vec::new();
+        let mut queue = VecDeque::from([(dataset.to_string(), batch.clone())]);
+        self.run(&mut queue, bounds, &mut made);
+        made
+    }
+
+    /// Closes every window that is over at `now`, by the clock records are
+    /// received by. Returns the events that makes.
+    pub fn close(&mut self, now: i64, bounds: TimeBounds) -> Vec<Made> {
+        let mut made = Vec::new();
+        let mut queue = VecDeque::new();
+        for at in 0..self.running.len() {
+            // What a lower level has just closed reaches this one first.
+            self.run(&mut queue, bounds, &mut made);
+            let running = &mut self.running[at];
+            let tellings = running.state.close(&running.derivation.definition, now);
+            self.tell(at, &tellings, bounds, &mut made, &mut queue);
+        }
+        self.run(&mut queue, bounds, &mut made);
+        made
+    }
+
+    fn run(
+        &mut self,
+        queue: &mut VecDeque<(String, RecordBatch)>,
+        bounds: TimeBounds,
+        made: &mut Vec<Made>,
+    ) {
+        while let Some((dataset, batch)) = queue.pop_front() {
+            let Some(readers) = self.readers.get(&dataset).cloned() else {
+                continue;
+            };
+            for at in readers {
+                let running = &mut self.running[at];
+                let tellings = running
+                    .derivation
+                    .take(&mut running.state, &dataset, &batch);
+                self.tell(at, &tellings, bounds, made, queue);
+            }
+        }
+    }
+
+    /// Writes what one derivation has to tell. What is told of as closed
+    /// goes on to whatever reads it; what is still open does not, so that
+    /// nothing above counts one event twice.
+    fn tell(
+        &mut self,
+        at: usize,
+        tellings: &[Telling],
+        bounds: TimeBounds,
+        made: &mut Vec<Made>,
+        queue: &mut VecDeque<(String, RecordBatch)>,
+    ) {
+        let running = &mut self.running[at];
+        let dataset = &running.derivation.definition.dataset;
+        let (open, closed): (Vec<Telling>, Vec<Telling>) =
+            tellings.iter().cloned().partition(|telling| telling.open);
+        for (tellings, goes_on) in [(open, false), (closed, true)] {
+            match running
+                .derivation
+                .tell(&tellings, bounds, &mut running.state.counts)
+            {
+                Ok(None) => {}
+                Ok(Some(batch)) => {
+                    if goes_on && self.readers.contains_key(dataset) {
+                        queue.push_back((dataset.clone(), batch.clone()));
+                    }
+                    made.push(Made {
+                        dataset: dataset.clone(),
+                        batch,
+                    });
+                }
+                Err(_) => running.state.counts.failed += tellings.len() as u64,
+            }
+        }
+    }
+
+    /// Everything held, to be kept.
+    pub fn keep(&self) -> Snapshot {
+        Snapshot {
+            through: self.through,
+            derivations: self
+                .running
+                .iter()
+                .map(|running| {
+                    let kept = KeptDerivation {
+                        version: running.derivation.version.clone(),
+                        state: running.state.keep(),
+                    };
+                    (running.derivation.name.clone(), kept)
+                })
+                .collect(),
+        }
+    }
+
+    /// Takes up what was kept. A derivation whose text has changed since
+    /// begins again with nothing: what it held was counted another way.
+    pub fn restore(&mut self, mut snapshot: Snapshot) {
+        self.through = snapshot.through;
+        for running in &mut self.running {
+            if let Some(kept) = snapshot.derivations.remove(&running.derivation.name)
+                && kept.version == running.derivation.version
+            {
+                running.state.restore(kept.state);
+            }
+        }
+    }
+
+    /// Takes the counts and the groups of the engine this one replaces,
+    /// for each derivation whose text is the same.
+    pub fn carry_on_from(&mut self, mut before: Engine) {
+        self.through = before.through;
+        for running in &mut self.running {
+            if let Some(at) = before
+                .running
+                .iter()
+                .position(|was| was.derivation.name == running.derivation.name)
+            {
+                let was = before.running.swap_remove(at);
+                if was.derivation.version == running.derivation.version {
+                    running.state = was.state;
+                }
+            }
+        }
+    }
+}

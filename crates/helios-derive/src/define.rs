@@ -1,0 +1,438 @@
+//! A derivation as it is written (DESIGN 6.4): YAML, one to a file.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+/// The most a derivation's text may be. One is written by someone else.
+pub const MOST_BYTES: usize = 64 << 10;
+/// The most parts a key may have, and the most measures and carried values.
+const MOST_PARTS: usize = 8;
+/// How many different values one group counts of one thing before it stops
+/// and says only that there were at least so many.
+pub const MOST_DISTINCT: usize = 10_000;
+/// How many groups a derivation holds at once where it does not say.
+pub const DEFAULT_MOST: usize = 100_000;
+/// The most it may say.
+pub const CEILING_MOST: usize = 1_000_000;
+/// How long a window is kept open for what is late, where it does not say.
+pub const DEFAULT_WAIT: Span = Span(30 * SECOND);
+
+const SECOND: i64 = 1_000_000;
+const SHORTEST_WINDOW: i64 = SECOND;
+const LONGEST_WINDOW: i64 = 86_400 * SECOND;
+const LONGEST_WAIT: i64 = 86_400 * SECOND;
+
+/// Which operator makes the event. The set is closed (DESIGN 6.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// One event from many alike.
+    Aggregate,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Aggregate => "aggregate",
+        }
+    }
+}
+
+/// A length of time, written `30s`, `5m`, `1h` or `1d`. Microseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Span(pub i64);
+
+impl TryFrom<String> for Span {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let bad = || format!("{text:?} is not a length of time: write 30s, 5m, 1h or 1d");
+        let text = text.trim();
+        let (number, unit) = text.split_at(text.len().saturating_sub(1));
+        let unit = match unit {
+            "s" => SECOND,
+            "m" => 60 * SECOND,
+            "h" => 3_600 * SECOND,
+            "d" => 86_400 * SECOND,
+            _ => return Err(bad()),
+        };
+        let number: i64 = number.parse().map_err(|_| bad())?;
+        if number < 0 {
+            return Err(bad());
+        }
+        number.checked_mul(unit).map(Span).ok_or_else(bad)
+    }
+}
+
+impl std::fmt::Display for Span {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let seconds = self.0 / SECOND;
+        for (unit, letter) in [(86_400, 'd'), (3_600, 'h'), (60, 'm')] {
+            if seconds != 0 && seconds % unit == 0 {
+                return write!(f, "{}{letter}", seconds / unit);
+            }
+        }
+        write!(f, "{seconds}s")
+    }
+}
+
+/// The datasets a derivation reads: one, or several.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Reads {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Reads {
+    pub fn all(&self) -> Vec<&str> {
+        match self {
+            Reads::One(one) => vec![one.as_str()],
+            Reads::Many(many) => many.iter().map(String::as_str).collect(),
+        }
+    }
+}
+
+/// Something counted over a group beside how many events it has.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "MeasureFile")]
+pub enum Measure {
+    /// How many different values of a column.
+    Distinct(String),
+    /// The sum of a column of numbers.
+    Sum(String),
+}
+
+/// A measure as it is written: `distinct: user.name`, or `sum: bytes`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MeasureFile {
+    distinct: Option<String>,
+    sum: Option<String>,
+}
+
+impl TryFrom<MeasureFile> for Measure {
+    type Error = String;
+
+    fn try_from(file: MeasureFile) -> Result<Self, String> {
+        match (file.distinct, file.sum) {
+            (Some(column), None) => Ok(Measure::Distinct(column)),
+            (None, Some(column)) => Ok(Measure::Sum(column)),
+            _ => Err("a measure is one of distinct and sum, and the column it is of".to_string()),
+        }
+    }
+}
+
+impl Measure {
+    pub fn column(&self) -> &str {
+        match self {
+            Measure::Distinct(column) | Measure::Sum(column) => column,
+        }
+    }
+}
+
+/// What a measure must come to for the group to be an event.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bound {
+    pub gte: Option<f64>,
+    pub gt: Option<f64>,
+    pub lte: Option<f64>,
+    pub lt: Option<f64>,
+    pub eq: Option<f64>,
+}
+
+impl Bound {
+    pub fn holds(&self, value: f64) -> bool {
+        self.gte.is_none_or(|n| value >= n)
+            && self.gt.is_none_or(|n| value > n)
+            && self.lte.is_none_or(|n| value <= n)
+            && self.lt.is_none_or(|n| value < n)
+            && self.eq.is_none_or(|n| value == n)
+    }
+
+    /// Whether, of something that only grows, it stays true once it is.
+    pub fn stays_true(&self) -> bool {
+        self.lte.is_none() && self.lt.is_none() && self.eq.is_none()
+    }
+
+    fn says_something(&self) -> bool {
+        [self.gte, self.gt, self.lte, self.lt, self.eq]
+            .iter()
+            .any(Option::is_some)
+    }
+}
+
+/// The name every group's number of events has, in `when` and in what the
+/// event is made from.
+pub const COUNT: &str = "count";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Definition {
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub kind: Kind,
+    /// The dataset its events are kept as.
+    pub dataset: String,
+    pub reads: Reads,
+    /// Which of the events it reads it takes: a Sigma detection, in the
+    /// names of the columns. Without one, all of them.
+    #[serde(default, rename = "where")]
+    pub picks: Option<serde_yaml_ng::Value>,
+    /// What a group is a group of: a name for each part, and its column.
+    pub key: BTreeMap<String, String>,
+    /// How long a window is.
+    pub within: Span,
+    /// How long after a window ends an event received for it is still
+    /// taken.
+    #[serde(default)]
+    pub wait: Option<Span>,
+    #[serde(default)]
+    pub measures: BTreeMap<String, Measure>,
+    /// Columns whose values in the first and the last event of a group are
+    /// handed to `emit`.
+    #[serde(default)]
+    pub carry: BTreeMap<String, String>,
+    /// What the measures must come to. Without it, every group is an event.
+    #[serde(default)]
+    pub when: BTreeMap<String, Bound>,
+    /// The most groups held at once.
+    #[serde(default)]
+    pub most: Option<usize>,
+    /// The program that writes the event, in the language mappings are
+    /// written in. `.record` is the group.
+    pub emit: String,
+}
+
+impl Definition {
+    /// Reads one derivation and holds it to its bounds.
+    pub fn read(source: &str) -> Result<Definition, String> {
+        if source.len() > MOST_BYTES {
+            return Err(format!(
+                "the derivation is {} bytes, and the most one may be is {MOST_BYTES}",
+                source.len()
+            ));
+        }
+        let read: Definition = serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
+        read.check()?;
+        Ok(read)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.title.trim().is_empty() {
+            return Err("a derivation has a title".to_string());
+        }
+        if !helios_types::valid_dataset(&self.dataset) {
+            return Err(format!(
+                "{:?} is not a name a dataset may have",
+                self.dataset
+            ));
+        }
+        let reads = self.reads.all();
+        if reads.is_empty() {
+            return Err("a derivation reads at least one dataset".to_string());
+        }
+        if reads.len() > MOST_PARTS {
+            return Err(format!("a derivation reads at most {MOST_PARTS} datasets"));
+        }
+        for (at, read) in reads.iter().enumerate() {
+            if !helios_types::valid_dataset(read) {
+                return Err(format!("{read:?} is not the name of a dataset"));
+            }
+            if reads[..at].contains(read) {
+                return Err(format!("{read} is read twice"));
+            }
+            if *read == self.dataset {
+                return Err(format!(
+                    "{read} is what the derivation makes, so not what it reads"
+                ));
+            }
+        }
+        if self.key.is_empty() {
+            return Err("a derivation has a key: what each of its events is about".to_string());
+        }
+        for (what, names) in [
+            ("key", self.key.keys().collect::<Vec<_>>()),
+            ("measures", self.measures.keys().collect()),
+            ("carry", self.carry.keys().collect()),
+        ] {
+            if names.len() > MOST_PARTS {
+                return Err(format!(
+                    "{what} has {} names, and may have {MOST_PARTS}",
+                    names.len()
+                ));
+            }
+            for name in names {
+                let plain = !name.is_empty()
+                    && name.len() <= 32
+                    && name.starts_with(|c: char| c.is_ascii_lowercase())
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+                if !plain {
+                    return Err(format!(
+                        "{name:?} in {what} is not a name: lower-case letters, digits and _, beginning with a letter"
+                    ));
+                }
+            }
+        }
+        if self.measures.contains_key(COUNT) {
+            return Err(format!(
+                "{COUNT} is the number of events, and not a measure's name to take"
+            ));
+        }
+        for (name, bound) in &self.when {
+            if name != COUNT && !self.measures.contains_key(name) {
+                return Err(format!("when names {name}, which is not a measure"));
+            }
+            if !bound.says_something() {
+                return Err(format!(
+                    "when says nothing of {name}: one of gte, gt, lte, lt, eq"
+                ));
+            }
+        }
+        if !(SHORTEST_WINDOW..=LONGEST_WINDOW).contains(&self.within.0) {
+            return Err(format!(
+                "within is {}, and a window is from 1s to 1d",
+                self.within
+            ));
+        }
+        if let Some(wait) = self.wait
+            && wait.0 > LONGEST_WAIT
+        {
+            return Err(format!("wait is {wait}, and the longest is 1d"));
+        }
+        if let Some(most) = self.most
+            && !(1..=CEILING_MOST).contains(&most)
+        {
+            return Err(format!(
+                "most is {most}, and may be from 1 to {CEILING_MOST}"
+            ));
+        }
+        if self.emit.trim().is_empty() {
+            return Err("emit is the program that writes the event, and is empty".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn wait(&self) -> Span {
+        self.wait.unwrap_or(DEFAULT_WAIT)
+    }
+
+    pub fn most(&self) -> usize {
+        self.most.unwrap_or(DEFAULT_MOST)
+    }
+
+    /// Whether a group that has met `when` goes on meeting it as events are
+    /// added, so that it can be told of before its window ends. A sum can
+    /// fall, so only bounds from below on what is counted.
+    pub fn can_be_told_early(&self) -> bool {
+        self.when.iter().all(|(name, bound)| {
+            bound.stays_true()
+                && (name == COUNT || matches!(self.measures.get(name), Some(Measure::Distinct(_))))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BURST: &str = r#"
+title: Guessing burst
+kind: aggregate
+dataset: sshd.guessing
+reads: sshd
+where:
+  failed:
+    status_id: 2
+  condition: failed
+key:
+  user: user.name
+  address: src_endpoint.ip
+within: 5m
+measures:
+  ports:
+    distinct: src_endpoint.port
+when:
+  count:
+    gte: 10
+emit: |
+  .class_uid = 3002
+"#;
+
+    #[test]
+    fn a_derivation_reads() {
+        let d = Definition::read(BURST).unwrap();
+        assert_eq!(d.kind, Kind::Aggregate);
+        assert_eq!(d.reads.all(), ["sshd"]);
+        assert_eq!(d.within, Span(300_000_000));
+        assert_eq!(d.wait(), DEFAULT_WAIT);
+        assert_eq!(d.key["address"], "src_endpoint.ip");
+        assert_eq!(
+            d.measures["ports"],
+            Measure::Distinct("src_endpoint.port".into())
+        );
+        assert!(d.when[COUNT].holds(10.0) && !d.when[COUNT].holds(9.0));
+        assert!(d.can_be_told_early());
+    }
+
+    #[test]
+    fn what_is_out_of_bounds_is_refused_and_says_why() {
+        let with = |old: &str, new: &str| {
+            assert!(BURST.contains(old), "{old}");
+            Definition::read(&BURST.replace(old, new)).unwrap_err()
+        };
+        assert!(with("within: 5m", "within: 5 minutes").contains("not a length of time"));
+        assert!(with("within: 5m", "within: 2d").contains("from 1s to 1d"));
+        assert!(with("within: 5m", "within: 0s").contains("from 1s to 1d"));
+        assert!(with("dataset: sshd.guessing", "dataset: sshd").contains("not what it reads"));
+        assert!(with("dataset: sshd.guessing", "dataset: 'a b'").contains("not a name"));
+        assert!(with("  count:\n    gte: 10", "  logins:\n    gte: 10").contains("not a measure"));
+        assert!(with("    gte: 10", "    atleast: 10").contains("unknown field"));
+        assert!(with("  ports:", "  count:").contains("not a measure's name"));
+        assert!(with("  user: user.name", "  User: user.name").contains("is not a name"));
+        assert!(with("kind: aggregate", "kind: hunch").contains("unknown variant"));
+        assert!(
+            with(
+                "title: Guessing burst",
+                "title: Guessing burst\nsurprise: 1"
+            )
+            .contains("unknown field")
+        );
+        assert!(
+            Definition::read(&"x".repeat(MOST_BYTES + 1))
+                .unwrap_err()
+                .contains("bytes")
+        );
+    }
+
+    #[test]
+    fn only_what_stays_true_is_told_early() {
+        let read =
+            |when: &str| Definition::read(&BURST.replace("  count:\n    gte: 10", when)).unwrap();
+        assert!(read("  ports:\n    gt: 3").can_be_told_early());
+        assert!(!read("  count:\n    lte: 3").can_be_told_early());
+        let summed = BURST
+            .replace(
+                "    distinct: src_endpoint.port",
+                "    sum: src_endpoint.port",
+            )
+            .replace("  count:\n    gte: 10", "  ports:\n    gte: 10");
+        assert!(!Definition::read(&summed).unwrap().can_be_told_early());
+    }
+
+    #[test]
+    fn a_length_of_time_is_written_as_it_is_read() {
+        for text in ["30s", "5m", "1h", "1d", "90s", "0s"] {
+            assert_eq!(Span::try_from(text.to_string()).unwrap().to_string(), text);
+        }
+        assert!(Span::try_from("-5m".to_string()).is_err());
+        assert!(Span::try_from("m".to_string()).is_err());
+        assert!(Span::try_from("99999999999999999d".to_string()).is_err());
+    }
+}

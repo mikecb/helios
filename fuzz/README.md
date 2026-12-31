@@ -19,12 +19,13 @@ for a panic, a hang, or a broken promise.
 | `events` | Records of any format, received at any time | Each becomes one row. The row holds the bytes that arrived. Its time is near the time received |
 | `map_records` | Records, run through the `sshd` mapping or through one that hands whatever a record holds to columns of every type | Each becomes one row that fits its table, in a class OCSF has, with a time near the time received and the record kept beside it, exactly. The rows can be arranged for a table that keeps its columns in another order and has one more. The same records are the same rows |
 | `sigma_rules` | A Sigma rule's text, and events to run it on | No panic in reading, compiling or running it. A rule that is refused leaves nothing behind. The same rule twice asks its questions once. What a rule says of an event does not depend on the events beside it. The matcher says what the plain evaluator says |
+| `derive_aggregate` | Events, an aggregate's window, wait and bound, and how the events are shuffled and cut into batches | The groups told of are the same in any order, however the events are cut, and with a stop and a start between two batches. Fed by a clock that only goes forward, a window is told of as closed once, one told of while open closes, and every event read is in a group told of or counted as left out |
 | `word_filter` | The records of a data file, and something to search them for | If any record holds it, as `has_word` reads "holds", the file's filter of words says the file could |
 
 Not fuzzed: SQL, which is DataFusion's parser and planner and has its own.
 
-A mapping's own text is not fuzzed, and that is a decision and not an omission.
-VRL's compiler was not written for hostile programs: a chain of a few hundred
+A mapping's own text is not fuzzed, nor a derivation's, whose `emit` is one, and that
+is a decision and not an omission. VRL's compiler was not written for hostile programs: a chain of a few hundred
 operators takes it seconds, since its time grows with the cube of the chain, and
 deep nesting overflows its stack. So a mapping nobody has approved is compiled and
 tested in a process of its own (`helios pack test`), which can be given limits and

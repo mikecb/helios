@@ -1,0 +1,39 @@
+title: One address tried many names
+description: >
+  One address failed to log in under several different names within ten
+  minutes. A person mistypes their own name; nobody mistypes five. Each
+  failure alone is what any host on the internet logs all day, so this is
+  the event the failures add up to, and what a rule is written on.
+kind: aggregate
+dataset: sshd.names_tried
+reads: sshd
+where:
+  failed_login:
+    class_uid: 3002
+    activity_id: 1
+    status_id: 2
+  condition: failed_login
+key:
+  address: src_endpoint.ip
+within: 10m
+measures:
+  names:
+    distinct: user.name
+carry:
+  host: dst_endpoint.hostname
+when:
+  names:
+    gte: 5
+emit: |
+  .class_uid = 3002
+  .activity_id = 1
+  .status_id = 2
+  .severity_id = 3
+  .is_remote = true
+  .src_endpoint.ip = .record.key.address
+  .dst_endpoint.hostname = .record.first.host
+  .service.name = "sshd"
+  .message = join([
+    to_string!(.record.count), "failed logins under",
+    to_string!(.record.measures.names), "names from one address"
+  ], " ")

@@ -1793,6 +1793,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "helios-derive"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "chrono",
+ "helios-detect",
+ "helios-map",
+ "helios-ocsf",
+ "helios-parse",
+ "helios-types",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+]
+
+[[package]]
 name = "helios-detect"
 version = "0.1.0"
 dependencies = [
@@ -1820,9 +1837,11 @@ dependencies = [
  "bytes",
  "chrono",
  "crc32fast",
+ "helios-derive",
  "helios-detect",
  "helios-ingest",
  "helios-map",
+ "helios-ocsf",
  "helios-parse",
  "helios-store",
  "helios-types",

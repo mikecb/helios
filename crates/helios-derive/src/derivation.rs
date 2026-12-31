@@ -1,0 +1,531 @@
+//! A derivation made ready to run: what it reads found in the tables it
+//! reads from, and the program that writes its events compiled.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use arrow::array::RecordBatch;
+use arrow::datatypes::{Schema, SchemaRef};
+use chrono::SecondsFormat;
+use helios_detect::Matcher;
+use helios_map::{Columns, Mapper, Mapping, ObjectMap, Value, from_json};
+use helios_parse::Parsed;
+use helios_types::{Format, Record, TimeBounds};
+use serde_json::{Value as Json, json};
+use sha2::{Digest, Sha256};
+
+use crate::aggregate::{Counts, Measured, Seen, State, Telling};
+use crate::define::{Definition, Measure};
+use crate::read;
+
+/// Who an event Helios derived says made it, in `metadata.product.name`.
+pub const PRODUCT: &str = "Helios";
+/// Who it says sent it, in `metadata.log_source`.
+pub const SOURCE: &str = "helios";
+
+/// A dataset a derivation may read.
+#[derive(Debug, Clone)]
+pub struct Readable {
+    /// The dataset as conditions are compiled against it.
+    pub described: helios_detect::Dataset,
+    /// How many derivations deep its events are: 0 for events as mapped.
+    pub level: u32,
+    /// How long after one of its events happened Helios may first have it,
+    /// by its own doing: for what is derived, the window and the wait.
+    pub lag: i64,
+}
+
+struct Input {
+    dataset: String,
+    matcher: Option<Matcher>,
+    key: Vec<Vec<String>>,
+    measures: Vec<Vec<String>>,
+    carry: Vec<Vec<String>>,
+}
+
+pub struct Derivation {
+    /// `<pack>/<file's name without its ending>`.
+    pub name: String,
+    /// The first sixteen hex digits of the SHA-256 of its text.
+    pub version: String,
+    pub definition: Definition,
+    pub level: u32,
+    /// What its author should know and nothing refused.
+    pub warnings: Vec<String>,
+    mapping: Mapping,
+    columns: Columns,
+    schema: SchemaRef,
+    inputs: Vec<Input>,
+}
+
+impl std::fmt::Debug for Derivation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Derivation")
+            .field("name", &self.name)
+            .field("version", &self.version)
+            .field("level", &self.level)
+            .finish()
+    }
+}
+
+/// The version of a derivation's text.
+pub fn version(source: &str) -> String {
+    let digest = Sha256::digest(source.as_bytes());
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+const TIME: &str = "time";
+const LOGGED: [&str; 2] = ["metadata", "logged_time"];
+
+impl Derivation {
+    /// Compiles a derivation against the datasets it reads. `readable` has
+    /// every dataset there is to read, by name.
+    pub fn compile(
+        name: &str,
+        source: &str,
+        ocsf: &str,
+        readable: &BTreeMap<String, Readable>,
+    ) -> Result<Derivation, String> {
+        let definition = Definition::read(source)?;
+        let mut inputs = Vec::new();
+        let mut level = 0;
+        for dataset in definition.reads.all() {
+            let Some(found) = readable.get(dataset) else {
+                return Err(format!("it reads {dataset}, and there is no such dataset"));
+            };
+            let wait = definition.wait().0;
+            if found.lag > wait {
+                return Err(format!(
+                    "it reads {dataset}, whose events are told of as much as {} after they \
+                     happen, and waits {} for what is late: wait at least as long",
+                    crate::define::Span(found.lag),
+                    crate::define::Span(wait),
+                ));
+            }
+            level = level.max(found.level + 1);
+            let columns = &found.described.columns;
+            let here = |why: String| format!("in {dataset}: {why}");
+            for needed in [TIME.to_string(), LOGGED.join(".")] {
+                read::place(columns, &needed).map_err(here)?;
+            }
+            let matcher = match &definition.picks {
+                None => None,
+                Some(picks) => {
+                    let mut matcher = Matcher::new(found.described.clone());
+                    let rule = rule(name, dataset, picks)?;
+                    matcher
+                        .add(&rule)
+                        .map_err(|why| format!("where, in {dataset}: {why}"))?;
+                    Some(matcher)
+                }
+            };
+            let place = |what: &str, part: &str, path: &str| {
+                read::place(columns, path)
+                    .map_err(|why| format!("{what} {part}, in {dataset}: {why}"))
+            };
+            let key = definition
+                .key
+                .iter()
+                .map(|(part, path)| place("the key's", part, path))
+                .collect::<Result<_, _>>()?;
+            let mut measures = Vec::new();
+            for (measure, what) in &definition.measures {
+                let path = place("the measure", measure, what.column())?;
+                if matches!(what, Measure::Sum(_)) && !read::is_number(columns, &path) {
+                    return Err(format!(
+                        "the measure {measure}, in {dataset}: {} is not a number, so there is no sum of it",
+                        what.column()
+                    ));
+                }
+                measures.push(path);
+            }
+            let carry = definition
+                .carry
+                .iter()
+                .map(|(part, path)| place("the carried", part, path))
+                .collect::<Result<_, _>>()?;
+            inputs.push(Input {
+                dataset: dataset.to_string(),
+                matcher,
+                key,
+                measures,
+                carry,
+            });
+        }
+
+        let mapping =
+            Mapping::compile(&definition.emit, ocsf).map_err(|why| format!("emit: {why}"))?;
+        let schema = mapping.schema();
+        let mut columns = mapping.columns().clone();
+        for path in [
+            &["count"][..],
+            &["duration"],
+            &["end_time"],
+            &["start_time"],
+            &["metadata", "uid"],
+            &["metadata", "product", "name"],
+            &["metadata", "product", "feature", "name"],
+            &["metadata", "product", "feature", "version"],
+            &[helios_ocsf::EXTENSION, "kind"],
+            &[helios_ocsf::EXTENSION, "level"],
+            &[helios_ocsf::EXTENSION, "revision"],
+            &[helios_ocsf::EXTENSION, "is_open"],
+            &[helios_ocsf::EXTENSION, "key"],
+            &[helios_ocsf::EXTENSION, "derived_from"],
+        ] {
+            columns
+                .add(schema, path)
+                .map_err(|_| format!("OCSF {ocsf} has no {}", path.join(".")))?;
+        }
+        let warnings = mapping.warnings().to_vec();
+        let schema = Arc::new(Schema::new(columns.fields()));
+        Ok(Derivation {
+            name: name.to_string(),
+            version: version(source),
+            definition,
+            level,
+            warnings,
+            mapping,
+            columns,
+            schema,
+            inputs,
+        })
+    }
+
+    /// The columns of the events it makes.
+    pub fn columns(&self) -> &Columns {
+        &self.columns
+    }
+
+    /// The same, as a batch of them has them.
+    pub fn schema(&self) -> &SchemaRef {
+        &self.schema
+    }
+
+    /// What it makes, as something another derivation may read.
+    pub fn readable(&self) -> Readable {
+        Readable {
+            described: helios_detect::Dataset {
+                name: self.definition.dataset.clone(),
+                logsources: Vec::new(),
+                fields: BTreeMap::new(),
+                columns: self.schema.fields().clone(),
+                raw_column: helios_detect::pack::RAW_COLUMN.to_string(),
+                json: true,
+            },
+            level: self.level,
+            lag: self.definition.within.0 + self.definition.wait().0,
+        }
+    }
+
+    pub fn reads(&self, dataset: &str) -> bool {
+        self.inputs.iter().any(|input| input.dataset == dataset)
+    }
+
+    /// Adds a batch of one dataset's events to the groups. Returns the
+    /// groups that are now to be told of for the first time.
+    pub fn take(&self, state: &mut State, dataset: &str, batch: &RecordBatch) -> Vec<Telling> {
+        let Some(input) = self.inputs.iter().find(|input| input.dataset == dataset) else {
+            return Vec::new();
+        };
+        state.counts.read += batch.num_rows() as u64;
+        let rows: Vec<u32> = match &input.matcher {
+            Some(matcher) => matcher
+                .matches(batch)
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+            None => (0..batch.num_rows() as u32).collect(),
+        };
+        state.counts.picked += rows.len() as u64;
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let path = |pieces: &[&str]| pieces.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        let times = read::instants(batch, &path(&[TIME]), &rows);
+        let logged = read::instants(batch, &path(&LOGGED), &rows);
+        let key: Vec<_> = input
+            .key
+            .iter()
+            .map(|path| read::texts(batch, path, &rows))
+            .collect();
+        enum Column {
+            Texts(Vec<Option<String>>),
+            Numbers(Vec<Option<f64>>),
+        }
+        let measures: Vec<Column> = self
+            .definition
+            .measures
+            .values()
+            .zip(&input.measures)
+            .map(|(measure, path)| match measure {
+                Measure::Distinct(_) => Column::Texts(read::texts(batch, path, &rows)),
+                Measure::Sum(_) => Column::Numbers(read::numbers(batch, path, &rows)),
+            })
+            .collect();
+        let carry: Vec<_> = input
+            .carry
+            .iter()
+            .map(|path| read::texts(batch, path, &rows))
+            .collect();
+
+        let mut tellings = Vec::new();
+        for at in 0..rows.len() {
+            let Some(time) = times[at] else {
+                state.counts.without_key += 1;
+                continue;
+            };
+            let Some(key) = key
+                .iter()
+                .map(|part| part[at].clone())
+                .collect::<Option<Vec<_>>>()
+            else {
+                state.counts.without_key += 1;
+                continue;
+            };
+            let measured: Vec<Measured> = measures
+                .iter()
+                .map(|column| match column {
+                    Column::Texts(texts) => {
+                        texts[at].clone().map_or(Measured::Nothing, Measured::Text)
+                    }
+                    Column::Numbers(numbers) => {
+                        numbers[at].map_or(Measured::Nothing, Measured::Number)
+                    }
+                })
+                .collect();
+            let carried: Vec<Option<String>> =
+                carry.iter().map(|column| column[at].clone()).collect();
+            let seen = Seen {
+                key,
+                time,
+                logged: logged[at].unwrap_or(time),
+                measured: &measured,
+                carried: &carried,
+            };
+            tellings.extend(state.add(&self.definition, seen));
+        }
+        tellings
+    }
+
+    /// The id of a group's event, the same however often it is told of.
+    pub fn id(&self, key: &[String], window: i64) -> String {
+        let mut hash = Sha256::new();
+        hash.update(self.name.as_bytes());
+        for part in key {
+            hash.update([0]);
+            hash.update(part.as_bytes());
+        }
+        hash.update([0]);
+        hash.update(window.to_be_bytes());
+        hash.finalize()[..16]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// The group as `emit` is given it, in `.record`.
+    fn group(&self, telling: &Telling) -> serde_json::Map<String, Json> {
+        let group = &telling.group;
+        let definition = &self.definition;
+        let key: serde_json::Map<String, Json> = definition
+            .key
+            .keys()
+            .zip(&group.key)
+            .map(|(name, value)| (name.clone(), json!(value)))
+            .collect();
+        let measures: serde_json::Map<String, Json> = definition
+            .measures
+            .keys()
+            .zip(group.measures(definition))
+            .map(|(name, value)| (name.clone(), number(value)))
+            .collect();
+        let full: Vec<&String> = definition
+            .measures
+            .keys()
+            .zip(&group.full)
+            .filter(|(_, full)| **full)
+            .map(|(name, _)| name)
+            .collect();
+        let carried = |pick: fn(&crate::aggregate::Carried) -> &Option<(i64, String)>| -> Json {
+            definition
+                .carry
+                .keys()
+                .zip(&group.carried)
+                .map(|(name, carried)| {
+                    let value = pick(carried).as_ref().map(|(_, value)| value.clone());
+                    (name.clone(), json!(value))
+                })
+                .collect::<serde_json::Map<String, Json>>()
+                .into()
+        };
+        let mut record = serde_json::Map::new();
+        record.insert("key".into(), key.into());
+        record.insert("count".into(), json!(group.count));
+        record.insert("measures".into(), measures.into());
+        record.insert("full".into(), json!(full));
+        record.insert("first".into(), carried(|c| &c.first));
+        record.insert("last".into(), carried(|c| &c.last));
+        record.insert("start".into(), json!(rfc3339(group.first)));
+        record.insert("end".into(), json!(rfc3339(group.last)));
+        record.insert(
+            "window".into(),
+            json!({
+                "from": rfc3339(group.window),
+                "to": rfc3339(group.window + definition.within.0),
+            }),
+        );
+        record.insert("open".into(), json!(telling.open));
+        record
+    }
+
+    /// Writes groups as events: `emit` for what the event says, and Helios
+    /// for what it is. `None` where there are none.
+    pub fn tell(
+        &self,
+        tellings: &[Telling],
+        bounds: TimeBounds,
+        counts: &mut Counts,
+    ) -> Result<Option<RecordBatch>, String> {
+        if tellings.is_empty() {
+            return Ok(None);
+        }
+        // On a thread with the stack a mapping is given: the program is
+        // one, and VRL frees what a program built by recursion.
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(helios_map::STACK_BYTES)
+                .spawn_scoped(scope, || self.tell_here(tellings, bounds, counts))
+                .map_err(|e| format!("starting a thread to write events on: {e}"))?
+                .join()
+                .map_err(|_| "the thread writing events panicked".to_string())?
+        })
+    }
+
+    fn tell_here(
+        &self,
+        tellings: &[Telling],
+        bounds: TimeBounds,
+        counts: &mut Counts,
+    ) -> Result<Option<RecordBatch>, String> {
+        let definition = &self.definition;
+        let mut mapper = Mapper::new(&self.mapping, &self.columns, bounds);
+        for telling in tellings {
+            let group = &telling.group;
+            let fields = self.group(telling);
+            let body = serde_json::to_vec(&fields).map_err(|e| e.to_string())?;
+            let record = Record {
+                dataset: definition.dataset.clone(),
+                source: SOURCE.to_string(),
+                received_at: telling.at,
+                format: Format::Json,
+                body: body.into(),
+            };
+            let key = fields.get("key").cloned().unwrap_or(Json::Null);
+            let parsed = Parsed {
+                time: Some(group.first),
+                fields: Some(fields),
+                error: None,
+            };
+            let said = mapper.map_with(&record, &parsed, |event, rest| {
+                // The group is the record, and is kept as that.
+                rest.clear();
+                // When it happened is not the program's to say.
+                event.remove("time");
+                event.insert("start_time".into(), instant(group.first));
+                event.insert("end_time".into(), instant(group.last));
+                event.insert(
+                    "duration".into(),
+                    Value::Integer((group.last - group.first) / 1000),
+                );
+                event.insert(
+                    "count".into(),
+                    Value::Integer(group.count.min(i32::MAX as u64) as i64),
+                );
+                let metadata = object(event, "metadata");
+                metadata.insert("uid".into(), self.id(&group.key, group.window).into());
+                let product = object(metadata, "product");
+                product.insert("name".into(), PRODUCT.into());
+                let feature = object(product, "feature");
+                feature.insert("name".into(), self.name.as_str().into());
+                feature.insert("version".into(), self.version.as_str().into());
+                let from = json!({
+                    "datasets": definition.reads.all(),
+                    "picked": definition.picks.is_some(),
+                    "key": key,
+                    "from": rfc3339(group.window),
+                    "to": rfc3339(group.window + definition.within.0),
+                    "count": group.count,
+                });
+                let mut helios = ObjectMap::new();
+                helios.insert("kind".into(), definition.kind.as_str().into());
+                helios.insert("level".into(), Value::Integer(self.level as i64));
+                helios.insert("revision".into(), Value::Integer(group.told as i64));
+                helios.insert("is_open".into(), Value::Boolean(telling.open));
+                helios.insert("key".into(), from_json(&key));
+                helios.insert("derived_from".into(), from_json(&from));
+                event.insert(helios_ocsf::EXTENSION.into(), Value::Object(helios));
+            });
+            counts.made += 1;
+            if !said.mapped || said.error.is_some() {
+                counts.failed += 1;
+            }
+        }
+        let columns = mapper.finish();
+        RecordBatch::try_new(self.schema.clone(), columns)
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// The object at `name`, made if it is not there or is something else.
+fn object<'a>(of: &'a mut ObjectMap, name: &str) -> &'a mut ObjectMap {
+    let at = of
+        .entry(name.into())
+        .or_insert_with(|| Value::Object(ObjectMap::new()));
+    if !matches!(at, Value::Object(_)) {
+        *at = Value::Object(ObjectMap::new());
+    }
+    match at {
+        Value::Object(object) => object,
+        _ => unreachable!("it was just made one"),
+    }
+}
+
+fn instant(micros: i64) -> Value {
+    chrono::DateTime::from_timestamp_micros(micros).map_or(Value::Null, Value::Timestamp)
+}
+
+pub(crate) fn rfc3339(micros: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp_micros(micros)
+        .map(|at| at.to_rfc3339_opts(SecondsFormat::Micros, true))
+}
+
+/// A number as JSON has it: whole where it is whole.
+fn number(value: f64) -> Json {
+    if value.fract() == 0.0 && value.abs() < 9e15 {
+        json!(value as i64)
+    } else {
+        json!(value)
+    }
+}
+
+/// The derivation's `where` as the rule it is: one for a dataset by name,
+/// in the names of its columns.
+fn rule(
+    name: &str,
+    dataset: &str,
+    picks: &serde_yaml_ng::Value,
+) -> Result<helios_detect::Rule, String> {
+    use serde_yaml_ng::{Mapping, Value};
+    let mut logsource = Mapping::new();
+    logsource.insert("product".into(), helios_detect::NATIVE.into());
+    logsource.insert("service".into(), dataset.into());
+    let mut document = Mapping::new();
+    document.insert("title".into(), name.into());
+    document.insert("logsource".into(), Value::Mapping(logsource));
+    document.insert("detection".into(), picks.clone());
+    let text = serde_yaml_ng::to_string(&document).map_err(|e| format!("where: {e}"))?;
+    let mut rules = helios_detect::parse(&text).map_err(|why| format!("where: {why}"))?;
+    Ok(rules.remove(0))
+}

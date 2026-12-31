@@ -147,6 +147,20 @@ fn tried(args: &Try) -> Result<helios_map::Trial> {
             failures: result.failures,
         })
         .collect();
+    // And its derivations, each over its own cases likewise.
+    let derived = helios_derive::pack::load(&pack).map_err(|why| anyhow!(why))?;
+    trial.derivations = helios_derive::pack::test(&pack, &derived)
+        .into_iter()
+        .map(|result| helios_map::TriedDerivation {
+            name: std::path::Path::new(&result.file)
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| result.file.clone()),
+            title: result.title,
+            cases: result.cases,
+            failures: result.failures,
+        })
+        .collect();
     trial.rules = helios_detect::pack::test(&pack, &kept)
         .into_iter()
         .map(|result| helios_map::TriedRule {
@@ -188,6 +202,7 @@ fn test(args: Test) -> Result<()> {
     let mut samples = 0;
     let (mut rules, mut rules_failed) = (0, 0);
     let (mut attacks, mut attacks_failed) = (0, 0);
+    let (mut derivations, mut derivations_failed) = (0, 0);
     for dir in &args.packs {
         let pack = Pack::load(dir)?;
         println!("{} {} (OCSF {})", pack.name, pack.version, pack.ocsf);
@@ -254,6 +269,30 @@ fn test(args: Test) -> Result<()> {
                 rules_failed += 1;
             }
         }
+        let derived = helios_derive::pack::load(&pack).map_err(|why| anyhow!(why))?;
+        if !derived.is_empty() {
+            println!("  derivations: {}", derived.len());
+        }
+        for result in helios_derive::pack::test(&pack, &derived) {
+            derivations += 1;
+            let verdict = if result.passed() { "ok" } else { "FAILED" };
+            println!(
+                "    {verdict}  {}: {} ({} cases)",
+                result.file, result.title, result.cases
+            );
+            for warning in &result.warnings {
+                println!("        warning: {warning}");
+            }
+            if result.cases == 0 && result.passed() {
+                println!("        warning: no cases, so nothing here tests it");
+            }
+            for failure in &result.failures {
+                println!("        {failure}");
+            }
+            if !result.passed() {
+                derivations_failed += 1;
+            }
+        }
         let planted = helios_detect::attack::load(&pack).map_err(|why| anyhow!(why))?;
         if !planted.is_empty() {
             println!("  planted attacks: {}", planted.len());
@@ -294,12 +333,16 @@ fn test(args: Test) -> Result<()> {
             }
         }
     }
-    if failed > 0 || rules_failed > 0 || attacks_failed > 0 {
+    if failed > 0 || rules_failed > 0 || attacks_failed > 0 || derivations_failed > 0 {
         bail!(
-            "{failed} of {samples} samples, {rules_failed} of {rules} rules and \
+            "{failed} of {samples} samples, {rules_failed} of {rules} rules, \
+             {derivations_failed} of {derivations} derivations and \
              {attacks_failed} of {attacks} planted attacks failed"
         );
     }
-    println!("{samples} samples, {rules} rules and {attacks} planted attacks passed");
+    println!(
+        "{samples} samples, {rules} rules, {derivations} derivations and {attacks} planted \
+         attacks passed"
+    );
     Ok(())
 }

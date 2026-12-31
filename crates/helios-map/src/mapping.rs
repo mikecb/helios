@@ -362,6 +362,22 @@ impl<'m> Mapper<'m> {
 
     /// Maps one record and appends its event as a row.
     pub fn map(&mut self, record: &Record, parsed: &Parsed) -> Mapped {
+        // What Helios says of an event it derived is not a mapping's to say.
+        self.map_with(record, parsed, |event, _| {
+            event.remove(helios_ocsf::EXTENSION);
+        })
+    }
+
+    /// As [`Mapper::map`], with the event handed to `finish` once the
+    /// program has run and before it is made a row: the event the program
+    /// left, and what it left of the record. For what makes events of its
+    /// own and has things to say of them that no program may.
+    pub fn map_with(
+        &mut self,
+        record: &Record,
+        parsed: &Parsed,
+        finish: impl FnOnce(&mut ObjectMap, &mut ObjectMap),
+    ) -> Mapped {
         let mut notes: Vec<String> = parsed.error.iter().cloned().collect();
 
         let (mut event, mut rest, mapped) = match self.run(record, parsed) {
@@ -379,6 +395,7 @@ impl<'m> Mapper<'m> {
             }
         };
 
+        finish(&mut event, &mut rest);
         let class = self.classify(record, &mut event, &mut notes);
         let mapped = mapped && class.uid != 0;
 
@@ -652,7 +669,7 @@ fn fields(parsed: &Parsed) -> ObjectMap {
 
 /// A JSON value as VRL holds one. The parsers stop at a depth, so this may
 /// recurse.
-fn from_json(value: &serde_json::Value) -> Value {
+pub fn from_json(value: &serde_json::Value) -> Value {
     use serde_json::Value as Json;
     match value {
         Json::Null => Value::Null,

@@ -22,6 +22,7 @@ helios-ingest = { path = "crates/helios-ingest" }
 helios-server = { path = "crates/helios-server" }
 helios-agents = { path = "crates/helios-agents" }
 helios-detect = { path = "crates/helios-detect" }
+helios-derive = { path = "crates/helios-derive" }
 
 aho-corasick = "1"
 anyhow = "1"

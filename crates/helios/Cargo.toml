@@ -9,6 +9,7 @@ description = "A security event store and detection engine"
 [dependencies]
 helios-agents.workspace = true
 helios-detect.workspace = true
+helios-derive.workspace = true
 helios-map.workspace = true
 helios-server.workspace = true
 anyhow.workspace = true

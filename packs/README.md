@@ -2,8 +2,8 @@
 
 A pack is what Helios needs to understand one source: for each of its datasets, a
 mapping from the source's records to OCSF events, and sample records that test
-the mapping. It also carries the source's rules, each with records that test it.
-(Later its derivations and baselines too; DESIGN 4.)
+the mapping. It also carries the source's rules and its derivations, each with
+records that test it. (Later its baselines too; DESIGN 4.)
 
 The packs here:
 
@@ -30,6 +30,9 @@ sshd/
   samples/sshd.json  records of that dataset, and the event each must become
   rules/*.yml        Sigma rules for its datasets
   rules/*.json       for each rule, records and whether it fires on each
+  derivations/*.yml  events made from the datasets' events
+  derivations/*.json for each derivation, records and the events they must make
+  attacks/*.json     what an attack left, and the rules that must see it
 ```
 
 ## pack.toml
@@ -467,6 +470,126 @@ replays it, and keeps it for a person, who by accepting it puts it here under
 `rules/` and turns it on. A proposed mapping is tried with the pack's rules
 over their cases, so a mapping that breaks a rule says so before it is
 accepted.
+
+## Derivations
+
+One failed login is what every host on the internet logs all day. Eight
+failed logins under eight names from one address in ten minutes is something
+that happened, and no record says it. A derivation makes the event the records
+add up to (DESIGN 6), and keeps it in a dataset of its own, where it is
+queried, and read by other derivations, as any event is.
+
+A pack keeps its derivations in `derivations`, one to a file, and beside each
+a file of the same name ending `.json` with the records that test it:
+
+```yaml
+title: One address tried many names
+kind: aggregate
+dataset: sshd.names_tried
+reads: sshd
+where:
+  failed_login:
+    class_uid: 3002
+    activity_id: 1
+    status_id: 2
+  condition: failed_login
+key:
+  address: src_endpoint.ip
+within: 10m
+measures:
+  names:
+    distinct: user.name
+carry:
+  host: dst_endpoint.hostname
+when:
+  names:
+    gte: 5
+emit: |
+  .class_uid = 3002
+  .activity_id = 1
+  .status_id = 2
+  .src_endpoint.ip = .record.key.address
+  .dst_endpoint.hostname = .record.first.host
+```
+
+| | |
+|---|---|
+| `kind` | `aggregate`: one event from many alike. The other kinds of DESIGN 6.1 are not built |
+| `dataset` | The dataset its events are, which must be no other's. Its table is that name with `_` for `.` and `-` |
+| `reads` | One dataset or a list: mapped datasets, or ones other derivations make |
+| `where` | Which events it takes, as a Sigma detection (`condition` and what it names), in the events' own column names. Left out, it takes them all |
+| `key` | What a group is about: a name for each part, and the column it is read from. An event with no value in one is left out, and counted |
+| `within` | How long a window is: `30s`, `10m`, `1h`, up to `1d`. Windows do not overlap, and begin on the multiples of their length since 1970 |
+| `wait` | How long after a window ends an event of it may still be received. 30 seconds unless said, a day at most |
+| `measures` | Beside the count, for each name: `distinct: column`, how many different values, or `sum: column`, of a number |
+| `carry` | For each name a column, whose value in the group's first and last event the event made can use |
+| `when` | Which groups are told of: for `count` or a measure, `gte`, `gt`, `lte`, `lt` or `eq`. Left out, every group is |
+| `most` | The most groups held at once, 100,000 unless said. An event that would begin one more is left out, and counted |
+| `emit` | A VRL program that writes the event, as a mapping does, with the group as `.record` |
+
+`.record` in `emit` holds `key` (each part by its name), `count`, `measures`,
+`first` and `last` (what `carry` named), `start` and `end` (the times of the
+first and last event), `window` (`from` and `to`), `open`, and `full`: the
+measures that stopped counting at 10,000 different values.
+
+What `emit` writes is checked against the schema as a mapping's is. Helios then
+fills in what is not the program's to say: `time` and `start_time` (the first
+event), `end_time`, `duration`, `count`, `metadata.uid` (the same for a group
+however often it is told of), `metadata.product.name` (`Helios`) with the
+derivation and its version as `metadata.product.feature`, and `helios`, an
+object that is Helios's own extension to OCSF: `kind`, `level`, `revision`,
+`is_open`, `key` and `derived_from`.
+
+**A group is told of twice at most.** Where every bound in `when` is one that
+stays met once met (`gte` or `gt`), the group is told of the moment it is met,
+with `helios.is_open` true and revision 1, and again when its window closes,
+with everything it came to, as revision 2 under the same id. Otherwise it is
+told of once, when its window closes. A window closes when the records being
+received are `wait` past its end, or, where none are arriving, when the clock
+is.
+
+**What is left out is counted.** `helios derivation list` shows, for each
+derivation: events received after their window had closed (`late`: a longer
+`wait` would have kept them), events that were in time when their window had
+already been closed by newer ones (`missed`), and events left out for `most`.
+
+**Windows do not overlap.** Five failures in a minute that fall either side of
+a window's edge are three in one group and two in the next, and a bound of five
+is met by neither. A case in `sshd/derivations/password_guessed.json` shows it.
+Sliding windows are not built.
+
+A derivation that reads what another makes is given its events when they are
+final, so it must `wait` at least as long as the other's `within` and `wait`
+together, and Helios says so where it does not. Derivations that read each
+other in a circle are refused.
+
+The cases beside a derivation are records and the events they must make:
+
+```json
+[
+  {
+    "title": "Eight names from one address in eight minutes",
+    "records": [
+      { "record": "<38>Dec 31 04:10:00 web-1 sshd[900]: Failed password for invalid user admin from 198.51.100.44 port 5100 ssh2" }
+    ],
+    "emits": [
+      { "src_endpoint.ip": "198.51.100.44", "count": 8, "helios.key": { "address": "198.51.100.44" } }
+    ]
+  }
+]
+```
+
+Each record is of the dataset the derivation reads, or says which with
+`dataset`, and is taken as received when it says it happened unless it says
+otherwise with `received_at`. `emits` is the events there must be once every
+window has closed, each given by the columns that matter: there must be as many
+as are listed, and each must have those values. `helios pack test` runs them,
+and a derivation with a failing case fails the pack.
+
+A proposed mapping is tried with the pack's derivations over their cases as it
+is with its rules, so a mapping that moves a column a derivation reads says so
+before it is accepted. Derivations themselves are written by hand: nothing
+proposes one yet.
 
 ## Planted attacks
 

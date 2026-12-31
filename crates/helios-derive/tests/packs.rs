@@ -1,0 +1,284 @@
+//! The derivations of the packs kept in this repository.
+
+use std::path::Path;
+
+use helios_map::Pack;
+
+fn packs() -> Vec<Pack> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+    let mut packs = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.join("pack.toml").is_file() {
+            packs.push(Pack::load(&path).unwrap());
+        }
+    }
+    packs.sort_by(|a, b| a.name.cmp(&b.name));
+    packs
+}
+
+#[test]
+fn every_derivation_kept_here_passes_its_cases() {
+    let mut derivations = 0;
+    for pack in packs() {
+        let kept = helios_derive::pack::load(&pack).unwrap();
+        for result in helios_derive::pack::test(&pack, &kept) {
+            assert!(
+                result.passed(),
+                "{}/{}: {:#?}",
+                pack.name,
+                result.file,
+                result.failures
+            );
+            assert!(
+                result.cases > 0,
+                "{}/{} has no cases",
+                pack.name,
+                result.file
+            );
+            assert!(result.warnings.is_empty(), "{:#?}", result.warnings);
+            derivations += 1;
+        }
+    }
+    assert!(derivations >= 2);
+}
+
+use helios_derive::pack::{CaseRecord, as_json, at, closed, mapped, run, sources};
+use helios_derive::{Engine, Source, compile};
+use helios_types::TimeBounds;
+
+fn sshd() -> Pack {
+    packs().into_iter().find(|p| p.name == "sshd").unwrap()
+}
+
+fn failed(second: u32, user: &str, address: &str) -> CaseRecord {
+    let line = format!(
+        "<38>Dec 31 08:00:{second:02} web-1 sshd[200]: Failed password for {user} from {address} port 6000 ssh2"
+    );
+    serde_json::from_value(serde_json::json!({ "record": line })).unwrap()
+}
+
+/// A derivation over what `password_guessed` makes: one address at
+/// several accounts.
+fn accounts_guessed(wait: &str) -> Source {
+    Source {
+        name: "test/accounts_guessed".to_string(),
+        ocsf: "1.9.0".to_string(),
+        text: format!(
+            "title: One address guessed at several accounts\nkind: aggregate\n\
+             dataset: sshd.accounts_guessed\nreads: sshd.password_guessed\n\
+             key:\n  address: src_endpoint.ip\nwithin: 1h\nwait: {wait}\n\
+             measures:\n  attempts:\n    sum: count\nwhen:\n  count:\n    gte: 2\n\
+             emit: |\n  .class_uid = 3002\n  .activity_id = 1\n  .src_endpoint.ip = .record.key.address\n"
+        ),
+    }
+}
+
+#[test]
+fn a_derivation_reads_what_another_makes_once_it_has_closed() {
+    let pack = sshd();
+    let mut all = sources(&pack, &helios_derive::pack::load(&pack).unwrap());
+    all.push(accounts_guessed("6m"));
+    let (compiled, refused) = compile(&all, &mapped(&pack));
+    assert_eq!(refused, []);
+    let above = compiled.last().unwrap();
+    assert_eq!(
+        (above.name.as_str(), above.level),
+        ("test/accounts_guessed", 2)
+    );
+
+    let mut records = Vec::new();
+    for second in 0..6 {
+        records.push(failed(second, "root", "203.0.113.9"));
+        records.push(failed(second, "admin", "203.0.113.9"));
+    }
+    let made = run(&pack, &compiled, &records).unwrap();
+    // Each account's burst was told of twice, open and closed. What reads
+    // them counts each once.
+    let below: Vec<_> = made
+        .iter()
+        .filter(|m| m.dataset == "sshd.password_guessed")
+        .flat_map(|m| as_json(&m.batch).unwrap())
+        .collect();
+    assert_eq!(below.len(), 4);
+    let events = closed(&made, "sshd.accounts_guessed").unwrap();
+    assert_eq!(events.len(), 1, "{events:#?}");
+    let event = &events[0];
+    assert_eq!(at(event, "count"), Some(2.into()));
+    assert_eq!(at(event, "helios.level"), Some(2.into()));
+    assert_eq!(at(event, "helios.derived_from.datasets.0"), None);
+    assert_eq!(
+        at(event, "helios.derived_from.datasets"),
+        Some(serde_json::json!(["sshd.password_guessed"]))
+    );
+    // The sum of the bursts' own counts: twelve failed logins.
+    let raw = at(event, "raw_data").unwrap();
+    assert_eq!(at(&raw, "measures.attempts"), Some(12.into()));
+}
+
+#[test]
+fn what_cannot_run_is_refused_and_says_why() {
+    let pack = sshd();
+    let kept = sources(&pack, &helios_derive::pack::load(&pack).unwrap());
+    let guessed = kept
+        .iter()
+        .find(|s| s.name == "sshd/password_guessed")
+        .unwrap()
+        .clone();
+    let refused_for = |extra: Vec<Source>| {
+        let mut all = vec![guessed.clone()];
+        all.extend(extra);
+        let (_, refused) = compile(&all, &mapped(&pack));
+        refused
+            .into_iter()
+            .map(|r| format!("{}: {}", r.name, r.why))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let changed = |name: &str, old: &str, new: &str| {
+        let other = guessed
+            .text
+            .replace("dataset: sshd.password_guessed", "dataset: sshd.other");
+        assert!(other.contains(old), "{old}");
+        Source {
+            name: name.to_string(),
+            text: other.replace(old, new),
+            ocsf: guessed.ocsf.clone(),
+        }
+    };
+
+    // It waits less long than what it reads takes to be told of.
+    let why = refused_for(vec![accounts_guessed("1m")]);
+    assert!(why.contains("wait at least as long"), "{why}");
+    // Two that make one dataset, and one that makes a dataset there is.
+    let why = refused_for(vec![Source {
+        name: "test/twice".into(),
+        ..guessed.clone()
+    }]);
+    assert!(why.contains("is what sshd/password_guessed makes"), "{why}");
+    let mut two = mapped(&pack);
+    let mut other = two["sshd"].clone();
+    other.name = "sshd.other".to_string();
+    two.insert(other.name.clone(), other);
+    let (_, refused) = compile(&[changed("test/over", "reads: sshd", "reads: sshd")], &two);
+    assert!(
+        refused[0].why.contains("a dataset with a mapping"),
+        "{refused:#?}"
+    );
+    // What it reads is not there, or is not what it needs.
+    let why = refused_for(vec![changed(
+        "test/nowhere",
+        "reads: sshd",
+        "reads: nowhere",
+    )]);
+    assert!(why.contains("there is no such dataset"), "{why}");
+    let why = refused_for(vec![changed(
+        "test/key",
+        "user: user.name",
+        "user: user.nme",
+    )]);
+    assert!(
+        why.contains("the key's user, in sshd: there is no column user.nme"),
+        "{why}"
+    );
+    let why = refused_for(vec![changed(
+        "test/sum",
+        "carry:",
+        "measures:\n  much:\n    sum: user.name\ncarry:",
+    )]);
+    assert!(why.contains("is not a number"), "{why}");
+    let why = refused_for(vec![changed("test/where", "status_id: 2", "no_such: 2")]);
+    assert!(why.contains("where, in sshd"), "{why}");
+    let why = refused_for(vec![changed(
+        "test/emit",
+        ".class_uid = 3002",
+        ".class_uid = no_such_function(1)",
+    )]);
+    assert!(why.contains("test/emit: emit:"), "{why}");
+
+    // Two that read each other are both refused, and the rest still run.
+    let circle = |name: &str, makes: &str, reads: &str| Source {
+        name: name.to_string(),
+        text: accounts_guessed("1d")
+            .text
+            .replace(
+                "dataset: sshd.accounts_guessed",
+                &format!("dataset: {makes}"),
+            )
+            .replace("reads: sshd.password_guessed", &format!("reads: {reads}")),
+        ocsf: "1.9.0".to_string(),
+    };
+    let (compiled, refused) = compile(
+        &[
+            guessed.clone(),
+            circle("test/a", "a", "b"),
+            circle("test/b", "b", "a"),
+        ],
+        &mapped(&pack),
+    );
+    assert_eq!(compiled.len(), 1);
+    assert_eq!(refused.len(), 2);
+    assert!(
+        refused[0].why.contains("the two read each other"),
+        "{refused:#?}"
+    );
+}
+
+#[test]
+fn what_is_kept_across_a_restart_goes_on_where_it_was() {
+    let pack = sshd();
+    let (compiled, _) = compile(
+        &sources(&pack, &helios_derive::pack::load(&pack).unwrap()),
+        &mapped(&pack),
+    );
+    let dataset = &pack.datasets[0];
+    let events = |seconds: std::ops::Range<u32>| {
+        let records: Vec<_> = seconds
+            .map(|second| {
+                let line = format!(
+                    "<38>Dec 31 08:00:{second:02} web-1 sshd[200]: Failed password for root from 203.0.113.9 port 6000 ssh2"
+                );
+                let mut record = dataset
+                    .record(&helios_map::Sample {
+                        name: String::new(),
+                        record: line.into(),
+                        format: None,
+                        received_at: None,
+                        source: None,
+                        event: serde_json::Value::Null,
+                    })
+                    .unwrap();
+                record.received_at =
+                    helios_parse::parse(record.format, &record.body, record.received_at)
+                        .time
+                        .unwrap();
+                record
+            })
+            .collect();
+        dataset.events(&records).unwrap()
+    };
+    let bounds = TimeBounds::default();
+    let finished = |engine: &mut Engine| {
+        let made = engine.close(i64::MAX, bounds);
+        closed(&made, "sshd.password_guessed").unwrap()
+    };
+
+    let mut whole = Engine::new(compiled.clone());
+    whole.take("sshd", &events(0..3), bounds);
+    whole.take("sshd", &events(3..7), bounds);
+
+    let mut first = Engine::new(compiled.clone());
+    first.take("sshd", &events(0..3), bounds);
+    first.through = Some(41);
+    let kept = serde_json::to_string(&first.keep()).unwrap();
+    let mut second = Engine::new(compiled.clone());
+    second.restore(serde_json::from_str(&kept).unwrap());
+    assert_eq!(second.through, Some(41));
+    assert_eq!(second.running().iter().map(|r| r.held()).sum::<usize>(), 2);
+    second.take("sshd", &events(3..7), bounds);
+
+    let (whole, second) = (finished(&mut whole), finished(&mut second));
+    assert_eq!(whole.len(), 1);
+    assert_eq!(at(&whole[0], "count"), Some(7.into()));
+    assert_eq!(whole, second);
+}
