@@ -113,6 +113,11 @@ pub async fn open(dir: &Path) -> Result<(Arc<dyn Catalog>, Table)> {
     Ok((Arc::new(catalog), table))
 }
 
+/// The Arrow schema a newly created events table has.
+pub fn new_arrow_schema() -> Result<SchemaRef> {
+    Ok(Arc::new(schema_to_arrow_schema(&schema()?)?))
+}
+
 pub fn arrow_schema(table: &Table) -> Result<SchemaRef> {
     Ok(Arc::new(schema_to_arrow_schema(
         table.metadata().current_schema(),

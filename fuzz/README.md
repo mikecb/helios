@@ -1,0 +1,72 @@
+# Fuzzing
+
+Helios reads bytes from anyone who can reach its ports and, after a crash, from its
+own disk. These targets throw made-up input at each place that happens, looking
+for a panic, a hang, or a broken promise.
+
+| Target | What is fed in | What must hold |
+|---|---|---|
+| `parse_syslog` | A syslog message and a time received | No panic. The fields are one JSON object. A record that could not be read claims no time |
+| `parse_json` | A JSON record | No panic. It is in error exactly when it is not a JSON object |
+| `parse_time` | A time as text, and as a number | No panic. A time that parses, written out and read again, is the same instant |
+| `json_path` | A document and a path, as `json_get` takes them | No panic. Nothing is found in what is not JSON. A key with no dot is looked up as it stands |
+| `wal_decode` | A log segment as a crash might leave it | It is refused, or it is exactly the encoding of the records read from it |
+| `wal_roundtrip` | Records | They are read back the same. One flipped bit is noticed |
+| `syslog_frames` | A TCP stream, and how the network cut it up | No panic, no message over the limit, always progress, and the same messages however it was cut |
+| `http_lines` | A JSON Lines request body | The records are the body's lines, in order, with only blank ones left out |
+| `http_collector` | A Splunk collector request body | Each event is an object, and is exactly the bytes sent for it. A body that is not all events yields none |
+| `events` | Records of any format, received at any time | Each becomes one row. The row holds the bytes that arrived. Its time is near the time received |
+
+Not fuzzed: SQL, which is DataFusion's parser and planner and has its own.
+
+## Running
+
+It needs a nightly compiler, pinned in `rust-toolchain.toml` here and fetched by
+`rustup` on first use, and `cargo-fuzz`:
+
+```bash
+cargo install cargo-fuzz --locked
+```
+
+Every target for a minute each, or for as long as you say, or only some:
+
+```bash
+fuzz/run.sh
+```
+
+```bash
+fuzz/run.sh 600 parse_syslog syslog_frames
+```
+
+What a run learns is kept in `fuzz/corpus` and the next run starts from it. The
+examples in `fuzz/seeds` are read as well, so that a new checkout starts from real
+messages and not from nothing.
+
+CI runs every target for thirty seconds on a pull request that touches the crates
+or this directory, and for five minutes every night.
+
+## When one fails
+
+The input is written to `fuzz/artifacts/<target>/` and the log ends with the
+command that replays it, of the form:
+
+```bash
+cd fuzz && cargo fuzz run parse_syslog artifacts/parse_syslog/crash-0123abcd
+```
+
+Fix the code or, if the promise was wrong, the target. Then add a test beside the
+code with that input, so that the ordinary test run keeps it fixed without a
+fuzzer.
+
+## What it has found
+
+- The collector endpoint took a JSON array for an event and read its elements in
+  order as the index, the source type and the host.
+- A record whose time received lay outside the calendar could not be made into a
+  row, which would have stopped everything behind it.
+
+## Adding a target
+
+Put it in `fuzz_targets/`, add a `[[bin]]` for it to `Cargo.toml`, and give it a
+row above. State what must hold and check it: a target that only looks for panics
+finds half of what one with a promise to break does.

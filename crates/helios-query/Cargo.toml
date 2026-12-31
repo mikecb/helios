@@ -5,15 +5,14 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+helios-parse.workspace = true
 helios-store.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 datafusion.workspace = true
 iceberg-datafusion.workspace = true
-serde_json.workspace = true
 
 [dev-dependencies]
-helios-parse.workspace = true
 helios-types.workspace = true
 bytes.workspace = true
 futures.workspace = true

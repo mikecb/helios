@@ -182,6 +182,20 @@ async fn a_time_out_of_range_is_not_used_and_says_so() {
 }
 
 #[tokio::test]
+async fn a_time_received_outside_the_calendar_still_makes_a_row() {
+    // Found by fuzzing. No clock should say this, but if one did, failing to
+    // build the batch would stop everything behind it.
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    for received_at in [i64::MAX, i64::MAX - 1_000_000_000_000, i64::MIN, 0] {
+        let b = batch(&store, &[json("a", received_at, r#"{"ts":1798632000}"#)]);
+        assert_eq!(b.num_rows(), 1);
+        assert_eq!(times(&b, "received_at"), vec![received_at]);
+        assert_eq!(b.column_by_name("time").unwrap().null_count(), 0);
+    }
+}
+
+#[tokio::test]
 async fn bytes_that_are_not_utf8_are_kept_exactly() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).await.unwrap();

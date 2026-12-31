@@ -388,7 +388,15 @@ async fn splunk_collector_events() {
         1
     );
 
-    for bad in ["", "{\"event\":", "[1,2]"] {
+    // Not events: nothing, half an object, and arrays, one of them shaped to
+    // pass for an envelope's three fields (found by fuzzing).
+    for bad in [
+        "",
+        "{\"event\":",
+        "[1,2]",
+        "[\"main\",\"nginx\",\"web-1\"]",
+        "{\"event\":1} 7",
+    ] {
         let response = client
             .post("/services/collector", bad)
             .send()
