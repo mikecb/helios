@@ -15,7 +15,8 @@ use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 
 use crate::aggregate::{Counts, Measured, Seen, State, Telling};
-use crate::define::{Definition, Measure};
+use crate::define::{Definition, Kind, Measure};
+use crate::ordered::Role;
 use crate::read;
 
 /// Who an event Helios derived says made it, in `metadata.product.name`.
@@ -30,14 +31,21 @@ pub struct Readable {
     pub described: helios_detect::Dataset,
     /// How many derivations deep its events are: 0 for events as mapped.
     pub level: u32,
-    /// How long after one of its events happened Helios may first have it,
-    /// by its own doing: for what is derived, the window and the wait.
-    pub lag: i64,
 }
 
 struct Input {
     dataset: String,
+    /// Whether its events are derived ones. Those are counted when they
+    /// became final, which is when Helios says it received them, and not
+    /// when what they tell of began: a session that ran from nine to five
+    /// is one of five o'clock's.
+    derived: bool,
+    /// The conditions asked of its events, and which of them each is:
+    /// `where`, `starts` and `ends`.
     matcher: Option<Matcher>,
+    picks: Option<usize>,
+    starts: Option<usize>,
+    ends: Option<usize>,
     key: Vec<Vec<String>>,
     measures: Vec<Vec<String>>,
     carry: Vec<Vec<String>>,
@@ -93,32 +101,27 @@ impl Derivation {
             let Some(found) = readable.get(dataset) else {
                 return Err(format!("it reads {dataset}, and there is no such dataset"));
             };
-            let wait = definition.wait().0;
-            if found.lag > wait {
-                return Err(format!(
-                    "it reads {dataset}, whose events are told of as much as {} after they \
-                     happen, and waits {} for what is late: wait at least as long",
-                    crate::define::Span(found.lag),
-                    crate::define::Span(wait),
-                ));
-            }
             level = level.max(found.level + 1);
             let columns = &found.described.columns;
             let here = |why: String| format!("in {dataset}: {why}");
             for needed in [TIME.to_string(), LOGGED.join(".")] {
                 read::place(columns, &needed).map_err(here)?;
             }
-            let matcher = match &definition.picks {
-                None => None,
-                Some(picks) => {
-                    let mut matcher = Matcher::new(found.described.clone());
-                    let rule = rule(name, dataset, picks)?;
-                    matcher
-                        .add(&rule)
-                        .map_err(|why| format!("where, in {dataset}: {why}"))?;
-                    Some(matcher)
-                }
+            let mut matcher = Matcher::new(found.described.clone());
+            let mut asked = |what: &str, of: &Option<serde_yaml_ng::Value>| {
+                let Some(of) = of else {
+                    return Ok(None);
+                };
+                let rule = rule(name, dataset, what, of)?;
+                matcher
+                    .add(&rule)
+                    .map(Some)
+                    .map_err(|why| format!("{what}, in {dataset}: {why}"))
             };
+            let picks = asked("where", &definition.picks)?;
+            let starts = asked("starts", &definition.starts)?;
+            let ends = asked("ends", &definition.ends)?;
+            let matcher = (!matcher.is_empty()).then_some(matcher);
             let place = |what: &str, part: &str, path: &str| {
                 read::place(columns, path)
                     .map_err(|why| format!("{what} {part}, in {dataset}: {why}"))
@@ -146,7 +149,11 @@ impl Derivation {
                 .collect::<Result<_, _>>()?;
             inputs.push(Input {
                 dataset: dataset.to_string(),
+                derived: found.level > 0,
                 matcher,
+                picks,
+                starts,
+                ends,
                 key,
                 measures,
                 carry,
@@ -214,7 +221,6 @@ impl Derivation {
                 json: true,
             },
             level: self.level,
-            lag: self.definition.within.0 + self.definition.wait().0,
         }
     }
 
@@ -229,21 +235,35 @@ impl Derivation {
             return Vec::new();
         };
         state.counts.read += batch.num_rows() as u64;
-        let rows: Vec<u32> = match &input.matcher {
-            Some(matcher) => matcher
-                .matches(batch)
-                .into_iter()
-                .next()
-                .unwrap_or_default(),
-            None => (0..batch.num_rows() as u32).collect(),
+        let mut hits = match &input.matcher {
+            Some(matcher) => matcher.matches(batch),
+            None => Vec::new(),
         };
+        let mut hit = |at: Option<usize>| at.map(|at| std::mem::take(&mut hits[at]));
+        let rows: Vec<u32> =
+            hit(input.picks).unwrap_or_else(|| (0..batch.num_rows() as u32).collect());
+        let (starts, ends) = (hit(input.starts), hit(input.ends));
         state.counts.picked += rows.len() as u64;
         if rows.is_empty() {
             return Vec::new();
         }
+        let role = |row: u32| {
+            let among = |rows: &Option<Vec<u32>>| {
+                rows.as_ref()
+                    .is_some_and(|rows| rows.binary_search(&row).is_ok())
+            };
+            match (among(&starts), among(&ends)) {
+                (true, _) => Role::Start,
+                (false, true) => Role::End,
+                (false, false) => Role::Other,
+            }
+        };
         let path = |pieces: &[&str]| pieces.iter().map(|p| p.to_string()).collect::<Vec<_>>();
-        let times = read::instants(batch, &path(&[TIME]), &rows);
         let logged = read::instants(batch, &path(&LOGGED), &rows);
+        let times = match input.derived {
+            true => logged.clone(),
+            false => read::instants(batch, &path(&[TIME]), &rows),
+        };
         let key: Vec<_> = input
             .key
             .iter()
@@ -303,9 +323,29 @@ impl Derivation {
                 measured: &measured,
                 carried: &carried,
             };
-            tellings.extend(state.add(&self.definition, seen));
+            match self.definition.kind {
+                Kind::Aggregate => tellings.extend(state.add(&self.definition, seen)),
+                Kind::Span | Kind::StateChange => {
+                    state
+                        .ordered
+                        .push(&self.definition, &mut state.counts, seen, role(rows[at]))
+                }
+            }
         }
         tellings
+    }
+
+    /// Closes what is over by `now`, the clock records are received by.
+    /// Returns what is to be told of.
+    pub fn close(&self, state: &mut State, now: i64) -> Vec<Telling> {
+        match self.definition.kind {
+            Kind::Aggregate => state.close(&self.definition, now),
+            Kind::Span | Kind::StateChange => {
+                state
+                    .ordered
+                    .advance(&self.definition, &mut state.counts, now)
+            }
+        }
     }
 
     /// The id of a group's event, the same however often it is told of.
@@ -368,13 +408,18 @@ impl Derivation {
         record.insert("last".into(), carried(|c| &c.last));
         record.insert("start".into(), json!(rfc3339(group.first)));
         record.insert("end".into(), json!(rfc3339(group.last)));
-        record.insert(
-            "window".into(),
-            json!({
-                "from": rfc3339(group.window),
-                "to": rfc3339(group.window + definition.within.0),
-            }),
-        );
+        if definition.kind == Kind::Aggregate {
+            record.insert(
+                "window".into(),
+                json!({
+                    "from": rfc3339(group.window),
+                    "to": rfc3339(group.window + definition.within.0),
+                }),
+            );
+        }
+        if let Some(outcome) = &group.outcome {
+            record.insert("outcome".into(), json!(outcome));
+        }
         record.insert("open".into(), json!(telling.open));
         record
     }
@@ -449,14 +494,23 @@ impl Derivation {
                 let feature = object(product, "feature");
                 feature.insert("name".into(), self.name.as_str().into());
                 feature.insert("version".into(), self.version.as_str().into());
-                let from = json!({
+                // Where the events under it are to be found: an aggregate's
+                // in its window, anything else's between its first and last.
+                let (from, to) = match definition.kind {
+                    Kind::Aggregate => (group.window, group.window + definition.within.0),
+                    Kind::Span | Kind::StateChange => (group.first, group.last),
+                };
+                let mut from = json!({
                     "datasets": definition.reads.all(),
                     "picked": definition.picks.is_some(),
                     "key": key,
-                    "from": rfc3339(group.window),
-                    "to": rfc3339(group.window + definition.within.0),
+                    "from": rfc3339(from),
+                    "to": rfc3339(to),
                     "count": group.count,
                 });
+                if let Some(outcome) = &group.outcome {
+                    from["outcome"] = json!(outcome);
+                }
                 let mut helios = ObjectMap::new();
                 helios.insert("kind".into(), definition.kind.as_str().into());
                 helios.insert("level".into(), Value::Integer(self.level as i64));
@@ -510,11 +564,12 @@ fn number(value: f64) -> Json {
     }
 }
 
-/// The derivation's `where` as the rule it is: one for a dataset by name,
-/// in the names of its columns.
+/// One of a derivation's conditions as the rule it is: one for a dataset
+/// by name, in the names of its columns.
 fn rule(
     name: &str,
     dataset: &str,
+    what: &str,
     picks: &serde_yaml_ng::Value,
 ) -> Result<helios_detect::Rule, String> {
     use serde_yaml_ng::{Mapping, Value};
@@ -525,7 +580,7 @@ fn rule(
     document.insert("title".into(), name.into());
     document.insert("logsource".into(), Value::Mapping(logsource));
     document.insert("detection".into(), picks.clone());
-    let text = serde_yaml_ng::to_string(&document).map_err(|e| format!("where: {e}"))?;
-    let mut rules = helios_detect::parse(&text).map_err(|why| format!("where: {why}"))?;
+    let text = serde_yaml_ng::to_string(&document).map_err(|e| format!("{what}: {e}"))?;
+    let mut rules = helios_detect::parse(&text).map_err(|why| format!("{what}: {why}"))?;
     Ok(rules.remove(0))
 }

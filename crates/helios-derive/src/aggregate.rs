@@ -16,6 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::define::{COUNT, Definition, MOST_DISTINCT, Measure};
+use crate::ordered::Ordered;
 
 /// One event, as much of it as a group takes.
 pub struct Seen<'a> {
@@ -30,7 +31,7 @@ pub struct Seen<'a> {
     pub carried: &'a [Option<String>],
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Measured {
     Nothing,
     Text(String),
@@ -65,9 +66,60 @@ pub struct Group {
     pub carried: Vec<Carried>,
     /// How many times it has been told of.
     pub told: u32,
+    /// For a span, how it ended; for a state change, which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
 }
 
 impl Group {
+    /// A group with nothing in it yet.
+    pub fn new(definition: &Definition, key: Vec<String>, window: i64, time: i64) -> Group {
+        Group {
+            key,
+            window,
+            count: 0,
+            first: time,
+            last: time,
+            distinct: vec![BTreeSet::new(); definition.measures.len()],
+            full: vec![false; definition.measures.len()],
+            sums: vec![0.0; definition.measures.len()],
+            carried: vec![Carried::default(); definition.carry.len()],
+            told: 0,
+            outcome: None,
+        }
+    }
+
+    /// Adds one event.
+    pub fn take(&mut self, time: i64, measured: &[Measured], carried: &[Option<String>]) {
+        self.count += 1;
+        self.first = self.first.min(time);
+        self.last = self.last.max(time);
+        for (at, measured) in measured.iter().enumerate() {
+            match measured {
+                Measured::Nothing => {}
+                Measured::Text(value) => {
+                    if self.distinct[at].len() < MOST_DISTINCT {
+                        self.distinct[at].insert(value.clone());
+                    } else if !self.distinct[at].contains(value) {
+                        self.full[at] = true;
+                    }
+                }
+                Measured::Number(value) => self.sums[at] += value,
+            }
+        }
+        for (at, value) in carried.iter().enumerate() {
+            let Some(value) = value else { continue };
+            let this = (time, value.clone());
+            let carried = &mut self.carried[at];
+            if carried.first.as_ref().is_none_or(|first| this < *first) {
+                carried.first = Some(this.clone());
+            }
+            if carried.last.as_ref().is_none_or(|last| this > *last) {
+                carried.last = Some(this);
+            }
+        }
+    }
+
     /// What each measure has come to, in the order of their names.
     pub fn measures(&self, definition: &Definition) -> Vec<f64> {
         definition
@@ -121,19 +173,42 @@ pub struct Counts {
     pub missed: u64,
     /// Those left out because the most groups were already held.
     pub over: u64,
+    /// Those that would end a span where none was open.
+    pub unmatched: u64,
+    /// Those that fell outside every span, where spans begin by an event.
+    pub outside: u64,
+    /// What appeared while the derivation was still learning what there
+    /// is, and so was not told of.
+    pub learned: u64,
     /// Events made.
     pub made: u64,
     /// Events that could not be written as the derivation says.
     pub failed: u64,
 }
 
-/// A derivation's groups.
-#[derive(Default)]
+/// What a derivation holds: an aggregate's groups, or what the kinds that
+/// take their events in order do.
 pub struct State {
     groups: HashMap<(Vec<String>, i64), Group>,
     /// Every window that ends, with its wait, at or before this is closed.
     closed_through: i64,
+    /// The earliest any group held closes. Until then there is nothing to
+    /// look for.
+    next_close: i64,
+    pub ordered: Ordered,
     pub counts: Counts,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State {
+            groups: HashMap::new(),
+            closed_through: 0,
+            next_close: i64::MAX,
+            ordered: Ordered::default(),
+            counts: Counts::default(),
+        }
+    }
 }
 
 /// The state as it is kept across a restart.
@@ -141,11 +216,13 @@ pub struct State {
 pub struct Kept {
     pub closed_through: i64,
     pub groups: Vec<Group>,
+    #[serde(default)]
+    pub ordered: crate::ordered::Kept,
 }
 
 impl State {
     pub fn held(&self) -> usize {
-        self.groups.len()
+        self.groups.len() + self.ordered.held()
     }
 
     /// Adds one event. Returns its group where that is now to be told of
@@ -173,47 +250,11 @@ impl State {
             }
             std::collections::hash_map::Entry::Vacant(at) => {
                 let key = at.key().0.clone();
-                at.insert(Group {
-                    key,
-                    window,
-                    count: 0,
-                    first: seen.time,
-                    last: seen.time,
-                    distinct: vec![BTreeSet::new(); definition.measures.len()],
-                    full: vec![false; definition.measures.len()],
-                    sums: vec![0.0; definition.measures.len()],
-                    carried: vec![Carried::default(); definition.carry.len()],
-                    told: 0,
-                })
+                self.next_close = self.next_close.min(closes);
+                at.insert(Group::new(definition, key, window, seen.time))
             }
         };
-        group.count += 1;
-        group.first = group.first.min(seen.time);
-        group.last = group.last.max(seen.time);
-        for (at, measured) in seen.measured.iter().enumerate() {
-            match measured {
-                Measured::Nothing => {}
-                Measured::Text(value) => {
-                    if group.distinct[at].len() < MOST_DISTINCT {
-                        group.distinct[at].insert(value.clone());
-                    } else if !group.distinct[at].contains(value) {
-                        group.full[at] = true;
-                    }
-                }
-                Measured::Number(value) => group.sums[at] += value,
-            }
-        }
-        for (at, value) in seen.carried.iter().enumerate() {
-            let Some(value) = value else { continue };
-            let this = (seen.time, value.clone());
-            let carried = &mut group.carried[at];
-            if carried.first.as_ref().is_none_or(|first| this < *first) {
-                carried.first = Some(this.clone());
-            }
-            if carried.last.as_ref().is_none_or(|last| this > *last) {
-                carried.last = Some(this);
-            }
-        }
+        group.take(seen.time, seen.measured, seen.carried);
         if group.told == 0 && definition.can_be_told_early() && group.holds(definition) {
             group.told = 1;
             return Some(Telling {
@@ -229,6 +270,9 @@ impl State {
     /// Returns those that are events, the earliest first.
     pub fn close(&mut self, definition: &Definition, now: i64) -> Vec<Telling> {
         self.closed_through = self.closed_through.max(now);
+        if now < self.next_close {
+            return Vec::new();
+        }
         let closes = |window: i64| {
             window
                 .saturating_add(definition.within.0)
@@ -259,6 +303,12 @@ impl State {
                 });
             }
         }
+        self.next_close = self
+            .groups
+            .keys()
+            .map(|(_, window)| closes(*window))
+            .min()
+            .unwrap_or(i64::MAX);
         tellings
     }
 
@@ -268,16 +318,20 @@ impl State {
         Kept {
             closed_through: self.closed_through,
             groups,
+            ordered: self.ordered.keep(),
         }
     }
 
-    pub fn restore(&mut self, kept: Kept) {
+    pub fn restore(&mut self, definition: &Definition, kept: Kept) {
         self.closed_through = kept.closed_through;
         self.groups = kept
             .groups
             .into_iter()
             .map(|group| ((group.key.clone(), group.window), group))
             .collect();
+        // Looked for at the next close, whenever that is.
+        self.next_close = i64::MIN;
+        self.ordered.restore(definition, kept.ordered);
     }
 }
 
@@ -461,8 +515,8 @@ mod tests {
             seen("jo", MINUTE, &port("22", 1.0), &[Some("a".into())]),
         );
         let mut again = State::default();
-        again
-            .restore(serde_json::from_str(&serde_json::to_string(&state.keep()).unwrap()).unwrap());
+        let kept = serde_json::to_string(&state.keep()).unwrap();
+        again.restore(&d, serde_json::from_str(&kept).unwrap());
         let told = again.add(&d, seen("jo", 2 * MINUTE, &port("23", 1.0), &[None]));
         assert_eq!(told.unwrap().group.count, 2);
     }

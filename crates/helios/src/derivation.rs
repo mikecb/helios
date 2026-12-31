@@ -75,12 +75,18 @@ pub async fn run(args: DerivationArgs) -> Result<()> {
                     .flat_map(|key| key.keys())
                     .map(String::as_str)
                     .collect();
+                // What `within` is depends on the kind.
+                let within = text(&one["within"]);
+                let how_long = match text(&one["kind"]) {
+                    "aggregate" => format!("every {within}"),
+                    "span" => format!("for at most {within}"),
+                    _ => format!("over {within}"),
+                };
                 println!(
-                    "         {} of {} by {}, every {}; kept as {} (level {})",
-                    text(&one["kind"]),
+                    "         {} of {} by {}, {how_long}; kept as {} (level {})",
+                    text(&one["kind"]).replace('_', " "),
                     list(&one["reads"]),
                     key.join(" and "),
-                    text(&one["within"]),
                     text(&one["dataset"]),
                     one["level"]
                 );
@@ -104,6 +110,9 @@ pub async fn run(args: DerivationArgs) -> Result<()> {
                     ),
                     ("over", "left out, with the most groups already held"),
                     ("without_key", "with no value in a column of the key"),
+                    ("unmatched", "that would end a span, with none open"),
+                    ("outside", "outside every span"),
+                    ("learned", "new while it was still learning what there is"),
                     ("failed", "events that could not be written as it says"),
                 ] {
                     if n(name) > 0 {

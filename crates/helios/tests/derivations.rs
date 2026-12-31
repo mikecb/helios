@@ -58,6 +58,15 @@ fn packs_with_sshd(dir: &Path) -> PathBuf {
         derivation("sshd.slow", "1d", "1h"),
     )
     .unwrap();
+    // And the pack's own sessions, with a wait short enough to watch.
+    let session = std::fs::read_to_string(sshd.join("derivations/session.yml")).unwrap();
+    std::fs::write(
+        sshd.join("derivations/brief.yml"),
+        session
+            .replace("dataset: sshd.session", "dataset: sshd.brief")
+            .replace("within: 1d", "within: 1d\nwait: 1s"),
+    )
+    .unwrap();
     sshd
 }
 
@@ -208,7 +217,20 @@ async fn a_group_is_told_of_when_it_is_met_and_again_when_its_window_closes() {
         "{out}"
     );
     assert!(out.contains("running  sshd/names_tried"), "{out}");
-    assert!(out.contains("4 derivations, 4 running"), "{out}");
+    assert!(out.contains("running  sshd/session"), "{out}");
+    assert!(
+        out.contains(
+            "span of sshd by address and port and user, for at most 1d; kept as sshd.session"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "state change of sshd by address and user, over 30d; kept as sshd.new_address"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("7 derivations, 7 running"), "{out}");
 
     // What a derivation makes is not somewhere records are sent.
     let response = reqwest::Client::new()
@@ -283,5 +305,53 @@ async fn what_a_derivation_holds_is_kept_across_a_stop_and_a_crash() {
     wait_rows(&server, "sshd", 7).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(rows(&server, "SELECT 1 FROM sshd_slow").await.len(), 2);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_begun_before_a_stop_is_ended_after_it() {
+    let data = tempfile::tempdir().unwrap();
+    let packs = tempfile::tempdir().unwrap();
+    packs_with_sshd(packs.path());
+    let at = |when: chrono::DateTime<chrono::Utc>| when.format("%b %e %H:%M:%S").to_string();
+
+    let server = start(config(data.path(), packs.path())).await.unwrap();
+    let began = chrono::Utc::now();
+    send(
+        &server,
+        &[format!(
+            "<38>{} web-1 sshd[700]: Accepted publickey for deploy from 10.0.0.5 port 51000 ssh2",
+            at(began)
+        )],
+    )
+    .await;
+    // A span takes its events in order, so it is told of once the clock is
+    // its wait past the login, and not before.
+    let open = wait_for(&server, "sshd_brief", 1, Duration::from_secs(15)).await;
+    assert_eq!(open[0]["open"], true);
+    assert_eq!(open[0]["who"], "deploy");
+    server.shutdown().await.unwrap();
+
+    let server = start(config(data.path(), packs.path())).await.unwrap();
+    send(
+        &server,
+        &[format!(
+            "<38>{} web-1 sshd[700]: Disconnected from user deploy 10.0.0.5 port 51000",
+            at(chrono::Utc::now())
+        )],
+    )
+    .await;
+    let told = wait_for(&server, "sshd_brief", 2, Duration::from_secs(15)).await;
+    assert_eq!(told[1]["open"], false);
+    assert_eq!(told[1]["revision"], 2);
+    assert_eq!(told[1]["n"], 2);
+    assert_eq!(told[0]["id"], told[1]["id"]);
+    let ended = &rows(
+        &server,
+        "SELECT status_detail, helios.kind AS kind FROM sshd_brief WHERE NOT helios.is_open",
+    )
+    .await[0];
+    assert_eq!(ended["status_detail"], "ended");
+    assert_eq!(ended["kind"], "span");
     server.shutdown().await.unwrap();
 }

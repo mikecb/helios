@@ -78,7 +78,8 @@ fn accounts_guessed(wait: &str) -> Source {
 fn a_derivation_reads_what_another_makes_once_it_has_closed() {
     let pack = sshd();
     let mut all = sources(&pack, &helios_derive::pack::load(&pack).unwrap());
-    all.push(accounts_guessed("6m"));
+    // It need not wait for what it reads: that is counted when it is final.
+    all.push(accounts_guessed("0s"));
     let (compiled, refused) = compile(&all, &mapped(&pack));
     assert_eq!(refused, []);
     let above = compiled.last().unwrap();
@@ -92,7 +93,7 @@ fn a_derivation_reads_what_another_makes_once_it_has_closed() {
         records.push(failed(second, "root", "203.0.113.9"));
         records.push(failed(second, "admin", "203.0.113.9"));
     }
-    let made = run(&pack, &compiled, &records).unwrap();
+    let made = run(&pack, &compiled, &records, None).unwrap();
     // Each account's burst was told of twice, open and closed. What reads
     // them counts each once.
     let below: Vec<_> = made
@@ -147,9 +148,6 @@ fn what_cannot_run_is_refused_and_says_why() {
         }
     };
 
-    // It waits less long than what it reads takes to be told of.
-    let why = refused_for(vec![accounts_guessed("1m")]);
-    assert!(why.contains("wait at least as long"), "{why}");
     // Two that make one dataset, and one that makes a dataset there is.
     let why = refused_for(vec![Source {
         name: "test/twice".into(),

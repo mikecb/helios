@@ -1,0 +1,38 @@
+title: An account logged in from an address new to it
+description: >
+  A login was accepted for an account from an address that account has not
+  logged in from in thirty days. Most are somebody at a new desk. It is also
+  the first thing a stolen password does, and nothing in the line sshd wrote
+  says so: only the thirty days before it do. Nothing is told of for the
+  first week, when every address is new.
+kind: state_change
+change: appeared
+dataset: sshd.new_address
+reads: sshd
+where:
+  login:
+    class_uid: 3002
+    activity_id: 1
+    status_id: 1
+  condition: login
+key:
+  user: user.name
+  address: src_endpoint.ip
+within: 30d
+learn: 7d
+carry:
+  host: dst_endpoint.hostname
+  method: auth_protocol
+emit: |
+  .class_uid = 3002
+  .activity_id = 1
+  .status_id = 1
+  .severity_id = 2
+  .is_remote = true
+  .user.name = .record.key.user
+  .src_endpoint.ip = .record.key.address
+  .dst_endpoint.hostname = .record.first.host
+  .auth_protocol_id = 99
+  .auth_protocol = .record.first.method
+  .service.name = "sshd"
+  .message = "a login from an address new to this account"

@@ -1,0 +1,67 @@
+[
+  {
+    "title": "From the login to the disconnect, half an hour later",
+    "records": [
+      { "record": "<38>Dec 31 09:00:00 web-1 sshd[700]: Accepted publickey for deploy from 10.0.0.5 port 51000 ssh2: ED25519 SHA256:abc" },
+      { "record": "<38>Dec 31 09:30:00 web-1 sshd[700]: Disconnected from user deploy 10.0.0.5 port 51000" }
+    ],
+    "emits": [
+      {
+        "user.name": "deploy",
+        "src_endpoint.ip": "10.0.0.5",
+        "src_endpoint.port": 51000,
+        "dst_endpoint.hostname": "web-1",
+        "auth_protocol": "publickey",
+        "duration": 1800000,
+        "count": 2,
+        "status_detail": "ended",
+        "helios.kind": "span",
+        "helios.revision": 2,
+        "helios.is_open": false
+      }
+    ]
+  },
+  {
+    "title": "Two connections of one account are two sessions, and the lines may come in any order",
+    "records": [
+      { "record": "<38>Dec 31 09:20:00 web-1 sshd[701]: Disconnected from user deploy 10.0.0.5 port 51001" },
+      { "record": "<38>Dec 31 09:00:00 web-1 sshd[700]: Accepted publickey for deploy from 10.0.0.5 port 51000 ssh2" },
+      { "record": "<38>Dec 31 09:10:00 web-1 sshd[701]: Accepted publickey for deploy from 10.0.0.5 port 51001 ssh2" },
+      { "record": "<38>Dec 31 09:40:00 web-1 sshd[700]: Disconnected from user deploy 10.0.0.5 port 51000" }
+    ],
+    "emits": [
+      { "src_endpoint.port": 51000, "duration": 2400000, "status_detail": "ended" },
+      { "src_endpoint.port": 51001, "duration": 600000, "status_detail": "ended" }
+    ]
+  },
+  {
+    "title": "A session nothing has ended is open, and says so",
+    "records": [
+      { "record": "<38>Dec 31 09:00:00 web-1 sshd[700]: Accepted password for root from 203.0.113.9 port 4243 ssh2" }
+    ],
+    "until": "2025-12-31T12:00:00Z",
+    "emits": [],
+    "open": [
+      { "user.name": "root", "helios.is_open": true, "helios.revision": 1, "message": "an SSH session began" }
+    ]
+  },
+  {
+    "title": "And is closed after a day as unfinished",
+    "records": [
+      { "record": "<38>Dec 30 09:00:00 web-1 sshd[700]: Accepted password for root from 203.0.113.9 port 4243 ssh2" }
+    ],
+    "until": "2025-12-31T12:00:00Z",
+    "emits": [
+      { "user.name": "root", "status_detail": "unfinished", "helios.revision": 2 }
+    ],
+    "open": []
+  },
+  {
+    "title": "A disconnect with no login before it, and failed logins, are no session",
+    "records": [
+      { "record": "<38>Dec 31 09:30:00 web-1 sshd[700]: Disconnected from user deploy 10.0.0.5 port 51000" },
+      { "record": "<38>Dec 31 09:31:00 web-1 sshd[702]: Failed password for root from 203.0.113.9 port 4242 ssh2" }
+    ],
+    "emits": []
+  }
+]

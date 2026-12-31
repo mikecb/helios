@@ -1,0 +1,42 @@
+[
+  {
+    "title": "After a week of one address, another",
+    "records": [
+      { "record": "<38>Dec 20 09:00:00 web-1 sshd[700]: Accepted publickey for deploy from 10.0.0.5 port 51000 ssh2" },
+      { "record": "<38>Dec 21 09:00:00 web-1 sshd[701]: Accepted publickey for deploy from 10.0.0.5 port 51001 ssh2" },
+      { "record": "<38>Dec 29 03:12:00 web-1 sshd[702]: Accepted password for deploy from 203.0.113.9 port 4243 ssh2" },
+      { "record": "<38>Dec 29 03:15:00 web-1 sshd[703]: Accepted password for deploy from 203.0.113.9 port 4244 ssh2" },
+      { "record": "<38>Dec 29 09:00:00 web-1 sshd[704]: Accepted publickey for deploy from 10.0.0.5 port 51002 ssh2" }
+    ],
+    "until": "2025-12-30T00:00:00Z",
+    "emits": [
+      {
+        "user.name": "deploy",
+        "src_endpoint.ip": "203.0.113.9",
+        "auth_protocol": "password",
+        "count": 1,
+        "helios.kind": "state_change",
+        "helios.derived_from.outcome": "appeared",
+        "helios.key": { "address": "203.0.113.9", "user": "deploy" }
+      }
+    ]
+  },
+  {
+    "title": "In the first week every address is new, and none is told of",
+    "records": [
+      { "record": "<38>Dec 20 09:00:00 web-1 sshd[700]: Accepted publickey for deploy from 10.0.0.5 port 51000 ssh2" },
+      { "record": "<38>Dec 22 03:12:00 web-1 sshd[702]: Accepted password for deploy from 203.0.113.9 port 4243 ssh2" }
+    ],
+    "until": "2025-12-30T00:00:00Z",
+    "emits": []
+  },
+  {
+    "title": "A login that failed is not one",
+    "records": [
+      { "record": "<38>Dec 20 09:00:00 web-1 sshd[700]: Accepted publickey for deploy from 10.0.0.5 port 51000 ssh2" },
+      { "record": "<38>Dec 29 03:12:00 web-1 sshd[702]: Failed password for deploy from 203.0.113.9 port 4243 ssh2" }
+    ],
+    "until": "2025-12-30T00:00:00Z",
+    "emits": []
+  }
+]

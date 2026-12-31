@@ -21,6 +21,13 @@ pub const DEFAULT_WAIT: Span = Span(30 * SECOND);
 const SECOND: i64 = 1_000_000;
 const SHORTEST_WINDOW: i64 = SECOND;
 const LONGEST_WINDOW: i64 = 86_400 * SECOND;
+/// The longest a span may run before it is closed as it stands.
+const LONGEST_SPAN: i64 = 30 * 86_400 * SECOND;
+/// The longest something may be remembered, or missed.
+const LONGEST_MEMORY: i64 = 90 * 86_400 * SECOND;
+/// How many events something must have sent before its silence is one,
+/// where a derivation does not say.
+pub const DEFAULT_AFTER: u64 = 2;
 const LONGEST_WAIT: i64 = 86_400 * SECOND;
 
 /// Which operator makes the event. The set is closed (DESIGN 6.4).
@@ -29,12 +36,29 @@ const LONGEST_WAIT: i64 = 86_400 * SECOND;
 pub enum Kind {
     /// One event from many alike.
     Aggregate,
+    /// One event with a duration, from a start and an end or a run of
+    /// activity.
+    Span,
+    /// An event the stream implies and no record states.
+    StateChange,
+}
+
+/// Which change a state change tells of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    /// The first event of a key not seen before, or not for `within`.
+    Appeared,
+    /// A key that has sent nothing for `within`, and its return.
+    Silent,
 }
 
 impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Aggregate => "aggregate",
+            Kind::Span => "span",
+            Kind::StateChange => "state_change",
         }
     }
 }
@@ -185,7 +209,27 @@ pub struct Definition {
     pub picks: Option<serde_yaml_ng::Value>,
     /// What a group is a group of: a name for each part, and its column.
     pub key: BTreeMap<String, String>,
-    /// How long a window is.
+    /// For a span: which of the events it takes begins one, and which
+    /// ends one. Sigma detections, as `where` is.
+    #[serde(default)]
+    pub starts: Option<serde_yaml_ng::Value>,
+    #[serde(default)]
+    pub ends: Option<serde_yaml_ng::Value>,
+    /// For a span: how long with no event ends one.
+    #[serde(default)]
+    pub gap: Option<Span>,
+    /// For a state change: which.
+    #[serde(default)]
+    pub change: Option<Change>,
+    /// For what appears: how long after the first event read nothing is
+    /// told of, everything being new to what has only begun to look.
+    #[serde(default)]
+    pub learn: Option<Span>,
+    /// For what goes silent: how many events it must have sent first.
+    #[serde(default)]
+    pub after: Option<u64>,
+    /// How long a window is; the longest a span may run; how long
+    /// something is remembered, or how long its silence must be.
     pub within: Span,
     /// How long after a window ends an event received for it is still
     /// taken.
@@ -295,12 +339,20 @@ impl Definition {
                 ));
             }
         }
-        if !(SHORTEST_WINDOW..=LONGEST_WINDOW).contains(&self.within.0) {
+        let longest = match self.kind {
+            Kind::Aggregate => LONGEST_WINDOW,
+            Kind::Span => LONGEST_SPAN,
+            Kind::StateChange => LONGEST_MEMORY,
+        };
+        if !(SHORTEST_WINDOW..=longest).contains(&self.within.0) {
             return Err(format!(
-                "within is {}, and a window is from 1s to 1d",
-                self.within
+                "within is {}, and for {} is from 1s to {}",
+                self.within,
+                self.kind.as_str().replace('_', " "),
+                Span(longest)
             ));
         }
+        self.check_kind()?;
         if let Some(wait) = self.wait
             && wait.0 > LONGEST_WAIT
         {
@@ -319,8 +371,93 @@ impl Definition {
         Ok(())
     }
 
+    /// What each kind has that the others have not.
+    fn check_kind(&self) -> Result<(), String> {
+        let kind = self.kind.as_str().replace('_', " ");
+        let not_for = |what: &str, given: bool| match given {
+            true => Err(format!("{what} is not for {kind}")),
+            false => Ok(()),
+        };
+        if self.kind != Kind::Span {
+            not_for("starts", self.starts.is_some())?;
+            not_for("ends", self.ends.is_some())?;
+            not_for("gap", self.gap.is_some())?;
+        }
+        if self.kind != Kind::StateChange {
+            not_for("change", self.change.is_some())?;
+            not_for("learn", self.learn.is_some())?;
+            not_for("after", self.after.is_some())?;
+        }
+        if self.kind != Kind::Aggregate {
+            // A span is told of when it opens, before anything of it can
+            // be weighed.
+            not_for("when", !self.when.is_empty())?;
+        }
+        match self.kind {
+            Kind::Aggregate => {}
+            Kind::Span => {
+                if self.ends.is_none() && self.gap.is_none() {
+                    return Err(
+                        "a span ends by an event (ends) or by going quiet (gap): give one"
+                            .to_string(),
+                    );
+                }
+                if let Some(gap) = self.gap
+                    && !(SHORTEST_WINDOW..=self.within.0).contains(&gap.0)
+                {
+                    return Err(format!(
+                        "gap is {gap}, and is from 1s to within, which is {}",
+                        self.within
+                    ));
+                }
+            }
+            Kind::StateChange => {
+                not_for("measures", !self.measures.is_empty())?;
+                match self.change {
+                    None => {
+                        return Err(
+                            "a state change says which: change is appeared or silent".to_string()
+                        );
+                    }
+                    Some(Change::Appeared) => {
+                        if self.after.is_some() {
+                            return Err("after is for what goes silent".to_string());
+                        }
+                        if let Some(learn) = self.learn
+                            && learn.0 > LONGEST_MEMORY
+                        {
+                            return Err(format!(
+                                "learn is {learn}, and the longest is {}",
+                                Span(LONGEST_MEMORY)
+                            ));
+                        }
+                    }
+                    Some(Change::Silent) => {
+                        if self.learn.is_some() {
+                            return Err("learn is for what appears".to_string());
+                        }
+                        if self.after == Some(0) {
+                            return Err("after is at least 1".to_string());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn wait(&self) -> Span {
         self.wait.unwrap_or(DEFAULT_WAIT)
+    }
+
+    /// How long nothing that appears is told of: as long as something is
+    /// remembered, unless it says.
+    pub fn learn(&self) -> Span {
+        self.learn.unwrap_or(self.within)
+    }
+
+    pub fn after(&self) -> u64 {
+        self.after.unwrap_or(DEFAULT_AFTER)
     }
 
     pub fn most(&self) -> usize {

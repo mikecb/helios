@@ -475,9 +475,10 @@ and those become notices, each level a log of its own.
 
 ### 6.6 What is built
 
-The aggregate, and what every kind will stand on: derivations in packs with records
-that test them, the engine that runs them as events arrive, their state kept across
-a restart, and their events in tables of their own. `packs/README.md` has the form
+The aggregate, the span and two state changes (appeared, and gone silent), and what
+every kind stands on: derivations in packs with records that test them, the engine
+that runs them as events arrive, their state kept across a restart, and their
+events in tables of their own. `packs/README.md` has the form
 as it is written; what follows is what was decided in building it.
 
 - **A derivation's events are a dataset.** It names one, no other may write to it,
@@ -493,7 +494,7 @@ as it is written; what follows is what was decided in building it.
 - **Windows tumble.** A window is a multiple of its length since 1970, so which
   window an event is in depends on nothing but the event, and events may be added
   in any order. The price is that a burst across an edge is split. Sliding windows
-  need events in order of time, which spans will need too, and wait for them.
+  need events in order of time, and can now have them (below); they are not built.
 - **Time is the events', and the clock is the records'.** An event belongs to the
   window its own time is in. A window closes when the newest record received is
   `wait` past its end, so a backlog replayed in an hour closes its windows as it
@@ -505,8 +506,26 @@ as it is written; what follows is what was decided in building it.
 - **Told of early, then finally.** A group whose bound stays met once met is told
   of when it is, and again at the close, under one id: the id is a hash of the
   derivation, the key and the window, the revision is 1 then 2. What reads a
-  derived dataset is given only the final telling, and must wait at least that
-  dataset's window and wait, which is checked.
+  derived dataset is given only the final telling, and counts it at the time it
+  became final, not the time what it tells of began. A session from nine to five is
+  one of five o'clock's: the alternative is every reader waiting as long as the
+  longest thing it reads can last.
+- **Spans and state changes take their events in order.** Whether a disconnect ends
+  a session depends on the login having been read first, so for these kinds an
+  event waits until the records received are `wait` past it, and is taken in its
+  turn; what is due with no event of its own (a span gone quiet, a key gone silent)
+  is seen to in the same order. The same records then give the same spans however
+  they arrive, which is fuzzed. The price is that nothing is told of sooner than
+  `wait` after it happened, and 9.7's fast path will want a span told of at its
+  first event and corrected if the order proves otherwise. Not built.
+- **A span ends four ways,** and says which: by an event, by going quiet, by
+  reaching its longest (6.3's *unfinished*), or by another beginning for the same
+  key. A silence is a span of nothing: told of open when it begins, and closed
+  under the same id when what was silent returns.
+- **What appears is not told of while learning.** For as long as a key is
+  remembered, unless the derivation says, everything is new to what has only begun
+  to look. Counting baselines (step 5) will know better what is usual; this is
+  first-seen and nothing more.
 - **What a derived event carries (6.2), as OCSF has it.** `metadata.uid`,
   `start_time`, `end_time`, `duration` and `count` are OCSF's own. The derivation
   and its version are `metadata.product.feature` of a product named Helios. What
@@ -1836,11 +1855,11 @@ Licence: MIT, as the siblings.
    then sequences and fusion. Sigma correlations. Deviations. The `events`,
    `detections` and `series` feeds, and Horae reading them.
    *In progress. Built: derivations in packs with the records that test them, the
-   aggregate, the engine that runs derivations on the way in and at any depth,
-   their state kept across a restart, and their events in tables of their own
-   (6.6). Next: spans and state changes, and deriving again over what is stored;
-   rules on derived events and Sigma's correlations; sequences and fusion;
-   deviations; the feeds.*
+   aggregate, the span, and what appears and what goes silent; the engine that
+   runs derivations on the way in and at any depth, their state kept across a
+   restart, and their events in tables of their own (6.6). Next: rules on derived
+   events and Sigma's correlations; deriving again over what is stored; sequences
+   and fusion; deviations; the feeds.*
 5. **Entities and the graph.** Bindings, Nomos's `catalog` and `structure`,
    interactions, edge summaries, first-seen and neighbourhood queries. Counting
    baselines. Alerts and cases. The triage and tuning agents. Referrals to Horae.
@@ -1944,6 +1963,8 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | When a proposal loses a planted attack | When a rule the attack names no longer fires on it, or when some detection that is on sees it and none would. Not when a rule that is off stops catching it: nobody had that sight to lose (12.4) | 2026-12-31 |
 | Attacks nothing can catch yet | Kept in the corpus, each saying what it waits for. A corpus of only what is already caught measures nothing (12.4) | 2026-12-31 |
 | Who may change the corpus | People, by hand. No tool writes an attack, and a proposed pack carries the attacks of the pack it replaces (12.4) | 2026-12-31 |
+| When a derived event happened, to what reads it | When it became final. A reader of sessions counts one when it ends, and need not wait as long as a session can last (6.6) | 2026-12-31 |
+| Spans and order | Events for a span wait `wait` and are taken in the order they happened, so the same records give the same spans however they arrive. A span is told of that much later than it began (6.6) | 2026-12-31 |
 | A derivation's conditions | Sigma's, in the events' column names, compiled into the matcher rules use. Its `emit` is VRL. One language for both was the plan; asking a condition of every event a column at a time, and reading Sigma's correlations, were worth two (6.6) | 2026-12-31 |
 | An aggregate's windows | Tumbling, on multiples of their length. Order of arrival then does not matter, and a burst across an edge is split in two. Sliding windows come with the kinds that need order anyway (6.6) | 2026-12-31 |
 | When a window closes | When the newest record received is its wait past its end, or the wall clock is where nothing arrives. Lateness is judged by each event's own time received, so a replay at any speed gives the same events (6.6) | 2026-12-31 |

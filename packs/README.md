@@ -514,7 +514,7 @@ emit: |
 
 | | |
 |---|---|
-| `kind` | `aggregate`: one event from many alike. The other kinds of DESIGN 6.1 are not built |
+| `kind` | `aggregate`: one event from many alike. `span` and `state_change` are below. The other kinds of DESIGN 6.1 are not built |
 | `dataset` | The dataset its events are, which must be no other's. Its table is that name with `_` for `.` and `-` |
 | `reads` | One dataset or a list: mapped datasets, or ones other derivations make |
 | `where` | Which events it takes, as a Sigma detection (`condition` and what it names), in the events' own column names. Left out, it takes them all |
@@ -529,8 +529,9 @@ emit: |
 
 `.record` in `emit` holds `key` (each part by its name), `count`, `measures`,
 `first` and `last` (what `carry` named), `start` and `end` (the times of the
-first and last event), `window` (`from` and `to`), `open`, and `full`: the
-measures that stopped counting at 10,000 different values.
+first and last event), `window` (`from` and `to`, for an aggregate), `outcome`
+(for a span or a state change), `open`, and `full`: the measures that stopped
+counting at 10,000 different values.
 
 What `emit` writes is checked against the schema as a mapping's is. Helios then
 fills in what is not the program's to say: `time` and `start_time` (the first
@@ -559,9 +560,108 @@ is met by neither. A case in `sshd/derivations/password_guessed.json` shows it.
 Sliding windows are not built.
 
 A derivation that reads what another makes is given its events when they are
-final, so it must `wait` at least as long as the other's `within` and `wait`
-together, and Helios says so where it does not. Derivations that read each
-other in a circle are refused.
+final, and counts each at the time it became so and not at the time what it
+tells of began: a session that ran from nine to five is one of five o'clock's.
+Derivations that read each other in a circle are refused.
+
+### Spans
+
+A span is one event with a length: a session, from the login to the
+disconnect.
+
+```yaml
+kind: span
+dataset: sshd.session
+reads: sshd
+where:
+  of_a_session: { class_uid: 3002, activity_id: [1, 2], status_id: 1 }
+  condition: of_a_session
+starts:
+  login: { activity_id: 1 }
+  condition: login
+ends:
+  logout: { activity_id: 2 }
+  condition: logout
+key:
+  user: user.name
+  address: src_endpoint.ip
+  port: src_endpoint.port
+within: 1d
+```
+
+| | |
+|---|---|
+| `starts` | Which of the events it takes begins a span, as `where` is written. Left out, the first event for a key does |
+| `ends` | Which ends one. Left out, only `gap` or `within` does |
+| `gap` | How long with no event ends one. A span must have `ends` or `gap` |
+| `within` | The longest a span may run, up to `30d`. One that reaches it is closed as it stands, and what comes next begins another |
+
+A span is told of when it begins, open, and again when it ends, under one id.
+`.record.outcome` says how it ended: `ended` by an event, `quiet` for `gap`,
+`unfinished` at `within`, or `replaced` where another began for the same key
+before it ended. `when` is not for a span, which is told of before anything of
+it can be weighed.
+
+An event that would end a span where none is open, and one that falls outside
+every span where spans begin by an event, are counted and left out.
+
+### State changes
+
+A state change is an event the stream implies and no record states.
+
+```yaml
+kind: state_change
+change: appeared
+dataset: sshd.new_address
+reads: sshd
+where:
+  login: { class_uid: 3002, activity_id: 1, status_id: 1 }
+  condition: login
+key:
+  user: user.name
+  address: src_endpoint.ip
+within: 30d
+learn: 7d
+```
+
+| `change` | Tells of | `within` is |
+|---|---|---|
+| `appeared` | The first event of a key not seen before | How long a key is remembered since its last event, up to `90d`. One not seen for longer appears again |
+| `silent` | A key that has sent nothing for `within`, open; and its return, closing it under the same id, with the silence as its length | How long a silence must be |
+
+`learn`, for what appears, is how long after the first event read nothing is
+told of, everything being new to what has only begun to look: as long as
+`within` unless said. `after`, for what goes silent, is how many events a key
+must have sent for its silence to be one: 2 unless said. Something silent for
+thirty times `within` is forgotten, and never returns.
+
+### In order
+
+Spans and state changes take their events in the order they happened, whatever
+order they arrived in: a disconnect is no end to a session whose login has not
+been read. So an event waits until the records being received are `wait` past
+it, and is then taken in its turn. Two things follow. These kinds tell of
+nothing sooner than `wait` after it happened, where an aggregate tells at
+once. And an event received more than `wait` after it happened is late, and
+left out, as it is for an aggregate whose window has closed.
+
+A case may end before the end of time with `until`, and say what is then
+still open:
+
+```json
+{
+  "title": "A session nothing has ended is open, and says so",
+  "records": [
+    { "record": "<38>Dec 31 09:00:00 web-1 sshd[700]: Accepted password for root from 203.0.113.9 port 4243 ssh2" }
+  ],
+  "until": "2025-12-31T12:00:00Z",
+  "emits": [],
+  "open": [ { "user.name": "root", "helios.is_open": true } ]
+}
+```
+
+(A sample is taken as received on 1 January 2026, so a line that gives no
+year is of 2025.)
 
 The cases beside a derivation are records and the events they must make:
 
