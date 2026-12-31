@@ -8,6 +8,7 @@
 //! ```
 
 mod api;
+pub mod coverage;
 mod process;
 mod route;
 
@@ -25,6 +26,8 @@ use helios_wal::Wal;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
+
+use crate::coverage::Coverage;
 
 pub use process::ServerStats;
 
@@ -51,6 +54,9 @@ pub struct Config {
     /// How often small files are merged, snapshots expired and unreferenced
     /// files removed.
     pub tidy_interval: Duration,
+    /// How often Helios looks for sources that have gone silent, and writes
+    /// down what it knows of each.
+    pub coverage_interval: Duration,
     /// When an hour's small files are merged.
     pub compaction: Compaction,
     /// What is kept that the tables no longer need.
@@ -100,6 +106,7 @@ impl Config {
             allow_unauthenticated: false,
             flush_interval: Duration::from_secs(60),
             tidy_interval: Duration::from_secs(600),
+            coverage_interval: Duration::from_secs(60),
             compaction: Compaction::default(),
             retention: Retention::default(),
             flush_bytes: 128 << 20,
@@ -124,6 +131,7 @@ pub struct Running {
     processor: JoinHandle<()>,
     flusher: JoinHandle<()>,
     tidier: JoinHandle<()>,
+    watcher: JoinHandle<()>,
     compaction: Compaction,
     retention: Retention,
 }
@@ -192,6 +200,7 @@ pub async fn start(config: Config) -> Result<Running> {
         routes: RwLock::new(Arc::new(routes)),
         every_event: helios_map::Columns::base(ocsf).fields(),
         wal,
+        coverage: Coverage::open(&config.data_dir, helios_types::now_micros()),
         stats,
         time_bounds: config.time_bounds,
         flush_bytes: config.flush_bytes,
@@ -248,6 +257,10 @@ pub async fn start(config: Config) -> Result<Running> {
         config.retention.clone(),
         stopped.clone(),
     ));
+    let watcher = tokio::spawn(
+        core.clone()
+            .watch_sources(config.coverage_interval, stopped.clone()),
+    );
 
     let mut listeners = Vec::new();
     let listener = TcpListener::bind(config.http)
@@ -308,6 +321,7 @@ pub async fn start(config: Config) -> Result<Running> {
         processor,
         flusher,
         tidier,
+        watcher,
         compaction: config.compaction,
         retention: config.retention,
     })
@@ -338,7 +352,10 @@ impl Running {
         self.processor.await?;
         self.flusher.await?;
         self.tidier.await?;
-        self.core.flush().await
+        self.watcher.await?;
+        self.core.flush().await?;
+        self.core.check_sources(helios_types::now_micros()).await;
+        Ok(())
     }
 
     /// Stops at once, flushing nothing, as a crash would. For tests.
@@ -350,6 +367,14 @@ impl Running {
         self.processor.abort();
         self.flusher.abort();
         self.tidier.abort();
+        self.watcher.abort();
+    }
+
+    /// Who is being heard from, as of `now` (microseconds since 1970): what
+    /// a look then finds, and the rows `coverage` would hold.
+    pub async fn coverage(&self, now: i64) -> (coverage::Checked, Vec<coverage::Row>) {
+        let found = self.core.check_sources(now).await;
+        (found, self.core.coverage.report(now).1)
     }
 
     /// Merges the small files of settled hours now.

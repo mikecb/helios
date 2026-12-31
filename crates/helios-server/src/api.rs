@@ -41,6 +41,7 @@ pub fn router(core: Arc<Core>, ingest: Ingest, config: &Config) -> Router {
         .route("/v1/query", post(query))
         .route("/v1/flush", post(flush))
         .route("/v1/stats", get(stats))
+        .route("/v1/coverage", get(coverage))
         .with_state(api)
         .merge(helios_ingest::http::router(
             ingest.clone(),
@@ -123,7 +124,9 @@ async fn query(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> Respo
             memory_bytes: Some(limits.memory_bytes),
         };
         let all = &api.core.every_event;
-        let mut stream = helios_query::query(&api.core.store, all, &sql, &memory).await?;
+        let beside = [coverage_table(&api.core)];
+        let mut stream =
+            helios_query::query_with(&api.core.store, all, &beside, &sql, &memory).await?;
         let mut out = Vec::new();
         let (mut rows, mut truncated) = (0usize, false);
         while let Some(batch) = stream.next().await {
@@ -207,6 +210,31 @@ async fn flush(State(api): State<Api>) -> Response {
     }
 }
 
+/// The table `coverage`: who is being heard from, as of the moment it is
+/// read (DESIGN 9.6).
+fn coverage_table(core: &Arc<Core>) -> helios_query::Reckoned {
+    let core = core.clone();
+    helios_query::Reckoned {
+        name: "coverage".to_string(),
+        schema: crate::coverage::schema(),
+        rows: Arc::new(move || {
+            let (_, rows) = core.coverage.report(helios_types::now_micros());
+            crate::coverage::table(&rows)
+        }),
+    }
+}
+
+/// `SELECT * FROM coverage`, for whoever would rather not write SQL.
+async fn coverage(State(api): State<Api>) -> Response {
+    let (_, rows) = api.core.coverage.report(helios_types::now_micros());
+    let mut out = Vec::new();
+    let written = crate::coverage::table(&rows).and_then(|batch| write_jsonl(&mut out, &batch));
+    match written {
+        Ok(()) => ([(header::CONTENT_TYPE, "application/x-ndjson")], out).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
 async fn stats(State(api): State<Api>) -> Response {
     let s = &api.core.stats;
     let load = |v: &std::sync::atomic::AtomicU64| v.load(Ordering::Relaxed);
@@ -252,6 +280,8 @@ async fn stats(State(api): State<Api>) -> Response {
         "index_files_skipped": load(&searched.skipped),
         "word_files_asked": load(&searched.words_asked),
         "word_files_skipped": load(&searched.words_skipped),
+        "coverage_sources": load(&s.coverage_sources),
+        "silent_sources": load(&s.silent_sources),
         "receipt_to_queryable_micros": load(&s.receipt_to_queryable_micros),
         "max_receipt_to_queryable_micros": load(&s.max_receipt_to_queryable_micros),
         "sum_receipt_to_queryable_micros": load(&s.sum_receipt_to_queryable_micros),

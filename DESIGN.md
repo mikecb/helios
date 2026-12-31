@@ -976,6 +976,31 @@ which source, how recently, and at what rate against the usual. A source that st
 is a *went silent* event. A detection reports the systems it could not see beside
 the ones where it saw nothing, and "no alerts" is never shown without that.
 
+*Built in step 2, by source and not yet by system.* For each dataset and each
+source that sends to it Helios keeps when it was first and last heard, records
+by the hour for a day and by the day for fourteen, how far behind their own
+times its records arrive, the classes of event it produces, and the longest it
+was quiet on each of the last fourteen days. It is the table `coverage`, worked
+out when read, and `GET /v1/coverage`.
+
+A source is silent when it has been quiet for twice the longest it was quiet in
+those fourteen days, and ten minutes at the least; one heard for under an hour is
+not judged. A fixed period would be wrong for most sources one way or the other,
+and a period set by hand for each is a list nobody keeps. The cost of learning it
+is that a source is slower to be called silent for two weeks after an outage,
+and that the first quiet weekend is called silence once.
+
+It is kept in memory, a few hundred bytes a source, bounded at 50,000 sources
+because a sender chooses its own name, and written to one file every minute. It
+is reckoned from receipt times, which the log keeps, and a segment replayed
+after a crash is counted only if it was not counted before.
+
+What it is not yet: a source is the name a sender gives, not a system of
+Nomos's, so there is no saying which systems ought to be heard and are not;
+that comes with the link to Nomos (step 5). Going silent is a warning in the log
+and a number in the stats; the *went silent* event comes with derivations
+(step 4), which is where state changes are made events (6.1).
+
 ### 9.7 Two speeds
 
 The problems in section 1 want opposite things of time.
@@ -1492,8 +1517,9 @@ Licence: MIT, as the siblings.
    disk (16); compaction of an hour's small files, by a commit Helios writes
    itself and PyIceberg checks (8.1, 16); bloom filters on the columns a pack
    names, asked before a file is opened (8.2); a filter of words beside every
-   data file and `has_word` to search by it (8.2). Next: coverage; and last the
-   MCP tools, proposals and the two agents, which need all of it to act on.*
+   data file and `has_word` to search by it (8.2); coverage by source, with
+   silence learned from each source's own habits (9.6). Next, and last: the MCP
+   tools, proposals and the two agents, which need all of it to act on.*
 3. **Rules.** Sigma single-event rules, the combined matcher, signals, replay. The
    detection agent, and the corpus of planted attacks.
 4. **Derived events.** The operators; spans, aggregates and state changes first,
@@ -1572,6 +1598,7 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Reading committed files | Iceberg chooses the files and DataFusion's Parquet reader reads them, matching columns by name. Iceberg's Rust reader cannot read a file older than a column inside an object (8.1) | 2026-12-31 |
 | A commit that did not reach the disk | Found at start by checking each table's newest commit, and stepped back to the newest whole one for the log to replay. Only when the log holds what the dropped commit covered; otherwise the table is left as found, said to be damaged, and Helios starts all the same, since a SIEM that will not take records is worse than one with a table it cannot read (16) | 2026-12-31 |
 | Compaction | An hour at a time, once it has settled: its small files read in commit order and written as one, by a `replace` commit Helios writes itself, since the Rust library has none. Manifests are merged in the same commit. Checked in CI by PyIceberg reading every snapshot (8.1, 16) | 2026-12-31 |
+| Silence | A source is silent when quiet for twice its longest quiet of the last fourteen days, ten minutes at least; learned for each source and not set (9.6) | 2026-12-31 |
 | Word index | A bloom filter of words and joined pairs beside each data file, over the record as it came; `has_word` searches by it. Words and not substrings; a file of its own and not a snapshot statistic; Helios's own layout so that a search reads a block and not the filter (8.2) | 2026-12-31 |
 | Value index | Parquet bloom filters on the columns a pack names, text only and outside lists; asked by Helios itself for `=` and `IN`, since the Parquet reader does not ask them of columns inside objects (8.2) | 2026-12-31 |
 | Snapshots | Kept six hours after being replaced, and the newest two always. A reader has that long; a table's metadata stops growing (8.1) | 2026-12-31 |
