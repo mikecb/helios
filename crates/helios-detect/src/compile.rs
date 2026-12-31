@@ -141,6 +141,8 @@ pub struct Matcher {
     atom_of: HashMap<String, usize>,
     pub(crate) rules: Vec<Compiled>,
     reads: Vec<Vec<(String, Place)>>,
+    /// The tests arranged to be made together, built when first needed.
+    plan: std::sync::OnceLock<crate::plan::Plan>,
 }
 
 /// The transformations of a value, in the order a rule gives them.
@@ -421,6 +423,7 @@ impl Matcher {
             atom_of: HashMap::new(),
             rules: Vec::new(),
             reads: Vec::new(),
+            plan: std::sync::OnceLock::new(),
         }
     }
 
@@ -435,6 +438,16 @@ impl Matcher {
 
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
+    }
+
+    pub(crate) fn plan(&self) -> &crate::plan::Plan {
+        self.plan
+            .get_or_init(|| crate::plan::Plan::build(self.places.len(), &self.atoms))
+    }
+
+    /// How many places in an event its rules look.
+    pub fn places(&self) -> usize {
+        self.places.len()
     }
 
     /// How many distinct tests its rules come to.
@@ -677,6 +690,8 @@ impl Matcher {
         let built = self.build(native, rule);
         match built {
             Ok((compiled, reads)) => {
+                // What was arranged did not know of this rule's tests.
+                self.plan = std::sync::OnceLock::new();
                 self.rules.push(compiled);
                 self.reads.push(reads);
                 Ok(self.rules.len() - 1)

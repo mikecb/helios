@@ -14,8 +14,11 @@
 mod compile;
 pub mod condition;
 mod eval;
+pub mod measure;
 pub mod pack;
 pub mod pattern;
+mod plan;
+mod record;
 pub mod sigma;
 
 pub use compile::{Dataset, Matcher, NATIVE, Place, column, is_for};

@@ -91,7 +91,11 @@ fn fires(rule: &str, json: bool, lines: &[&str]) -> Vec<u32> {
     let mut matcher = Matcher::new(dataset(json));
     assert!(matcher.is_for(&rule));
     let at = matcher.add(&rule).unwrap_or_else(|why| panic!("{why}"));
-    matcher.matches(&batch(lines)).remove(at)
+    let batch = batch(lines);
+    let mut together = matcher.matches(&batch);
+    // Made together or one at a time, the tests say the same.
+    assert_eq!(together, matcher.matches_one_by_one(&batch));
+    together.remove(at)
 }
 
 fn refused(rule: &str, json: bool) -> String {
@@ -483,4 +487,163 @@ fn a_rule_that_would_come_to_too_much_is_refused() {
     let condition = vec!["s"; 5000].join(" or ");
     let rule = native(&format!("s:\n  status: Failure\ncondition: {condition}"));
     assert_eq!(fires(&rule, false, EVENTS), [1, 2]);
+}
+
+/// Many rules of every kind over many events: the tests made together say
+/// what the same tests say made one at a time.
+#[test]
+fn many_rules_together_say_what_each_says_alone() {
+    let users = [
+        "root",
+        "Jo",
+        "admin",
+        "svc-backup",
+        "ROOT",
+        "",
+        "jo-admin",
+        "día",
+    ];
+    let statuses = ["Success", "Failure", "failure", "Fail", "", "Unknown"];
+    let ips = [
+        "10.1.2.3",
+        "203.0.113.9",
+        "192.168.4.4",
+        "2001:db8::1",
+        "not an address",
+    ];
+    let doors = ["north", "south", "east"];
+    let mut lines = Vec::new();
+    for i in 0..600usize {
+        let user = users[i % users.len()];
+        let status = statuses[(i / 3) % statuses.len()];
+        let ip = ips[(i / 7) % ips.len()];
+        let raw = serde_json::json!({
+            "who": user, "door": doors[i % 3], "n": i,
+            "badge": {"id": i % 40, "tags": [format!("t{}", i % 5), "staff"]},
+            "path": format!("C:\\Tools\\x{}.exe -enc", i % 9),
+        });
+        let mut event = serde_json::json!({
+            "class_uid": 3002, "count": i % 50, "is_mfa": i % 2 == 0, "status": status,
+            "raw_data": raw.to_string(),
+            "src_endpoint": {"ip": ip, "port": 20 + i % 5},
+            "labels": [format!("l{}", i % 4), "prod"],
+        });
+        // Some events have no user at all.
+        if i % 11 != 0 {
+            event["user"] = serde_json::json!({"name": user, "uid": (i % 13).to_string()});
+        }
+        lines.push(event.to_string());
+    }
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let events = batch(&lines);
+
+    let mut matcher = Matcher::new(dataset(true));
+    let mut add = |text: String| {
+        matcher
+            .add(&parse(&text).unwrap().remove(0))
+            .unwrap_or_else(|why| panic!("{why}\n{text}"));
+    };
+    let first = |text: &str, most: usize| text.chars().take(most).collect::<String>();
+    for i in 0..400usize {
+        let user = users[i % users.len()].to_lowercase();
+        let status = statuses[i % statuses.len()];
+        let detection = match i % 16 {
+            0 => format!("s:\n  user.name: '{user}'\ncondition: s"),
+            1 => format!(
+                "s:\n  user.name|cased: '{}'\ncondition: s",
+                users[i % users.len()]
+            ),
+            2 => format!(
+                "s:\n  user.name|contains: '{}'\ncondition: s",
+                first(&user, 2)
+            ),
+            3 => format!(
+                "s:\n  status|startswith: '{}'\n  count: {}\ncondition: s",
+                first(status, 3),
+                i % 50
+            ),
+            4 => format!(
+                "s:\n  status|endswith|cased: 'ure'\n  count|gte: {}\ncondition: s",
+                i % 50
+            ),
+            5 => format!(
+                "s:\n  user.name: '{}*{}'\ncondition: s",
+                first(&user, 1),
+                i % 3
+            ),
+            6 => format!(
+                "s:\n  user.name|re: '^[a-z]{{{}}}'\ncondition: s",
+                1 + i % 5
+            ),
+            7 => format!(
+                "s:\n  src_endpoint.ip|cidr: 10.{}.0.0/16\nf:\n  user.name: root\ncondition: s and not f",
+                i % 3
+            ),
+            8 => format!("s:\n  door: north\n  badge.id: {}\ncondition: s", i % 40),
+            9 => format!(
+                "s:\n  badge.tags|contains|all:\n    - t{}\n    - staff\ncondition: s",
+                i % 6
+            ),
+            10 => format!(
+                "keywords:\n  - 'x{}.exe'\n  - '\"n\":{}'\ncondition: keywords",
+                i % 9,
+                i % 600
+            ),
+            11 => format!(
+                "a:\n  who|fieldref: User\nb:\n  n|lt: {}\ncondition: a and b",
+                i
+            ),
+            12 => format!(
+                "a:\n  user.name|exists: false\nb:\n  labels: l{}\ncondition: a or b",
+                i % 5
+            ),
+            13 => format!(
+                "a:\n  status: ''\nb:\n  is_mfa: true\nc:\n  user.uid: {}\ncondition: 1 of them and not all of them",
+                i % 13
+            ),
+            14 => format!(
+                "s:\n  path|windash|contains: ' -enc'\n  user.name|startswith: ''\n  src_endpoint.port|lte: {}\ncondition: s",
+                20 + i % 5
+            ),
+            _ => format!(
+                "s:\n  user.name|re|i: '{}$'\n  status: '*'\ncondition: not s",
+                first(&user, 2)
+            ),
+        };
+        // Half in the dataset's own names, where the fields are columns.
+        let columns_only = !matches!(i % 16, 8..=11 | 14);
+        add(if columns_only && i % 2 == 0 {
+            native(&detection)
+        } else {
+            foreign(
+                &detection
+                    .replace("user.name", "User")
+                    .replace("src_endpoint.ip", "SourceIp")
+                    .replace("src_endpoint.port", "Port"),
+            )
+        });
+    }
+    assert_eq!(matcher.len(), 400);
+    let together = matcher.matches(&events);
+    let alone = matcher.matches_one_by_one(&events);
+    assert_eq!(together, alone);
+    // And it is not that nothing fired, or everything.
+    let fired = together.iter().filter(|rows| !rows.is_empty()).count();
+    let every = together.iter().filter(|rows| rows.len() == 600).count();
+    assert!(
+        fired > 200 && fired < 400 && every < 60,
+        "{fired} fired, {every} on everything"
+    );
+    // A part of the batch gets the answers the whole did.
+    let part = events.slice(100, 77);
+    let expected: Vec<Vec<u32>> = together
+        .iter()
+        .map(|rows| {
+            rows.iter()
+                .filter(|r| (100..177).contains(*r))
+                .map(|r| r - 100)
+                .collect()
+        })
+        .collect();
+    assert_eq!(matcher.matches(&part), expected);
 }
