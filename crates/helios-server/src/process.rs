@@ -7,14 +7,14 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use arrow::array::RecordBatch;
 use helios_ingest::Segment;
 use helios_map::{Mapper, STACK_BYTES};
 use helios_parse::{Parsed, parse};
-use helios_store::{RECORDS, Store, TimeBounds, build_batch, conform};
+use helios_store::{RECORDS, Retention, Store, Tidied, TimeBounds, build_batch, conform};
 use helios_types::{Format, Record, now_micros};
 use helios_wal::{Wal, WalError};
 use tokio::sync::{Notify, mpsc, watch};
@@ -33,6 +33,10 @@ pub struct ServerStats {
     pub flushed_files: AtomicU64,
     pub flushed_bytes: AtomicU64,
     pub last_flush_millis: AtomicU64,
+    pub expired_snapshots: AtomicU64,
+    pub removed_files: AtomicU64,
+    pub removed_bytes: AtomicU64,
+    pub tidy_failures: AtomicU64,
     /// From a record's receipt to its being visible to queries, for the oldest
     /// record of the last segment processed, and the most seen since start.
     pub receipt_to_queryable_micros: AtomicU64,
@@ -236,6 +240,60 @@ impl Core {
                 _ = stop.changed() => return,
             }
             let _ = self.flush().await;
+        }
+    }
+
+    /// Expires old snapshots and removes the files nothing refers to, now
+    /// and then. The first time is soon after start, since a store may have
+    /// been left a long while.
+    pub async fn tidy_periodically(
+        self: Arc<Self>,
+        every: Duration,
+        retention: Retention,
+        mut stop: watch::Receiver<bool>,
+    ) {
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick.tick().await;
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = stop.changed() => return,
+            }
+            // Finished once begun, even if Helios is told to stop meanwhile:
+            // it is short, and half of it is not a state to leave.
+            let _ = self.tidy(&retention).await;
+        }
+    }
+
+    pub async fn tidy(&self, retention: &Retention) -> Result<Tidied> {
+        let stats = &self.stats;
+        match self.store.tidy(retention, SystemTime::now()).await {
+            Ok(tidied) => {
+                stats
+                    .expired_snapshots
+                    .fetch_add(tidied.snapshots as u64, Ordering::Relaxed);
+                stats
+                    .removed_files
+                    .fetch_add(tidied.files as u64, Ordering::Relaxed);
+                stats
+                    .removed_bytes
+                    .fetch_add(tidied.bytes, Ordering::Relaxed);
+                if tidied != Tidied::default() {
+                    tracing::info!(
+                        snapshots = tidied.snapshots,
+                        files = tidied.files,
+                        bytes = tidied.bytes,
+                        "expired snapshots and removed what nothing refers to"
+                    );
+                }
+                Ok(tidied)
+            }
+            Err(e) => {
+                stats.tidy_failures.fetch_add(1, Ordering::Relaxed);
+                tracing::error!(error = %format!("{e:#}"), "tidying failed; nothing is lost, and it is tried again");
+                Err(e)
+            }
         }
     }
 

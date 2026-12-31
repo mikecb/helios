@@ -119,6 +119,20 @@ it is written in quotes wherever it comes: `"user".name`, `actor."user".uid`.
 each mapped dataset how many records its mapping made events of and how many it
 could not.
 
+### Keeping it small
+
+A table gains a snapshot with every flush. Every ten minutes Helios expires the
+snapshots that were replaced more than six hours ago (`--snapshot-hours`), always
+keeping the newest two, and then removes the files nothing refers to any longer:
+old metadata, the manifest lists of expired snapshots, and data files left by a
+flush that failed. A reader that began on a snapshot, in Helios or in another
+engine, has those six hours to finish.
+
+A file is removed only if it is of a kind Helios writes, lies in the table's own
+directory, is over an hour old and is named by nothing kept; and nothing is
+removed at all unless every manifest could be read and every file they name is
+where it is said to be. `GET /v1/stats` counts what went.
+
 ### Guarding it
 
 Helios listens on `127.0.0.1` unless told otherwise. Set `HELIOS_TOKEN` and every
@@ -153,8 +167,14 @@ syslog in. A pack that does not load stops Helios starting, and says why.
 
 ### What it does not do yet
 
-- Files are never compacted and snapshots never expired, so a store that runs for
-  months collects small files and metadata. That is step 2.
+- Files are never compacted, so a store that runs for months collects small data
+  files and one manifest for every commit. Snapshots are expired and the files
+  nothing refers to removed (below); merging files needs a commit Iceberg's Rust
+  library does not have yet.
+- A power cut in the instant between a commit and the sync of its metadata file
+  can leave the catalog naming a file the disk never got. Nothing acknowledged is
+  lost, since the log is kept until that sync, but Helios will not start until
+  the catalog is pointed back by hand. Recovering by itself is not built yet.
 - A search for a string reads every row in the time range. Indexes are step 2.
 - Records that arrived before their dataset had a pack are not made events
   afterwards.

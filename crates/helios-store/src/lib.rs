@@ -16,10 +16,12 @@
 
 mod batch;
 mod table;
+mod tidy;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use arrow::array::RecordBatch;
@@ -29,6 +31,7 @@ use iceberg::table::Table;
 
 pub use batch::{build_batch, conform};
 pub use helios_types::TimeBounds;
+pub use tidy::{Retention, Tidied};
 
 /// The table of records whose dataset has no mapping.
 pub const RECORDS: &str = "records";
@@ -52,6 +55,8 @@ pub struct Store {
     state: RwLock<State>,
     /// One flush, and one change to the tables, at a time.
     flushing: tokio::sync::Mutex<()>,
+    /// What tidying has read of the tables' manifests.
+    manifests: tokio::sync::Mutex<tidy::Manifests>,
 }
 
 #[derive(Default)]
@@ -167,6 +172,7 @@ impl Store {
                 ..State::default()
             }),
             flushing: tokio::sync::Mutex::new(()),
+            manifests: tokio::sync::Mutex::default(),
         })
     }
 
@@ -422,6 +428,103 @@ impl Store {
             .await?
             .context("syncing committed files")?;
         Ok((rows, count, bytes))
+    }
+}
+
+impl Store {
+    /// Expires the snapshots that have had their time and removes the files
+    /// nothing refers to any longer, a table at a time. `now` is the time to
+    /// reckon ages from.
+    ///
+    /// A table that cannot be tidied does not stop the others; the first
+    /// failure is returned once all have been tried.
+    pub async fn tidy(&self, retention: &Retention, now: SystemTime) -> Result<Tidied> {
+        let names: Vec<String> = self.state.read().unwrap().tables.keys().cloned().collect();
+        let mut total = Tidied::default();
+        let mut failed = None;
+        for name in names {
+            match self.tidy_table(&name, retention, now).await {
+                Ok(tidied) => total += tidied,
+                Err(e) => {
+                    failed.get_or_insert(e.context(format!("tidying the table {name}")));
+                }
+            }
+        }
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(total),
+        }
+    }
+
+    async fn tidy_table(
+        &self,
+        name: &str,
+        retention: &Retention,
+        now: SystemTime,
+    ) -> Result<Tidied> {
+        // No flush runs meanwhile. A flush's files are referred to by nothing
+        // until it commits, and must not be taken for ones left behind.
+        let _one = self.flushing.lock().await;
+        let (mut table, dir) = {
+            let st = self.state.read().unwrap();
+            let held = st.tables.get(name).expect("tables are not removed");
+            (held.table.clone(), held.dir.clone())
+        };
+        let mut tidied = Tidied::default();
+
+        let cutoff = tidy::millis(now).saturating_sub(retention.snapshots.as_millis() as i64);
+        if tidy::stale_snapshots(&table, retention.keep_snapshots, cutoff) > 0 {
+            let had = table.metadata().snapshots().len();
+            let after = match tidy::expire(
+                self.catalog.as_ref(),
+                &table,
+                retention.keep_snapshots,
+                cutoff,
+            )
+            .await
+            {
+                Ok((after, _)) => after,
+                // As with a flush, an error does not prove the commit did not
+                // happen, and Helios is the table's only writer.
+                Err(e) => match table::reload(self.catalog.as_ref(), &table).await {
+                    Ok(now) if now.metadata_location() != table.metadata_location() => now,
+                    _ => return Err(e.context("expiring snapshots")),
+                },
+            };
+            tidied.snapshots = had.saturating_sub(after.metadata().snapshots().len());
+            let mut st = self.state.write().unwrap();
+            st.tables
+                .get_mut(name)
+                .expect("tables are not removed")
+                .table = after.clone();
+            table = after;
+        }
+
+        let (referred, earlier) = {
+            let mut manifests = self.manifests.lock().await;
+            let (referred, manifest_paths) = tidy::referred(&table, &mut manifests).await?;
+            manifests.keep_only(&dir, &manifest_paths);
+            let earlier: HashSet<PathBuf> = table
+                .metadata()
+                .metadata_log()
+                .iter()
+                .map(|log| table::local_path(&log.metadata_file))
+                .collect();
+            (referred, earlier)
+        };
+        let before = now
+            .checked_sub(retention.unreferenced)
+            .unwrap_or(UNIX_EPOCH);
+        let (files, bytes) = tokio::task::spawn_blocking(move || {
+            // The metadata that says what is kept must be on the disk before
+            // what it no longer names is taken off it.
+            table::sync_commit(&dir, &[]).context("syncing the table's metadata")?;
+            tidy::remove_unreferred(&dir, &referred, &earlier, before)
+        })
+        .await??;
+        tidied.files = files;
+        tidied.bytes = bytes;
+        Ok(tidied)
     }
 }
 

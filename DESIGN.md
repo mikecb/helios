@@ -587,6 +587,14 @@ seconds. So:
   contend and a table gains about one snapshot a minute.
 - The committer compacts small files into large ones (a few hundred MB), sorts,
   writes indexes, and expires old snapshots.
+- A snapshot is kept for six hours after a newer one replaces it, which is how long
+  a reader that began on it has to finish, and the newest two are kept whatever
+  their age. A file that no kept snapshot names is then removed. Removal is the one
+  step that cannot be taken back, so it is done only on certain knowledge: the file
+  is of a kind Helios writes, in the table's own directory, older than an hour, and
+  named by nothing kept; and nothing is removed unless every manifest was read and
+  every file they name is there. The metadata that says what is kept is synced
+  before what it no longer names is removed.
 - A late event goes to the partition of its event time, as a new file.
 - A derived event's later revision is appended, and readers take the latest by id.
   Compaction drops the superseded ones.
@@ -1361,7 +1369,12 @@ append commits with properties of our own in the snapshot summary, snapshot expi
 schema changes, Puffin files and the variant type. What it lacks bears on step 2:
 
 - **No commit that replaces data files.** Compaction cannot be done through it as it
-  stands. Helios must write that commit itself or add it upstream.
+  stands. Helios must write that commit itself or add it upstream. The library
+  keeps the pieces a caller would need for it private, on purpose: a table commit
+  cannot be built outside it. What is public is enough to write the manifests, the
+  manifest list and the new metadata by hand, and the SQL catalog's commit is one
+  compare-and-swap on a row whose layout Java and Python share. So Helios can
+  write it itself, beside the library, for this catalog.
 - **No commit of row-level deletes**, which erasure and retention by row would want.
 - **Its local storage does not sync.** Helios syncs the files of each commit itself
   before the WAL is trimmed.
@@ -1406,8 +1419,10 @@ Licence: MIT, as the siblings.
    DataFusion's Parquet reader (8.1); packs for AWS CloudTrail, the Linux kernel's
    firewall log and Home Assistant's events. UniFi's other logs (its own events
    in CEF, and intrusion detection) wait for lines from a real gateway; OTLP logs
-   over HTTP and gRPC (5.1). Next: compaction and indexes; then coverage; and last
-   the MCP tools, proposals and the two agents, which need all of it to act on.*
+   over HTTP and gRPC (5.1); expiring snapshots and removing what nothing refers
+   to (8.1). Next: compaction, which needs a commit Helios must write itself (16),
+   and indexes; then coverage; and last the MCP tools, proposals and the two
+   agents, which need all of it to act on.*
 3. **Rules.** Sigma single-event rules, the combined matcher, signals, replay. The
    detection agent, and the corpus of planted attacks.
 4. **Derived events.** The operators; spans, aggregates and state changes first,
@@ -1484,6 +1499,8 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | The state of a physical thing | A Base Event naming the entity, with both states in `unmapped`. OCSF 1.9 has no class for a lock, a door or a lamp; an extension class is the schema agent's to propose (12.1) | 2026-12-31 |
 | Samples nobody captured | A pack written from a format's documentation says so. Real records are the test, and the onboarding agent's first job on a source (12.1) | 2026-12-31 |
 | Reading committed files | Iceberg chooses the files and DataFusion's Parquet reader reads them, matching columns by name. Iceberg's Rust reader cannot read a file older than a column inside an object (8.1) | 2026-12-31 |
+| Snapshots | Kept six hours after being replaced, and the newest two always. A reader has that long; a table's metadata stops growing (8.1) | 2026-12-31 |
+| Removing files | Only on certain knowledge: of a kind Helios writes, in the table's directory, over an hour old, named by nothing kept; and not at all unless every manifest was read and every file named is present (8.1) | 2026-12-31 |
 | An OTLP log record | One JSON record, with its resource and scope written into it, filed by the resource's `helios.dataset`. It costs a second parse and repeats the resource in every record, which columnar storage mostly takes back; in exchange a mapping, a query and a replay see OTLP as they see everything else. A path that skips the JSON waits for a measurement that says it is needed (5.1) | 2026-12-31 |
 | OTLP's port | The one port, for HTTP and gRPC both. A sender is refused in its own protocol's terms: gRPC without the token is told "unauthenticated", not shown an HTTP 401 | 2026-12-31 |
 | How much one OTLP request may become | 64 MiB written out, twice the largest body. A resource is sent once and written into every record under it, so a small request could otherwise be made into a very large one | 2026-12-31 |
@@ -1548,8 +1565,13 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
    trail's, where the program does less matching and more moving, and what the
    three fixes listed in 5.2 return.
 8. **Iceberg in Rust.** What its write path covers is answered in 16: appends, not
-   compaction. So who writes the commit that replaces files, Helios or upstream? And
-   does a commit a minute for each table hold up over a year?
+   compaction. So who writes the commit that replaces files, Helios or upstream?
+   *Proposed: Helios, beside the library, checked by reading the result with
+   another implementation; and offered upstream, to be dropped here when it lands.
+   Not yet built, and yours to overrule.* And does a commit a minute for each
+   table hold up over a year? *In part: with snapshots expired a table's metadata
+   file no longer grows, about 0.4 KB a snapshot kept plus 15 KB. But each commit
+   still adds a manifest, half a million a year, until compaction merges them.*
 9. **Double reporting.** The rule by which Horae skips series Helios has judged
    (9.3) needs writing on both sides.
 10. **Which estate is the 20 TB one.** The homes are the first deployment and are
