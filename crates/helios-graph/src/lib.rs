@@ -9,6 +9,7 @@
 //! to be walked: a projection of the table, and never the record.
 
 pub mod bindings;
+pub mod estate;
 mod graph;
 mod table;
 
@@ -17,6 +18,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 pub use bindings::{BINDINGS, Bindings, Change, MOST_BOUND, Meaning};
+pub use estate::Estate;
 pub use graph::{
     Between, Direction, Graph, MOST_EDGES, Neighbour, Neighbours, Said, Stats, Window,
 };

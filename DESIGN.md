@@ -373,6 +373,31 @@ Helios has seen and from Nomos's history, which can be read as of any date.
 - Resolution is recorded on the event as entity ids with the binding used, so it can
   be explained and, when a binding is corrected, redone.
 
+**As built, Nomos** (step 5). Helios reads `catalog`, `structure` and
+`inventory-changes` over HTTP by the family's convention, a snapshot once and then
+the changes after its cursor, and keeps what they say in one file beside the tables.
+An `interface` whose hardware address an item has is that item, and an answer about
+the graph says so beside the entity: the item, its systems with their names and
+criticality, and what it rests on.
+
+- **Said of the answer, not written on the edge.** An edge is of
+  `interface:aa:bb:…`, and which item that is is looked up when a question is
+  asked. So a correction in Nomos corrects every answer, and nothing stored has to
+  be redone; and what is said is Nomos's present account, whenever the events were.
+  Deciding by what Nomos held at the time of the event needs its history, which
+  `structure` carries (`since`, `ended`) and Helios does not yet keep.
+- **One key.** A hardware address is the one key Nomos's feeds give that a log
+  also does. Resource ids, verified emails and hostnames are in this section's
+  intent and not in those feeds' records, so a host, an account and a cloud
+  resource are not yet tied to anything. An entity that matches nothing is said to
+  match nothing, which is different from Nomos being unread.
+- **Whole answers.** An answer without its trailer was cut short and is not taken;
+  the cursor moves only with a whole answer. A feed that fails leaves what was held.
+- **A type it does not know is left.** The feeds' sets of event types are open, and
+  a line of a later version or an unknown type is counted and passed over.
+- **People are not kept.** A system's owner is in `catalog` and is not read into
+  what Helios holds.
+
 **As built** (step 5). A binding is a file in a pack, with the pack's derivations:
 which events, the kind of thing the name is and the column that holds it, the kind
 of entity it means and the column that holds that, how long it lasts where nothing
@@ -392,7 +417,7 @@ means from then or that it means nothing, until when, and the binding that says 
   interface's hardware address, which is the server's own account, and not to the
   name the client gave, which is the client's. `interface` is a kind of entity for
   this. Which machine an interface is comes from Nomos, which holds hardware
-  addresses, and is the next thing built.
+  addresses (above).
 - **An ending is its holder's.** An event that ends a binding and says of what ends
   it only if that is what the name means: an address given up by an interface that
   does not have it is still the one's that does.
@@ -2005,7 +2030,9 @@ Licence: MIT, as the siblings.
    The `usage` feed to Nomos.
    *In progress. Built: interactions in packs, edge summaries in a table and in
    memory, and the neighbourhood and first-seen questions (7.1); bindings in packs,
-   kept as a table, and edges resolved by them (5.3). Next: Nomos's feeds.*
+   kept as a table, and edges resolved by them (5.3); Nomos's `catalog`,
+   `structure` and `inventory-changes` read, and an interface said to be the item
+   with its hardware address (5.3). Next: counting baselines.*
 6. **Graph patterns.** Rego, path questions, the anti-join with Nomos. Outcomes on
    edges, exploration and decoy patterns, where a case could go next. Requests for
    containment.
@@ -2116,6 +2143,8 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | What an interaction is | A derivation of a closed kind, in a pack, on the aggregate's operator; kinds, predicates and outcomes are closed sets (7.1) | 2026-12-31 |
 | Where resolution is recorded | On the edge, with the name it was resolved from, and not on the event (5.3) | 2026-12-31 |
 | What a leased address means | The interface, by its hardware address: the server's account, not the name the client gave (5.3) | 2026-12-31 |
+| What Nomos says of an entity | Looked up when a question is asked and said beside the answer, not written on the edge: a correction in Nomos corrects every answer, and what is said is Nomos's present account (5.3) | 2026-12-31 |
+| What ties an entity to Nomos | A hardware address, the one key its feeds give that a log also does. Hosts by name, accounts and cloud resources wait for a key in the feeds (5.3) | 2026-12-31 |
 | What is published in `events` | What a derivation says to, with `publish: true`. Lines are written as events are made and a repeated or earlier telling is not written, so at-least-once tellings are published once (13.2) | 2026-12-31 |
 | What `series` is of | Each dataset by the hour, by time of receipt, and each key of a published rate. Not each sender: those are too many (13.2) | 2026-12-31 |
 | Helios's own outage and a rate | The buckets Helios was stopped for are not judged or learnt from (6.6) | 2026-12-31 |

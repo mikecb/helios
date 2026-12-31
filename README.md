@@ -791,6 +791,24 @@ names it went by in the events (`written_as`). An entity is written
 `kind:name`. Agents ask the same three questions over MCP (`graph_neighbours`,
 `graph_between`, `graph_meant`).
 
+Told where [Nomos](https://github.com/mikecb/nomos) is, Helios reads what Nomos
+says the estate is and says it of what it has seen (DESIGN 5.3, 13.1):
+
+```bash
+HELIOS_NOMOS_TOKEN=… ./target/release/helios serve --nomos-url https://nomos.example
+```
+
+It reads three of Nomos's feeds, `catalog`, `structure` and
+`inventory-changes`: a snapshot of each once, then every five minutes
+(`--nomos-every`) whatever came after the cursor it has. An interface whose
+hardware address an item of Nomos's has is that item, and every answer above
+then carries, beside the entity, `nomos`: the item's id, class and label, the
+systems it is in with each one's name and how critical Nomos holds it to be,
+and what the item rests on. `nomos` is `null` for an entity that matches
+nothing, which is not Nomos saying there is no such thing. `GET /v1/stats`
+says under `nomos` how much is held, where each feed was read to, and why the
+last reading of a feed failed where it did. Helios writes nothing to Nomos.
+
 The table is the record. The graph in memory is read from it at every start
 and added to as rows are stored, and a row told of twice after a crash is
 counted once. What to know about it:
@@ -809,9 +827,21 @@ counted once. What to know about it:
 - A DHCP server's log does not say how long a lease is for. The `dhcp` pack
   takes a day, renewed by every grant; a lease longer than two days that is
   never given up is forgotten a day after it was last granted.
-- Nothing yet says which machine an interface is, or which thing in Nomos an
-  entity is (DESIGN 5.3). The name a client gives a DHCP server is not used:
-  it is the client's word.
+- The name a client gives a DHCP server is not used: it is the client's word.
+- Only a hardware address ties an entity to an item of Nomos's, since that is
+  the one key Nomos's feeds give that a log also does. A host named in a log,
+  an account and a cloud resource are not yet anything of Nomos's.
+- What Nomos says is what it said at the last reading, said of every answer
+  whenever the events were: an item that changed systems last week is shown in
+  today's. A person who owns a system is not kept.
+- An answer of Nomos's is taken whole or not at all, and a feed that cannot be
+  read leaves what was held as it was. Nothing yet raises that beyond
+  `GET /v1/stats` and the log.
+- The token is sent only over https, or to this machine. What was read is one
+  file in the data directory, written again whenever a reading changes it,
+  which has been tried with a handful of items and not with a large estate.
+- The reader has been run against a stand-in that serves feeds as Nomos's
+  documents and code say it does, and not against a running Nomos.
 - After a crash a change of what a name means may be in `bindings` twice.
 - A stretch is kept as narrow as it was told of for two days, then by the
   hour for ninety, then by the day. A question about part of a wide stretch

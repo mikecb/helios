@@ -165,3 +165,10 @@ path = "fuzz_targets/graph_bindings.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "graph_estate"
+path = "fuzz_targets/graph_estate.rs"
+test = false
+doc = false
+bench = false

@@ -182,7 +182,7 @@ async fn graph_neighbours(State(api): State<Api>, axum::extract::Query(given): A
         })
     });
     match answered {
-        Ok(found) => Json(found).into_response(),
+        Ok(found) => Json(api.core.nomos.annotated(found)).into_response(),
         Err(why) => error(StatusCode::BAD_REQUEST, &why),
     }
 }
@@ -196,7 +196,7 @@ async fn graph_between(State(api): State<Api>, axum::extract::Query(given): Aske
             .between(values[0], values[1], values[2], values[3])
     });
     match answered {
-        Ok(found) => Json(found).into_response(),
+        Ok(found) => Json(api.core.nomos.annotated(found)).into_response(),
         Err(why) => error(StatusCode::BAD_REQUEST, &why),
     }
 }
@@ -207,7 +207,7 @@ async fn graph_meant(State(api): State<Api>, axum::extract::Query(given): Asked)
     let answered = asked(&given, &["name", "at"])
         .and_then(|values| crate::graph::meant(&api.core.derivations, values[0], values[1]));
     match answered {
-        Ok(found) => Json(found).into_response(),
+        Ok(found) => Json(api.core.nomos.annotated(found)).into_response(),
         Err(why) => error(StatusCode::BAD_REQUEST, &why),
     }
 }
@@ -973,6 +973,7 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
     stats["feed_failures"] = load(&s.feed_failures).into();
     stats["graph"] = api.core.graph.stats();
     stats["bindings"] = api.core.derivations.bound();
+    stats["nomos"] = api.core.nomos.status();
     stats
 }
 
