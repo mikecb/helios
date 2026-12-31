@@ -31,21 +31,33 @@ pub(crate) struct Api {
     pub(crate) limits: QueryLimits,
     pub(crate) running: Arc<Semaphore>,
     pub(crate) proposals: Arc<Proposals>,
+    pub(crate) sources: Arc<crate::sources::Sources>,
+    /// Helios's own agents, where it has been given a model to run them on.
+    pub(crate) agents: Option<Arc<crate::agents::Agents>>,
 }
 
-pub fn router(
+/// What the HTTP surface is made of, for whoever starts the rest.
+pub(crate) fn api(
     core: Arc<Core>,
     ingest: Ingest,
     proposals: Arc<Proposals>,
+    sources: Arc<crate::sources::Sources>,
+    agents: Option<Arc<crate::agents::Agents>>,
     config: &Config,
-) -> Router {
-    let api = Api {
+) -> Api {
+    Api {
         proposals,
+        sources,
+        agents,
         core,
-        ingest: ingest.clone(),
+        ingest,
         limits: config.query.clone(),
         running: Arc::new(Semaphore::new(config.query.concurrent.max(1))),
-    };
+    }
+}
+
+pub(crate) fn router(api: Api, config: &Config) -> Router {
+    let ingest = api.ingest.clone();
     let mut app = Router::new()
         .route("/v1/query", post(query))
         .route("/v1/flush", post(flush))
@@ -56,6 +68,10 @@ pub fn router(
         .route("/v1/proposals/{id}", get(one_proposal))
         .route("/v1/proposals/{id}/accept", post(accept))
         .route("/v1/proposals/{id}/reject", post(reject))
+        .route("/v1/sources", get(sources))
+        .route("/v1/agents", get(agents))
+        .route("/v1/agents/runs", get(list_runs).post(start_run))
+        .route("/v1/agents/runs/{id}", get(one_run))
         .with_state(api)
         .merge(helios_ingest::http::router(
             ingest.clone(),
@@ -175,7 +191,7 @@ pub(crate) async fn run_sql(api: &Api, sql: &str, max_rows: usize) -> Result<Ran
             memory_bytes: Some(limits.memory_bytes),
         };
         let all = &api.core.every_event;
-        let beside = [coverage_table(&api.core)];
+        let beside = [coverage_table(&api.core), sources_table(&api.sources)];
         let mut stream =
             helios_query::query_with(&api.core.store, all, &beside, sql, &memory).await?;
         let mut lines = Vec::new();
@@ -265,6 +281,7 @@ pub(crate) fn summary(proposal: &Proposal) -> serde_json::Value {
         "dataset": proposal.dataset,
         "pack": proposal.pack,
         "version": proposal.version,
+        "untrusted_source": proposal.source.as_ref().map(|s| s.untrusted_source.as_str()),
         "by": proposal.by,
         "state": proposal.state,
         "tier": proposal.tier,
@@ -289,6 +306,7 @@ fn refusal(failed: Failed) -> Response {
         "invalid_arguments" => StatusCode::BAD_REQUEST,
         "not_waiting" | "stale" => StatusCode::CONFLICT,
         "unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+        "too_many_waiting" => StatusCode::TOO_MANY_REQUESTS,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (
@@ -366,6 +384,99 @@ pub(crate) fn coverage_table(core: &Arc<Core>) -> helios_query::Reckoned {
             let (_, rows) = core.coverage.report(helios_types::now_micros());
             crate::coverage::table(&rows)
         }),
+    }
+}
+
+/// The table `sources`: the sources somebody has described.
+pub(crate) fn sources_table(sources: &Arc<crate::sources::Sources>) -> helios_query::Reckoned {
+    let sources = sources.clone();
+    helios_query::Reckoned {
+        name: "sources".to_string(),
+        schema: crate::sources::schema(),
+        rows: Arc::new(move || crate::sources::table(&sources.all())),
+    }
+}
+
+/// `GET /v1/sources`: the sources somebody has described.
+async fn sources(State(api): State<Api>) -> Response {
+    Json(api.sources.all()).into_response()
+}
+
+/// `GET /v1/agents`: the roles, what each is told and may call, and how
+/// they are run here.
+async fn agents(State(api): State<Api>) -> Response {
+    Json(crate::agents::described(api.agents.as_deref())).into_response()
+}
+
+fn no_agents() -> Response {
+    refusal(crate::tools::failed(
+        "unavailable",
+        "this Helios was started without agents: see `helios serve --agents`",
+    ))
+}
+
+/// The most runs listed at once.
+const MOST_RUNS_LISTED: usize = 200;
+
+/// `GET /v1/agents/runs`: the newest runs, the newest first.
+async fn list_runs(State(api): State<Api>) -> Response {
+    let Some(agents) = &api.agents else {
+        return Json(json!([])).into_response();
+    };
+    match agents.newest(MOST_RUNS_LISTED) {
+        Ok(all) => Json(all.iter().map(crate::agents::summary).collect::<Vec<_>>()).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
+/// `GET /v1/agents/runs/{id}`: one run, with everything it asked and was
+/// told.
+async fn one_run(State(api): State<Api>, Path(id): Path<String>) -> Response {
+    let Some(agents) = &api.agents else {
+        return error(StatusCode::NOT_FOUND, "there is no such run");
+    };
+    match agents.get(&id) {
+        Ok(Some(kept)) => Json(kept).into_response(),
+        Ok(None) => error(StatusCode::NOT_FOUND, "there is no such run"),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunAsked {
+    role: String,
+    dataset: String,
+    source: Option<String>,
+}
+
+/// `POST /v1/agents/runs`: a person asks for a run. It is started and goes
+/// on behind; the answer is what to ask after it by.
+async fn start_run(State(api): State<Api>, body: Bytes) -> Response {
+    let Ok(asked) = serde_json::from_slice::<RunAsked>(&body) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            r#"expected {"role": "schema", "dataset": "..."} or {"role": "onboarding", "dataset": "...", "source": "..."}"#,
+        );
+    };
+    let Some(agents) = &api.agents else {
+        return no_agents();
+    };
+    let Some(role) = helios_agents::role(&asked.role) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "the roles are onboarding and schema",
+        );
+    };
+    let task = crate::agents::Task {
+        role: role.name,
+        dataset: asked.dataset,
+        source: asked.source,
+        reason: "a person asked for this run".to_string(),
+    };
+    match agents.start(&api, task, crate::agents::ASKED) {
+        Ok(kept) => (StatusCode::ACCEPTED, Json(crate::agents::summary(&kept))).into_response(),
+        Err(failed) => refusal(failed),
     }
 }
 

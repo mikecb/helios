@@ -1824,6 +1824,8 @@ async fn an_agent_asks_through_the_model_context_protocol() {
             "sample_records",
             "get_stats",
             "propose_mapping",
+            "get_mapping",
+            "propose_source",
             "list_proposals",
             "get_proposal",
         ]

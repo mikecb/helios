@@ -1110,6 +1110,24 @@ Onboarding and schema are kept apart because they end at different times.
 Onboarding is done when the source is identified and arriving. A mapping is never
 done.
 
+*Built in step 2: onboarding and schema.* Each is a role compiled into Helios:
+its instructions, the name it proposes under, and the tools it may call. Helios
+looks for work every so often and starts one run at a time, the most pressing
+first: a mapping that has begun to leave records as Base Events that it used to
+place (a fifth of what came since the last look, and twice its earlier share);
+then a dataset with records and no mapping; then a source heard for an hour
+that nobody has described. A run is a loop Helios hosts itself: the model is
+asked, the tools it calls are run in Helios's own process, and it ends by
+stopping. It is not gone back to for a day, nor while its proposal waits.
+
+Of the table's first row, onboarding produces what a source is, its format, the
+dataset it belongs in and its expected rate, as a proposal of its own kind.
+It does not produce a parser, which is the schema agent's mapping here; nor the
+Nomos system and the owner, which wait for Nomos. Of the second row, schema
+produces the mapping with its samples and the fields that identify a person.
+A new OCSF version is not a trigger yet, and there are no classes of derived
+event to name.
+
 ### 12.2 Contract
 
 An agent returns proposals, never changes (Nomos 10.2). A proposal is a definition
@@ -1156,6 +1174,12 @@ log is held, what was taken is written to its tables, and only then are the
 routes changed, so the rule that the log never holds a record sent by routes
 that are no longer there holds while running as it does at start.
 
+*Naming a source* is built as a proposal too, of the tier `adds` where nobody
+had described the source and `changes` where it would replace a description
+someone accepted. There is nothing in it to try. What Helios can check is that
+there is such a source, and what it has itself measured of the source is kept
+beside what is said of it.
+
 Not built: any of the third row, since there is nothing yet to except or
 disable; and who may decide, which needs people.
 
@@ -1185,6 +1209,30 @@ attacker's activity is noise.
   that principal (Nomos 10.4). Each run records its inputs and outputs.
 - The planted corpus holds slow and collusive scenarios beside fast ones, so that a
   tuning change is also judged on what it would hide over months.
+
+*Built in step 2, for the two agents there are.*
+
+- A run's first message is Helios's own words and the name of a dataset. Records
+  reach the model only as the result of a tool it called, under names beginning
+  `untrusted_`. The one thing in the first message that a sender chose, a
+  source's name, is a value of JSON under such a name and never part of a
+  sentence.
+- A role's tools are a list in the program. The model is offered only those,
+  and a call to any other is answered where it would be run, without being
+  run: so the limit does not depend on the model having been offered the right
+  list, or on what it was persuaded of since.
+- Neither role has a tool that decides a proposal, and the tier of what it
+  proposes is worked out by Helios from the trial (12.3).
+- Each role proposes under its own name, and every run is kept whole: its
+  task, each call with what was sent and what came back, what the model said,
+  which model answered, and the tokens it used.
+- Whoever can send records can invent datasets and sources, and so make work
+  for an agent. Helios starts a bounded number of runs a day by itself, each
+  bounded in turns and time; that is the most an adversary can spend.
+
+Not built: acting for a principal, since there are none; and the proposal
+naming the records it was drawn from, beyond the samples it carries and the
+run that shows every record the agent read.
 
 ### 12.5 Evaluation
 
@@ -1549,7 +1597,11 @@ Licence: MIT, as the siblings.
    data file and `has_word` to search by it (8.2); coverage by source, with
    silence learned from each source's own habits (9.6); the first tools over MCP,
    which read (12); proposals of mappings, each tried in a process of its own
-   and decided by a person (12.2, 12.3). Next, and last: the two agents.*
+   and decided by a person (12.2, 12.3); the onboarding and schema agents, run by
+   Helios on the triggers of 12.1 with their tools fixed by role (12.1, 12.4).
+   Built, then, but for UniFi's other logs. The agents have run only against a
+   stand-in for the model: how well a model does the work is 12.5's to measure,
+   and is not measured.*
 3. **Rules.** Sigma single-event rules, the combined matcher, signals, replay. The
    detection agent, and the corpus of planted attacks.
 4. **Derived events.** The operators; spans, aggregates and state changes first,
@@ -1636,6 +1688,10 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Removing files | Only on certain knowledge: of a kind Helios writes, in the table's directory, over an hour old, named by nothing kept; and not at all unless every manifest was read and every file named is present (8.1) | 2026-12-31 |
 | An OTLP log record | One JSON record, with its resource and scope written into it, filed by the resource's `helios.dataset`. It costs a second parse and repeats the resource in every record, which columnar storage mostly takes back; in exchange a mapping, a query and a replay see OTLP as they see everything else. A path that skips the JSON waits for a measurement that says it is needed (5.1) | 2026-12-31 |
 | OTLP's port | The one port, for HTTP and gRPC both. A sender is refused in its own protocol's terms: gRPC without the token is told "unauthenticated", not shown an HTTP 401 | 2026-12-31 |
+| How the agents run | Helios hosts the loop itself, on the Messages API through the official SDK, and not on a hosted agent service: every tool is Helios's own, each call is checked against the role in Helios's process, and the whole run is kept beside the data it read. A hosted loop would keep the transcript elsewhere and reach back in for every tool (12.1, 12.4) | 2026-12-31 |
+| What an agent may call | A list for each role, in the program. Checked where the call is run, not only by what the model is offered (12.4) | 2026-12-31 |
+| What an adversary can make agents cost | A bounded number of runs a day that Helios starts by itself, since whoever sends records chooses the names of datasets and sources. Runs a person asks for are not counted (12.4) | 2026-12-31 |
+| Describing a source | A proposal of its own kind, kept on acceptance as the table `sources`. The agent's figures are kept beside Helios's own counts and never in their place. Owner and Nomos system are left out until Nomos is connected; "belongs in" is advice, since a source's records cannot yet be moved (12.1, 12.3) | 2026-12-31 |
 | How much one OTLP request may become | 64 MiB written out, twice the largest body. A resource is sent once and written into every record under it, so a small request could otherwise be made into a very large one | 2026-12-31 |
 
 ## 19. Prior art and what was taken from it
@@ -1712,6 +1768,9 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 11. **How agents run.** The siblings' way (Nomos's runners, Horae's use of a Claude
     Code login or an API key), or something of Helios's own? And which model does
     which role, given triage runs on every case and onboarding rarely.
+    *Taken for the first two roles (18): a loop of Helios's own on the Messages
+    API, one model for both. Which model does which role is open still, and
+    presses once triage runs on every case.*
 12. **The corpus of planted attacks** (12.4). Where it comes from before there are
     confirmed cases: public datasets, an attack simulator, or written by hand.
 13. **Who approves.** The siblings give every norm an owner. Who owns a detection,

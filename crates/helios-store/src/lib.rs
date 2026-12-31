@@ -43,8 +43,9 @@ pub use tidy::{Retention, Tidied};
 /// The table of records whose dataset has no mapping.
 pub const RECORDS: &str = "records";
 
-/// Names a table of events may not take.
-pub const RESERVED: &[&str] = &[RECORDS, "events"];
+/// Names a table of events may not take: the tables Helios keeps, and the
+/// ones it works out when asked.
+pub const RESERVED: &[&str] = &[RECORDS, "events", "coverage", "sources"];
 
 /// The table property naming the dataset a table of events holds.
 pub const DATASET_PROPERTY: &str = "helios.dataset";
