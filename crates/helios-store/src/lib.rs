@@ -707,7 +707,7 @@ impl Store {
             let row = recover::CatalogRow::new(&self.db, self.catalog_name, current.identifier());
             let replaced = {
                 let mut manifests = self.manifests.lock().await;
-                compact::replace(&row, &current, &dir, &inputs, outputs, now, &mut manifests)
+                compact::replace(&row, &current, &dir, &inputs, outputs, &mut manifests)
                     .await
                     .with_context(|| format!("replacing the files of hour {hour}"))
             };

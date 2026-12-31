@@ -1171,3 +1171,31 @@ async fn compaction_and_flushes_go_on_together_and_every_row_is_there_once() {
     assert!(store.damaged().is_empty() && store.stepped_back().is_empty());
     assert_eq!(committed(&store).await.num_rows() as u64, FIRST + MORE);
 }
+
+#[tokio::test]
+async fn a_table_compacted_by_a_clock_that_runs_ahead_still_takes_commits() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    for seq in 1..=4u64 {
+        append(
+            &store,
+            &[json("a", NOON + seq as i64, r#"{"n":1}"#)],
+            Some(seq),
+        );
+        store.flush().await.unwrap().unwrap();
+    }
+    // Hours are reckoned from a time a year on. The snapshot compaction
+    // makes is dated by the clock all the same, so what follows it is not
+    // refused as coming before it: a flush, and an expiry.
+    let done = store
+        .compact(&Compaction::default(), clock(24 * 365))
+        .await
+        .unwrap();
+    assert_eq!((done.files_in, done.files_out), (4, 1));
+    append(&store, &[json("a", NOON, r#"{"n":2}"#)], Some(5));
+    store.flush().await.unwrap().unwrap();
+    let later = std::time::SystemTime::now() + hours(7);
+    let tidied = store.tidy(&Retention::default(), later).await.unwrap();
+    assert_eq!(tidied.snapshots, 4);
+    assert_eq!(committed(&store).await.num_rows(), 5);
+}
