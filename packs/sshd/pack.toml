@@ -1,0 +1,10 @@
+name = "sshd"
+version = "1"
+description = "OpenSSH server: logins, failed logins and sessions, from syslog"
+ocsf = "1.9.0"
+
+[[dataset]]
+name = "sshd"
+format = "syslog"
+mapping = "sshd.vrl"
+personal = ["user.name", "src_endpoint.ip"]

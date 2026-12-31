@@ -1,0 +1,81 @@
+# OpenSSH's server, as syslog carries it.
+#
+# What sshd itself says of a login is an Authentication event: a logon that
+# succeeded or failed, or a logoff. PAM's lines about the session are the same
+# class with an activity of their own, so that a logon is not counted twice.
+# Anything else sshd logs is kept as a Base Event with its message.
+#
+# The name in a login is whatever the client sent, spaces and all, and sshd
+# writes it into the line as it came. Someone who logs in as
+# "root from 10.0.0.1 port 22" is hoping to be read as coming from 10.0.0.1.
+# So each pattern runs to the end of the line and takes the name greedily:
+# the address sshd wrote is the last one, and everything before it is name.
+
+message = string(.record.message) ?? ""
+.message = del(.record.message)
+.metadata.product.name = "OpenSSH"
+.metadata.product.vendor_name = "OpenBSD"
+.dst_endpoint.hostname = del(.record.host)
+.service.name = del(.record.app)
+.severity_id = 1
+
+.class_uid = 3002
+.is_remote = true
+
+if (m, err = parse_regex(message, r'^(?P<result>Accepted|Failed) (?P<method>\S+) for (?P<invalid>invalid user )?(?P<user>.*) from (?P<ip>\S+) port (?P<port>\d{1,5}) ssh2(?:: (?P<key>.+))?$'); err == null) {
+    .activity_id = 1
+    .user.name = m.user
+    .src_endpoint.ip = m.ip
+    .src_endpoint.port = parse_int!(m.port)
+    # OCSF's list of protocols has none of SSH's methods, so: other, and which.
+    .auth_protocol_id = 99
+    .auth_protocol = m.method
+    if m.key != null {
+        .unmapped.key = m.key
+    }
+    if m.result == "Accepted" {
+        .status_id = 1
+    } else {
+        .status_id = 2
+        if m.invalid != null {
+            .status_detail = "no such user"
+        }
+    }
+} else if (m, err = parse_regex(message, r'^Invalid user (?P<user>.*) from (?P<ip>\S+) port (?P<port>\d{1,5})$'); err == null) {
+    .activity_id = 1
+    .status_id = 2
+    .status_detail = "no such user"
+    .user.name = m.user
+    .src_endpoint.ip = m.ip
+    .src_endpoint.port = parse_int!(m.port)
+} else if (m, err = parse_regex(message, r'^(?:error: )?maximum authentication attempts exceeded for (?:invalid user )?(?P<user>.*) from (?P<ip>\S+) port (?P<port>\d{1,5}) ssh2(?: \[preauth\])?$'); err == null) {
+    .activity_id = 1
+    .status_id = 2
+    .status_detail = "too many attempts"
+    .user.name = m.user
+    .src_endpoint.ip = m.ip
+    .src_endpoint.port = parse_int!(m.port)
+} else if (m, err = parse_regex(message, r'^Connection closed by (?:authenticating|invalid) user (?P<user>.*) (?P<ip>\S+) port (?P<port>\d{1,5}) \[preauth\]$'); err == null) {
+    .activity_id = 1
+    .status_id = 2
+    .status_detail = "closed before authenticating"
+    .user.name = m.user
+    .src_endpoint.ip = m.ip
+    .src_endpoint.port = parse_int!(m.port)
+} else if (m, err = parse_regex(message, r'^Disconnected from user (?P<user>.*) (?P<ip>\S+) port (?P<port>\d{1,5})$'); err == null) {
+    .activity_id = 2
+    .status_id = 1
+    .user.name = m.user
+    .src_endpoint.ip = m.ip
+    .src_endpoint.port = parse_int!(m.port)
+} else if (m, err = parse_regex(message, r'^pam_unix\(sshd:session\): session (?P<what>opened|closed) for user (?P<user>[^\s(]+)(?:\(uid=(?P<uid>\d+)\))?'); err == null) {
+    .activity_id = 99
+    .activity_name = if m.what == "opened" { "Session Opened" } else { "Session Closed" }
+    .status_id = 1
+    .user.name = m.user
+    .user.uid = m.uid
+} else {
+    # Not about a login: listening, key exchange, a refused connection.
+    .class_uid = 0
+    del(.is_remote)
+}

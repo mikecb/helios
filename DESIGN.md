@@ -238,16 +238,111 @@ follows. A crash at any point loses nothing acknowledged and repeats nothing.
   Rust, it is the language most people who shape logs already know, it cannot loop
   without bound, and a program that could fail must say what happens when it does.
   Each mapping is tested against sample records kept beside it.
-- What a mapping does not place is kept in an `unmapped` column of variant type, so
-  no field is lost and a query can still reach it.
+- What a mapping does not place is kept in an `unmapped` column, so no field is lost
+  and a query can still reach it.
 - A mapping marks which fields identify a person (14). This is recorded from the
   first mapping written, though nothing reads it until later.
 - A record that fails to parse is stored as a record with the error, in its dataset,
   and counted. It is never dropped.
 
+**What a mapping is given and what it leaves.** The program starts with an event
+that holds one thing, `.record`, the fields the parser found, and writes OCSF
+attributes beside it. It takes what it understands with `del(.record.x)`. Whatever
+is still in `.record` when it ends was not placed, and goes to `unmapped`. So the
+rule "no field is lost" needs nothing from whoever writes the mapping: a field is
+either taken or kept, and a mapping that forgets one loses nothing. The record as
+received, its dataset, source and format, the time it was received and the time the
+parser found are beside the event to be read and cannot be written.
+
+**What Helios does, so that mappings need not.** The program must say which class
+the event is. Helios fills in what follows from that (the names of the class and
+category, and the type), sets activity and severity to unknown where the program
+was silent, and decides the time: the program's if it gave one, else the parser's,
+else the time received, and in every case not more than 400 days before the record
+was received or a day after. Each of these was a line every mapping would otherwise
+repeat and some would get wrong.
+
+**What Helios knows of a record goes where OCSF has a place for it.** The record
+itself is `raw_data`. When it was received, from whom, and how it was read are
+`logged_time`, `log_source` and `log_format` in OCSF's `metadata`, with the OCSF
+version. Whatever went wrong on the way, from the parser's complaint to a value of
+the wrong type, is a list of notes in `metadata.debug`, which OCSF has for exactly
+this. So a table of events has no columns of Helios's own: an outside engine reads
+plain OCSF, and one question, whether `metadata.debug` is null, finds every event
+in any dataset that did not come through cleanly.
+
+**A dataset's columns are read from its mapping.** VRL knows, when it compiles a
+program, every path the program can assign. Each one that is an OCSF attribute
+becomes a column, typed as OCSF types it and nested as OCSF nests it (8.1). There
+is no list of columns to keep in step with the mapping, and the difference between
+two versions of a mapping is a difference between two sets of columns, known before
+either has run. A value written to something OCSF does not have, or of a type the
+column cannot hold, is kept in `unmapped` and the event says so.
+
+**What a mapping cannot do.** The records a mapping runs on are written by whoever
+is being watched, so the question asked of each of VRL's functions was what such a
+record could make it do. A mapping is built with none of the functions that reach
+the network, the environment or the host, and without these:
+
+- A clock, random numbers and new identifiers, and three parsers that take a
+  missing year from today. The same record must always become the same event, or
+  replay (9.6) proves nothing. A time with no zone is UTC, where VRL's default is
+  the zone of the machine.
+- Grok. It matches by backtracking, on text the adversary wrote. VRL's regular
+  expressions run in time proportional to their input.
+- Decompression, where a few bytes become gigabytes. That belongs where a record
+  is received, with a limit.
+- Four functions that go as deep into the stack as their input is nested. A stack
+  that overflows cannot be caught: the process ends, and meets the same record
+  again when it replays its log. Each was tried and each did.
+
+Three bounds apply to a run, and meeting one costs the record its mapping and
+nothing else: 50,000 steps, which is the same on every machine; one second, since
+a step can cost as much as the value it handles is large and a loop that copies
+what it has built is quadratic in the record; and 160 levels of nesting in what
+the program leaves, measured before anything walks it. A panic inside the program
+or its functions is a mapping that failed on that record, not a process that died.
+
+What is not bounded is memory. A program written to double a string forty times
+will, and nothing inside the process can stop it. This and the compiler set the
+line between two kinds of trust:
+
+- **A record is hostile**, and everything above is so that no record can make an
+  approved mapping do worse than fail on that record.
+- **A mapping's text is untrusted until a person approves it, and trusted after.**
+  VRL's compiler was not written for hostile programs: its time grows with the cube
+  of a chain of operators, so a few hundred take seconds, and deep nesting
+  overflows its stack. So text nobody has read is compiled and tested in a process
+  of its own, which is what `helios pack test` is, and which can be given a limit
+  on memory and time and be killed. The server compiles only what was approved.
+  An agent's draft (12.4) is the first case of this: it is never compiled inside
+  the server.
+
+**When a mapping fails**, on a record or by design with `abort`, the record is
+stored as an OCSF Base Event with everything the parser found in `unmapped` and the
+reason in `metadata.debug`. Nothing the program did before it failed is kept, since half a
+mapping is worse than none.
+
+**Packs.** A mapping lives in a pack (4) with sample records and, for each, the
+whole event it must become. `helios pack test` runs them, and CI runs every pack in
+the repository. The samples are compared whole, so a change to a mapping shows as a
+change to events, which is what a person approving it reads (12.2). How to write
+one is in [packs/README.md](packs/README.md).
+
 VRL works a record at a time on a tree of values, which is the slow way to do
-anything at this rate. If measurement says it is the bottleneck, mappings that only
-rename and cast can be compiled to columnar operations and the rest left as they are.
+anything at this rate. Measured on the `sshd` pack, whose mapping tries six regular
+expressions against a line of about a hundred bytes: **about 70,000 records a second on
+one core**, parsing, mapping and building columns, where parsing alone is over a
+million. Of the time, the program is half (and its regular expressions a third of
+that), building columns a quarter, and parsing with the passing of fields between
+the two the rest. Records are mapped independently, so this divides across cores,
+and 20 TB a day of such lines is some tens of cores. That is acceptable, and it is
+the dearest stage in ingest by a wide margin. The known waste, in the order it
+would be removed: fields are passed from parser to mapping as JSON text and read
+again; columns are filled by looking each up in the event, where both are sorted
+and could be walked together; a mapping tries its patterns in turn where one
+automaton could choose. Beyond those, mappings that only rename and cast can be
+compiled to columnar operations and the rest left as they are.
 
 OCSF is the schema because Amazon Security Lake, Splunk, CrowdStrike and most
 vendors now publish mappings to it, and because its classes (Authentication, Process
@@ -493,7 +588,31 @@ seconds. So:
   Compaction drops the superseded ones.
 
 An outside engine therefore sees data about a minute old; Helios's own queries see
-all of it. `unmapped` uses the variant type of Iceberg's third format version.
+all of it.
+
+**Columns.** A dataset with a mapping has a table of its own, whose columns are the
+OCSF attributes its mapping assigns (5.2) and no others: a struct for an OCSF
+object, a list for an array, and for the scalar types a string, a 32-bit or 64-bit
+integer, a double, a boolean, or a timestamp in microseconds. OCSF's own times are
+milliseconds; Helios keeps microseconds because sources have them and Iceberg's
+timestamp is that. Every such table has the columns that any event has: the class,
+category, activity, type and severity with their names, the time, `raw_data`,
+`unmapped`, and in `metadata` what Helios knows of the record (5.2). Columns are only ever added: a new version of a mapping
+that stops filling one leaves it there, empty from then on, so nothing written
+before becomes unreadable.
+
+A wide OCSF class has hundreds of attributes and a source fills a few dozen. Making
+columns only of what the mapping assigns keeps a table to what it holds, and keeps
+an outside engine's view of it honest: a column that is there is one this source
+can fill.
+
+`unmapped`, and OCSF's attributes of JSON type, are JSON text for now. Iceberg's
+third format version has a variant type made for this, and they move to it when the
+Parquet writer and DataFusion that Helios is built on can both write and query it.
+
+A dataset with no mapping stays as phase 1 left it: one shared table of records
+with the parser's fields as JSON, which is where the onboarding agent looks for
+sources nobody has described yet (12.1).
 
 ### 8.2 Indexes
 
@@ -1151,7 +1270,9 @@ A Cargo workspace, split so the engine can be embedded and tested without a serv
 | `helios-types` | Record, event, entity, edge, signal; Arrow schemas for OCSF classes |
 | `helios-wal` | Segments, on local disk until scale-out moves them to object storage |
 | `helios-ingest` | Receivers |
-| `helios-parse` | Parsers, template miner, VRL mappings |
+| `helios-parse` | Parsers, template miner |
+| `helios-ocsf` | The OCSF schema, by version: classes, objects, attributes, their types and enumerations |
+| `helios-map` | VRL mappings, the columns they imply, building those columns, packs and their tests |
 | `helios-resolve` | Bindings and entity resolution |
 | `helios-store` | Iceberg tables, data files, indexes, compaction, catalog |
 | `helios-derive` | The operators, derivations, checkpoints, replay |
@@ -1183,6 +1304,19 @@ schema changes, Puffin files and the variant type. What it lacks bears on step 2
   second. The first, and the page indexes and Bloom filters it does not use, are
   reasons for Helios to plan its own scans over the table's file list in step 2.
 
+VRL was the second, at 0.41 in step 2. It is taken with its compiler and the
+functions that need nothing outside the process, and none of the rest: no network,
+environment, host or cryptography. That is 185 functions, less the 22 Helios
+removes (5.2). It gives what the design assumed and two things it did not say: the
+type of every path a program can assign, which is where columns come from, and a
+hook to stop a program after a number of steps. It is under the MPL 2.0, which
+binds changes to VRL's own files and not a program that links it.
+
+OCSF's schema is compiled with OCSF's own compiler and reduced to names, types and
+enumerations by `tools/ocsf/reduce.py`, which is 470 KB for version 1.9.0 against
+4.5 MB compiled. A new version is a new file beside the old, and a dataset stays on
+the one it was mapped to until someone moves it.
+
 Licence: MIT, as the siblings.
 
 ## 17. Phasing
@@ -1197,6 +1331,11 @@ Licence: MIT, as the siblings.
    Horae already have: UniFi, Home Assistant, `sshd`, and one cloud trail). OTLP.
    Indexes and compaction. Coverage. The MCP tools, proposals, and the onboarding and
    schema agents, since the first sources are the first test of them.
+   *In progress, in this order. Built: the OCSF schema, mappings, the columns a
+   mapping implies, packs and their tests, and the `sshd` pack (5.2). Next: a table
+   for each mapped dataset, and mapping on the way in. Then the other three packs;
+   OTLP; compaction, indexes and Helios's own scan; coverage; and last the MCP
+   tools, proposals and the two agents, which need all of it to act on.*
 3. **Rules.** Sigma single-event rules, the combined matcher, signals, replay. The
    detection agent, and the corpus of planted attacks.
 4. **Derived events.** The operators; spans, aggregates and state changes first,
@@ -1256,6 +1395,15 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | WAL checkpoint | Kept in the table's own snapshot summary, so a commit and what it covers cannot disagree (5.1) | 2026-12-31 |
 | A record that cannot be parsed | Kept, with the reason beside it. One bad line never costs a sender its batch | 2026-12-31 |
 | An event time that cannot be believed | More than 400 days old or a day ahead: the time received is used and the reason kept, since the table is partitioned by event time | 2026-12-31 |
+| OCSF version | 1.9.0, pinned per dataset. Helios holds each version it supports whole, and a dataset moves only when someone moves it | 2026-12-31 |
+| What a mapping is given | `.record`, from which it takes what it understands; what it leaves is `unmapped`. A forgotten field is kept (5.2) | 2026-12-31 |
+| A dataset's columns | Read from its mapping when it is compiled: the OCSF attributes it assigns, nested and typed as OCSF has them. Only ever added to (8.1) | 2026-12-31 |
+| A mapping that fails | The record is kept as a Base Event with the parser's fields and the reason. Nothing half-mapped is stored | 2026-12-31 |
+| What a mapping may call | Nothing that reaches outside the process, reads a clock, backtracks, decompresses, or recurses as deep as its input. Bounded in steps, time and nesting (5.2) | 2026-12-31 |
+| Trust in a mapping | A record is hostile. A mapping's text is untrusted until approved, and until then is compiled and run only in a process of its own (5.2) | 2026-12-31 |
+| `unmapped` | JSON text until the variant type can be written and queried by the versions Helios is on (8.1) | 2026-12-31 |
+| Helios's own facts about a record | In OCSF's `metadata`: `logged_time`, `log_source`, `log_format`, and what went wrong in `debug`. A table of events has no columns that are not OCSF (5.2) | 2026-12-31 |
+| A dataset with no mapping | Stays in the shared table of records, as phase 1 | 2026-12-31 |
 
 ## 19. Prior art and what was taken from it
 
@@ -1310,7 +1458,12 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
    a message that says only "read now"?
 6. **The assumptions under 20 TB a day.** Record size, peak against mean, and how
    long hot and cold retention are. The last sets the storage bill.
-7. **VRL at this rate** (5.2). Measure in phase 1 before building on it.
+7. **VRL at this rate** (5.2). *Measured: about 70,000 records a second on a core for a
+   mapping of six regular expressions, against over a million for parsing alone.
+   Enough to build on, since it divides across cores, and the dearest stage of
+   ingest.* What remains open is the rate for wide JSON records such as a cloud
+   trail's, where the program does less matching and more moving, and what the
+   three fixes listed in 5.2 return.
 8. **Iceberg in Rust.** What its write path covers is answered in 16: appends, not
    compaction. So who writes the commit that replaces files, Helios or upstream? And
    does a commit a minute for each table hold up over a year?

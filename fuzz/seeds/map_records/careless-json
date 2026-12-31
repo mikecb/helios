@@ -1,0 +1,7 @@
+{"class":4001,"activity":6,"severity":3,"time":1767222000123,"start":"2025-12-31T23:00:00Z","message":"m","remote":true,"src":{"ip":"10.0.0.5","port":443,"location":{"lat":38.9,"coordinates":[-77.2,38.9]}},"traffic":{"bytes":123456789012},"observables":[{"name":"src_endpoint.ip","type_id":2,"reputation":{"score":"Safe"}},{"name":"x"}],"data":{"any":["thing",1,null]},"metadata":{"product":{"name":"p"},"labels":["a","b"],"logged_time":1767222000000},"unmapped":{"k":"v"}}
+{"class":"4001","activity":-1,"severity":"high","time":"yesterday","start":99999999999999999,"message":7,"remote":"yes","src":"10.0.0.5","traffic":[1,2],"observables":{"name":"x"},"data":"text","metadata":7,"unmapped":[1]}
+{"class":3002,"activity":99,"activity_name":"Other thing","src":{"port":"22","ip":10,"location":{"lat":"north","coordinates":[1,"two",null,[3]]}},"observables":[null,7,"x",[{"name":"n"}],{"type_id":"two","reputation":7}],"metadata":{"labels":"one","version":"9.9.9"}}
+{"class":0}
+{}
+[]
+not json

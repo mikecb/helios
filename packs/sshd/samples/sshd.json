@@ -1,0 +1,719 @@
+[
+  {
+    "name": "a password accepted",
+    "record": "<38>Dec 31 02:59:58 web-1 sshd[812]: Accepted password for jo from 10.0.0.5 port 51234 ssh2",
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Logon",
+      "auth_protocol": "password",
+      "auth_protocol_id": 99,
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Authentication",
+      "class_uid": 3002,
+      "dst_endpoint": {
+        "hostname": "web-1"
+      },
+      "is_remote": true,
+      "message": "Accepted password for jo from 10.0.0.5 port 51234 ssh2",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "OpenSSH",
+          "vendor_name": "OpenBSD"
+        },
+        "version": "1.9.0"
+      },
+      "service": {
+        "name": "sshd"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "10.0.0.5",
+        "port": 51234
+      },
+      "status_id": 1,
+      "time": "2025-12-31T02:59:58Z",
+      "type_name": "Authentication: Logon",
+      "type_uid": 300201,
+      "unmapped": {
+        "facility": 4,
+        "procid": "812",
+        "severity": 6
+      },
+      "user": {
+        "name": "jo"
+      }
+    }
+  },
+  {
+    "name": "a key accepted, with its fingerprint",
+    "record": "<38>Dec 31 03:00:01 web-1 sshd[813]: Accepted publickey for deploy from 10.0.0.9 port 40022 ssh2: ED25519 SHA256:Zx3kq0u1yXc0n5cB9mJfS2m0r1cQwE7tYh8uI6oP4aA",
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Logon",
+      "auth_protocol": "publickey",
+      "auth_protocol_id": 99,
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Authentication",
+      "class_uid": 3002,
+      "dst_endpoint": {
+        "hostname": "web-1"
+      },
+      "is_remote": true,
+      "message": "Accepted publickey for deploy from 10.0.0.9 port 40022 ssh2: ED25519 SHA256:Zx3kq0u1yXc0n5cB9mJfS2m0r1cQwE7tYh8uI6oP4aA",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "OpenSSH",
+          "vendor_name": "OpenBSD"
+        },
+        "version": "1.9.0"
+      },
+      "service": {
+        "name": "sshd"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "10.0.0.9",
+        "port": 40022
+      },
+      "status_id": 1,
+      "time": "2025-12-31T03:00:01Z",
+      "type_name": "Authentication: Logon",
+      "type_uid": 300201,
+      "unmapped": {
+        "facility": 4,
+        "key": "ED25519 SHA256:Zx3kq0u1yXc0n5cB9mJfS2m0r1cQwE7tYh8uI6oP4aA",
+        "procid": "813",
+        "severity": 6
+      },
+      "user": {
+        "name": "deploy"
+      }
+    }
+  },
+  {
+    "name": "a wrong password for a real user",
+    "record": "<38>Dec 31 03:00:02 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2",
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Logon",
+      "auth_protocol": "password",
+      "auth_protocol_id": 99,
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Authentication",
+      "class_uid": 3002,
+      "dst_endpoint": {
+        "hostname": "web-1"
+      },
+      "is_remote": true,
+      "message": "Failed password for root from 203.0.113.9 port 4242 ssh2",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "OpenSSH",
+          "vendor_name": "OpenBSD"
+        },
+        "version": "1.9.0"
+      },
+      "service": {
+        "name": "sshd"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "203.0.113.9",
+        "port": 4242
+      },
+      "status_id": 2,
+      "time": "2025-12-31T03:00:02Z",
+      "type_name": "Authentication: Logon",
+      "type_uid": 300201,
+      "unmapped": {
+        "facility": 4,
+        "procid": "814",
+        "severity": 6
+      },
+      "user": {
+        "name": "root"
+      }
+    }
+  },
+  {
+    "name": "a wrong password for a user that does not exist",
+    "record": "<38>Dec 31 03:00:03 web-1 sshd[814]: Failed password for invalid user admin from 203.0.113.9 port 4243 ssh2",
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Logon",
+      "auth_protocol": "password",
+      "auth_protocol_id": 99,
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Authentication",
+      "class_uid": 3002,
+      "dst_endpoint": {
+        "hostname": "web-1"
+      },
+      "is_remote": true,
+      "message": "Failed password for invalid user admin from 203.0.113.9 port 4243 ssh2",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "OpenSSH",
+          "vendor_name": "OpenBSD"
+        },
+        "version": "1.9.0"
+      },
+      "service": {
+        "name": "sshd"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "203.0.113.9",
+        "port": 4243
+      },
+      "status_detail": "no such user",
+      "status_id": 2,
+      "time": "2025-12-31T03:00:03Z",
+      "type_name": "Authentication: Logon",
+      "type_uid": 300201,
+      "unmapped": {
+        "facility": 4,
+        "procid": "814",
+        "severity": 6
+      },
+      "user": {
+        "name": "admin"
+      }
+    }
+  },
+  {
+    "name": "a user that does not exist",
+    "record": "<38>Dec 31 03:00:03 web-1 sshd[814]: Invalid user admin from 203.0.113.9 port 4243",
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Logon",
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Authentication",
+      "class_uid": 3002,
+      "dst_endpoint": {
+        "hostname": "web-1"
+      },
+      "is_remote": true,
+      "message": "Invalid user admin from 203.0.113.9 port 4243",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "OpenSSH",
+          "vendor_name": "OpenBSD"
+        },
+        "version": "1.9.0"
+      },
+      "service": {
+        "name": "sshd"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "203.0.113.9",
+        "port": 4243
+      },
+      "status_detail": "no such user",
+      "status_id": 2,
+      "time": "2025-12-31T03:00:03Z",
+      "type_name": "Authentication: Logon",
+      "type_uid": 300201,
+      "unmapped": {
+        "facility": 4,
+        "procid": "814",
+        "severity": 6
+      },
+      "user": {
+        "name": "admin"
+      }
+    }
+  },
+  {
+    "name": "too many attempts",
+    "record": "<35>Dec 31 03:00:04 web-1 sshd[814]: error: maximum authentication attempts exceeded for invalid user admin from 203.0.113.9 port 4243 ssh2 [preauth]",
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Logon",
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Authentication",
+      "class_uid": 3002,
+      "dst_endpoint": {
+        "hostname": "web-1"
+      },
+      "is_remote": true,
+      "message": "error: maximum authentication attempts exceeded for invalid user admin from 203.0.113.9 port 4243 ssh2 [preauth]",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "OpenSSH",
+          "vendor_name": "OpenBSD"
+        },
+        "version": "1.9.0"
+      },
+      "service": {
+        "name": "sshd"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "203.0.113.9",
+        "port": 4243
+      },
+      "status_detail": "too many attempts",
+      "status_id": 2,
+      "time": "2025-12-31T03:00:04Z",
+      "type_name": "Authentication: Logon",
+      "type_uid": 300201,
+      "unmapped": {
+        "facility": 4,
+        "procid": "814",
+        "severity": 3
+      },
+      "user": {
+        "name": "admin"
+      }
+    }
+  },
+  {
+    "name": "a scanner that hangs up before authenticating",
+    "record": "<38>Dec 31 03:00:05 web-1 sshd[815]: Connection closed by authenticating user root 2001:db8::bad port 55010 [preauth]",
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Logon",
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Authentication",
+      "class_uid": 3002,
+      "dst_endpoint": {
+        "hostname": "web-1"
+      },
+      "is_remote": true,
+      "message": "Connection closed by authenticating user root 2001:db8::bad port 55010 [preauth]",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "OpenSSH",
+          "vendor_name": "OpenBSD"
+        },
+        "version": "1.9.0"
+      },
+      "service": {
+        "name": "sshd"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "2001:db8::bad",
+        "port": 55010
+      },
+      "status_detail": "closed before authenticating",
+      "status_id": 2,
+      "time": "2025-12-31T03:00:05Z",
+      "type_name": "Authentication: Logon",
+      "type_uid": 300201,
+      "unmapped": {
+        "facility": 4,
+        "procid": "815",
+        "severity": 6
+      },
+      "user": {
+        "name": "root"
+      }
+    }
+  },
+  {
+    "name": "a disconnect",
+    "record": "<38>Dec 31 03:14:15 web-1 sshd[812]: Disconnected from user jo 10.0.0.5 port 51234",
+    "event": {
+      "activity_id": 2,
+      "activity_name": "Logoff",
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Authentication",
+      "class_uid": 3002,
+      "dst_endpoint": {
+        "hostname": "web-1"
+      },
+      "is_remote": true,
+      "message": "Disconnected from user jo 10.0.0.5 port 51234",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "OpenSSH",
+          "vendor_name": "OpenBSD"
+        },
+        "version": "1.9.0"
+      },
+      "service": {
+        "name": "sshd"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "10.0.0.5",
+        "port": 51234
+      },
+      "status_id": 1,
+      "time": "2025-12-31T03:14:15Z",
+      "type_name": "Authentication: Logoff",
+      "type_uid": 300202,
+      "unmapped": {
+        "facility": 4,
+        "procid": "812",
+        "severity": 6
+      },
+      "user": {
+        "name": "jo"
+      }
+    }
+  },
+  {
+    "name": "PAM opening the session",
+    "record": "<86>Dec 31 02:59:58 web-1 sshd[812]: pam_unix(sshd:session): session opened for user jo(uid=1000) by (uid=0)",
+    "event": {
+      "activity_id": 99,
+      "activity_name": "Session Opened",
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Authentication",
+      "class_uid": 3002,
+      "dst_endpoint": {
+        "hostname": "web-1"
+      },
+      "is_remote": true,
+      "message": "pam_unix(sshd:session): session opened for user jo(uid=1000) by (uid=0)",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "OpenSSH",
+          "vendor_name": "OpenBSD"
+        },
+        "version": "1.9.0"
+      },
+      "service": {
+        "name": "sshd"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "status_id": 1,
+      "time": "2025-12-31T02:59:58Z",
+      "type_name": "Authentication: Other",
+      "type_uid": 300299,
+      "unmapped": {
+        "facility": 10,
+        "procid": "812",
+        "severity": 6
+      },
+      "user": {
+        "name": "jo",
+        "uid": "1000"
+      }
+    }
+  },
+  {
+    "name": "PAM closing the session",
+    "record": "<86>Dec 31 03:14:15 web-1 sshd[812]: pam_unix(sshd:session): session closed for user jo",
+    "event": {
+      "activity_id": 99,
+      "activity_name": "Session Closed",
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Authentication",
+      "class_uid": 3002,
+      "dst_endpoint": {
+        "hostname": "web-1"
+      },
+      "is_remote": true,
+      "message": "pam_unix(sshd:session): session closed for user jo",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "OpenSSH",
+          "vendor_name": "OpenBSD"
+        },
+        "version": "1.9.0"
+      },
+      "service": {
+        "name": "sshd"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "status_id": 1,
+      "time": "2025-12-31T03:14:15Z",
+      "type_name": "Authentication: Other",
+      "type_uid": 300299,
+      "unmapped": {
+        "facility": 10,
+        "procid": "812",
+        "severity": 6
+      },
+      "user": {
+        "name": "jo"
+      }
+    }
+  },
+  {
+    "name": "RFC 5424, with its own year and zone",
+    "record": "<38>1 2025-12-31T04:00:00.250+01:00 web-2 sshd 990 - - Accepted password for jo from 10.0.0.5 port 51300 ssh2",
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Logon",
+      "auth_protocol": "password",
+      "auth_protocol_id": 99,
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Authentication",
+      "class_uid": 3002,
+      "dst_endpoint": {
+        "hostname": "web-2"
+      },
+      "is_remote": true,
+      "message": "Accepted password for jo from 10.0.0.5 port 51300 ssh2",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "OpenSSH",
+          "vendor_name": "OpenBSD"
+        },
+        "version": "1.9.0"
+      },
+      "service": {
+        "name": "sshd"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "10.0.0.5",
+        "port": 51300
+      },
+      "status_id": 1,
+      "time": "2025-12-31T03:00:00.250Z",
+      "type_name": "Authentication: Logon",
+      "type_uid": 300201,
+      "unmapped": {
+        "facility": 4,
+        "procid": "990",
+        "severity": 6
+      },
+      "user": {
+        "name": "jo"
+      }
+    }
+  },
+  {
+    "name": "something sshd says that is not a login",
+    "record": "<38>Dec 31 02:00:00 web-1 sshd[700]: Server listening on 0.0.0.0 port 22.",
+    "event": {
+      "activity_id": 0,
+      "activity_name": "Unknown",
+      "category_name": "",
+      "category_uid": 0,
+      "class_name": "Base Event",
+      "class_uid": 0,
+      "dst_endpoint": {
+        "hostname": "web-1"
+      },
+      "message": "Server listening on 0.0.0.0 port 22.",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "OpenSSH",
+          "vendor_name": "OpenBSD"
+        },
+        "version": "1.9.0"
+      },
+      "service": {
+        "name": "sshd"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "time": "2025-12-31T02:00:00Z",
+      "type_name": "Base Event: Unknown",
+      "type_uid": 0,
+      "unmapped": {
+        "facility": 4,
+        "procid": "700",
+        "severity": 6
+      }
+    }
+  },
+  {
+    "name": "a name written to look like another address",
+    "record": "<38>Dec 31 03:00:06 web-1 sshd[816]: Invalid user root from 10.0.0.1 port 22 from 203.0.113.9 port 4250",
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Logon",
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Authentication",
+      "class_uid": 3002,
+      "dst_endpoint": {
+        "hostname": "web-1"
+      },
+      "is_remote": true,
+      "message": "Invalid user root from 10.0.0.1 port 22 from 203.0.113.9 port 4250",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "OpenSSH",
+          "vendor_name": "OpenBSD"
+        },
+        "version": "1.9.0"
+      },
+      "service": {
+        "name": "sshd"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "203.0.113.9",
+        "port": 4250
+      },
+      "status_detail": "no such user",
+      "status_id": 2,
+      "time": "2025-12-31T03:00:06Z",
+      "type_name": "Authentication: Logon",
+      "type_uid": 300201,
+      "unmapped": {
+        "facility": 4,
+        "procid": "816",
+        "severity": 6
+      },
+      "user": {
+        "name": "root from 10.0.0.1 port 22"
+      }
+    }
+  },
+  {
+    "name": "not syslog at all",
+    "record": "Accepted password for jo from 10.0.0.5 port 51234 ssh2",
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Logon",
+      "auth_protocol": "password",
+      "auth_protocol_id": 99,
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Authentication",
+      "class_uid": 3002,
+      "is_remote": true,
+      "message": "Accepted password for jo from 10.0.0.5 port 51234 ssh2",
+      "metadata": {
+        "debug": [
+          "syslog message has no priority"
+        ],
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "OpenSSH",
+          "vendor_name": "OpenBSD"
+        },
+        "version": "1.9.0"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "10.0.0.5",
+        "port": 51234
+      },
+      "status_id": 1,
+      "time": "2026-01-01T00:00:00Z",
+      "type_name": "Authentication: Logon",
+      "type_uid": 300201,
+      "user": {
+        "name": "jo"
+      }
+    }
+  },
+  {
+    "name": "the same trick against a password attempt",
+    "record": "<38>Dec 31 03:00:07 web-1 sshd[817]: Failed password for invalid user admin from 10.0.0.1 port 22 ssh2 from 203.0.113.9 port 4251 ssh2",
+    "event": {
+      "activity_id": 1,
+      "activity_name": "Logon",
+      "auth_protocol": "password",
+      "auth_protocol_id": 99,
+      "category_name": "Identity & Access Management",
+      "category_uid": 3,
+      "class_name": "Authentication",
+      "class_uid": 3002,
+      "dst_endpoint": {
+        "hostname": "web-1"
+      },
+      "is_remote": true,
+      "message": "Failed password for invalid user admin from 10.0.0.1 port 22 ssh2 from 203.0.113.9 port 4251 ssh2",
+      "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
+        "product": {
+          "name": "OpenSSH",
+          "vendor_name": "OpenBSD"
+        },
+        "version": "1.9.0"
+      },
+      "service": {
+        "name": "sshd"
+      },
+      "severity": "Informational",
+      "severity_id": 1,
+      "src_endpoint": {
+        "ip": "203.0.113.9",
+        "port": 4251
+      },
+      "status_detail": "no such user",
+      "status_id": 2,
+      "time": "2025-12-31T03:00:07Z",
+      "type_name": "Authentication: Logon",
+      "type_uid": 300201,
+      "unmapped": {
+        "facility": 4,
+        "procid": "817",
+        "severity": 6
+      },
+      "user": {
+        "name": "admin from 10.0.0.1 port 22 ssh2"
+      }
+    }
+  }
+]
