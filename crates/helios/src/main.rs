@@ -2,6 +2,7 @@ mod agent;
 mod bench;
 mod pack;
 mod proposal;
+mod rule;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -32,6 +33,8 @@ enum Command {
     Bench(bench::Bench),
     /// Work with packs: a source's mappings and the samples that test them.
     Pack(pack::PackArgs),
+    /// Work with detection rules: read Sigma rules against packs.
+    Rule(rule::RuleArgs),
     /// Read and decide what agents have proposed to a running Helios.
     Proposal(proposal::ProposalArgs),
     /// See what a running Helios's own agents are and have done, and ask
@@ -140,6 +143,7 @@ fn main() -> Result<()> {
     // out is tried in a process that has started nothing else.
     let command = match cli.command {
         Command::Pack(args) => return pack::run(args),
+        Command::Rule(args) => return rule::run(args),
         other => other,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -152,7 +156,7 @@ fn main() -> Result<()> {
             Command::Bench(args) => bench::run(args).await,
             Command::Proposal(args) => proposal::run(args).await,
             Command::Agent(args) => agent::run(args).await,
-            Command::Pack(_) => unreachable!("run above"),
+            Command::Pack(_) | Command::Rule(_) => unreachable!("run above"),
         }
     })
 }

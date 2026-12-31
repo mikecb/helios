@@ -21,6 +21,7 @@ helios-query = { path = "crates/helios-query" }
 helios-ingest = { path = "crates/helios-ingest" }
 helios-server = { path = "crates/helios-server" }
 helios-agents = { path = "crates/helios-agents" }
+helios-detect = { path = "crates/helios-detect" }
 
 anyhow = "1"
 # The official SDK for the Claude API. Only its client for the API itself.
@@ -39,11 +40,14 @@ futures = "0.3"
 iceberg = "0.11"
 iceberg-catalog-sql = "0.11"
 iceberg-datafusion = "0.11"
+ipnet = "2"
 libc = "0.2"
 parquet = "58"
+regex = "1"
 reqwest = { version = "0.12", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+serde_yaml_ng = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio"] }
 tempfile = "3"
 thiserror = "2"

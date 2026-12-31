@@ -1,0 +1,27 @@
+title: A console sign-in succeeded without a second factor
+id: 1a73f8ae-272e-4673-84b6-a6356221a69b
+status: test
+description: >
+  A user signed in to the AWS console with a password alone. A sign-in
+  through a role says the same of itself whatever the identity provider
+  asked for, so those are left out.
+tags:
+  - attack.initial_access
+  - attack.t1078.004
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    eventSource: signin.amazonaws.com
+    eventName: ConsoleLogin
+    responseElements.ConsoleLogin: Success
+    additionalEventData.MFAUsed: 'No'
+  filter_federated:
+    userIdentity.type:
+      - AssumedRole
+      - FederatedUser
+  condition: selection and not 1 of filter_*
+falsepositives:
+  - Users who have not yet been made to enrol a second factor
+level: medium

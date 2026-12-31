@@ -1,0 +1,21 @@
+title: An SSH client was cut off for trying too many times
+id: 0b80a819-a562-4cd8-bf7f-8c2481571f15
+status: test
+description: >
+  sshd ends a connection that has used up its authentication attempts. One
+  client doing so now and then has too many keys in its agent; many doing so
+  are guessing passwords.
+tags:
+  - attack.credential_access
+  - attack.t1110
+logsource:
+  product: linux
+  service: sshd
+detection:
+  keywords:
+    - 'maximum authentication attempts exceeded'
+    - 'Too many authentication failures'
+  condition: keywords
+falsepositives:
+  - A person whose SSH agent offers more keys than the server allows attempts
+level: low

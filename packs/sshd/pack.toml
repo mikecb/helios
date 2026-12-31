@@ -12,3 +12,8 @@ personal = ["user.name", "src_endpoint.ip"]
 index = ["user.name", "src_endpoint.ip"]
 # OpenSSH 9.8 and later log a session from a process of its own.
 syslog_app = ["sshd", "sshd-session"]
+
+# The log sources a Sigma rule names that are this dataset. A rule with no
+# field, only strings to look for, is run on the line as it came.
+[dataset.sigma]
+logsource = [{ product = "linux", service = "sshd" }, { product = "linux", service = "auth" }]

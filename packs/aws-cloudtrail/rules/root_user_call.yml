@@ -1,0 +1,26 @@
+title: The root user of an AWS account made a call
+id: a2b77bde-643a-41ee-84f8-a493a5784dc3
+status: test
+description: >
+  The root user called an API or signed in. Root cannot be limited by any
+  policy and is meant for the few tasks nothing else can do, so each use is
+  worth a look. Calls a service makes in root's name are left out.
+tags:
+  - attack.privilege_escalation
+  - attack.t1078.004
+logsource:
+  product: helios
+  service: aws.cloudtrail
+detection:
+  as_actor:
+    actor.user.type: Root
+  as_user:
+    class_uid: 3002
+    user.type: Root
+    status_id: 1
+  filter_service:
+    actor.invoked_by|exists: true
+  condition: (as_actor or as_user) and not filter_service
+falsepositives:
+  - The tasks only root can do, such as closing the account or changing its support plan
+level: medium

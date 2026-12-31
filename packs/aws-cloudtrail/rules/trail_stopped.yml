@@ -1,0 +1,27 @@
+title: A CloudTrail trail was stopped, deleted or narrowed
+id: 7c863d05-0542-4ba5-8e1b-67d40d4d947e
+status: test
+description: >
+  A call that makes a trail record less: stopping it, deleting it, or
+  changing where it writes or which events it keeps. It is what someone does
+  first who does not want the rest recorded.
+tags:
+  - attack.defense_evasion
+  - attack.t1562.008
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    eventSource: cloudtrail.amazonaws.com
+    eventName:
+      - StopLogging
+      - DeleteTrail
+      - UpdateTrail
+      - PutEventSelectors
+  refused:
+    errorCode|exists: true
+  condition: selection and not refused
+falsepositives:
+  - The people who run the account's logging changing it on purpose
+level: high

@@ -1,4 +1,5 @@
-//! `helios pack`: checking a pack's mappings against its samples.
+//! `helios pack`: checking a pack's mappings against its samples, and its
+//! rules against their cases.
 
 use std::path::PathBuf;
 
@@ -15,7 +16,8 @@ pub struct PackArgs {
 
 #[derive(Subcommand)]
 enum PackCommand {
-    /// Compile each pack's mappings and run them over its sample records.
+    /// Compile each pack's mappings and run them over its sample records,
+    /// and run each of its rules over the rule's own cases.
     Test(Test),
     /// Time each mapping on one core, over its own samples.
     Measure(Measure),
@@ -157,6 +159,7 @@ fn measure(args: Measure) -> Result<()> {
 fn test(args: Test) -> Result<()> {
     let mut failed = 0;
     let mut samples = 0;
+    let (mut rules, mut rules_failed) = (0, 0);
     for dir in &args.packs {
         let pack = Pack::load(dir)?;
         println!("{} {} (OCSF {})", pack.name, pack.version, pack.ocsf);
@@ -197,10 +200,36 @@ fn test(args: Test) -> Result<()> {
                 }
             }
         }
+        let kept = helios_detect::pack::load(&pack).map_err(|why| anyhow!(why))?;
+        if !kept.is_empty() {
+            println!("  rules: {}", kept.len());
+        }
+        for result in helios_detect::pack::test(&pack, &kept) {
+            rules += 1;
+            let verdict = if result.passed() { "ok" } else { "FAILED" };
+            let on: Vec<&str> = result.runs_on.iter().map(|(name, _)| &name[..]).collect();
+            println!(
+                "    {verdict}  {}: {} ({}, {} cases)",
+                result.file,
+                result.title,
+                if on.is_empty() {
+                    "no dataset".to_string()
+                } else {
+                    on.join(" ")
+                },
+                result.cases
+            );
+            for failure in &result.failures {
+                println!("        {failure}");
+            }
+            if !result.passed() {
+                rules_failed += 1;
+            }
+        }
     }
-    if failed > 0 {
-        bail!("{failed} of {samples} samples failed");
+    if failed > 0 || rules_failed > 0 {
+        bail!("{failed} of {samples} samples and {rules_failed} of {rules} rules failed");
     }
-    println!("{samples} samples passed");
+    println!("{samples} samples and {rules} rules passed");
     Ok(())
 }

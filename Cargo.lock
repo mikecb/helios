@@ -2792,6 +2792,7 @@ dependencies = [
  "bytes",
  "clap",
  "helios-agents",
+ "helios-detect",
  "helios-map",
  "helios-server",
  "libc",
@@ -2811,6 +2812,23 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "helios-detect"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "base64 0.22.1",
+ "chrono",
+ "helios-map",
+ "helios-types",
+ "ipnet",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
 ]
 
 [[package]]

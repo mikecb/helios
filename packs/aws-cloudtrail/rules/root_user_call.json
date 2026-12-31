@@ -1,0 +1,139 @@
+[
+  {
+    "name": "root deletes a trail",
+    "record": {
+      "awsRegion": "us-east-1",
+      "eventCategory": "Management",
+      "eventName": "DeleteTrail",
+      "eventSource": "cloudtrail.amazonaws.com",
+      "eventTime": "2025-12-31T03:01:00Z",
+      "eventType": "AwsApiCall",
+      "eventVersion": "1.09",
+      "recipientAccountId": "111122223333",
+      "requestParameters": {
+        "name": "management"
+      },
+      "responseElements": null,
+      "sourceIPAddress": "198.51.100.77",
+      "userAgent": "aws-cli/2.22.0",
+      "userIdentity": {
+        "accountId": "111122223333",
+        "arn": "arn:aws:iam::111122223333:root",
+        "principalId": "111122223333",
+        "type": "Root"
+      }
+    },
+    "fires": true
+  },
+  {
+    "name": "root signs in to the console",
+    "record": {
+      "additionalEventData": {
+        "MFAUsed": "Yes"
+      },
+      "awsRegion": "us-east-1",
+      "eventCategory": "Management",
+      "eventName": "ConsoleLogin",
+      "eventSource": "signin.amazonaws.com",
+      "eventTime": "2025-12-31T03:01:00Z",
+      "eventType": "AwsConsoleSignIn",
+      "eventVersion": "1.09",
+      "recipientAccountId": "111122223333",
+      "requestParameters": null,
+      "responseElements": {
+        "ConsoleLogin": "Success"
+      },
+      "sourceIPAddress": "198.51.100.77",
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+      "userIdentity": {
+        "accountId": "111122223333",
+        "arn": "arn:aws:iam::111122223333:root",
+        "principalId": "111122223333",
+        "type": "Root"
+      }
+    },
+    "fires": true
+  },
+  {
+    "name": "a sign-in as root that fails",
+    "record": {
+      "additionalEventData": {
+        "MFAUsed": "No"
+      },
+      "awsRegion": "us-east-1",
+      "errorMessage": "Failed authentication",
+      "eventCategory": "Management",
+      "eventName": "ConsoleLogin",
+      "eventSource": "signin.amazonaws.com",
+      "eventTime": "2025-12-31T03:01:00Z",
+      "eventType": "AwsConsoleSignIn",
+      "eventVersion": "1.09",
+      "recipientAccountId": "111122223333",
+      "requestParameters": null,
+      "responseElements": {
+        "ConsoleLogin": "Failure"
+      },
+      "sourceIPAddress": "198.51.100.77",
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+      "userIdentity": {
+        "accountId": "111122223333",
+        "arn": "arn:aws:iam::111122223333:root",
+        "principalId": "111122223333",
+        "type": "Root"
+      }
+    },
+    "fires": false
+  },
+  {
+    "name": "a user makes a call",
+    "record": {
+      "awsRegion": "us-east-1",
+      "eventCategory": "Management",
+      "eventName": "ListUsers",
+      "eventSource": "iam.amazonaws.com",
+      "eventTime": "2025-12-31T03:01:00Z",
+      "eventType": "AwsApiCall",
+      "eventVersion": "1.09",
+      "recipientAccountId": "111122223333",
+      "requestParameters": null,
+      "responseElements": null,
+      "sourceIPAddress": "198.51.100.77",
+      "userAgent": "aws-cli/2.22.0",
+      "userIdentity": {
+        "accountId": "111122223333",
+        "arn": "arn:aws:iam::111122223333:user/jo",
+        "principalId": "AIDAEXAMPLEJO0000001",
+        "type": "IAMUser",
+        "userName": "jo"
+      }
+    },
+    "fires": false
+  },
+  {
+    "name": "a service acts in root's name",
+    "record": {
+      "awsRegion": "us-east-1",
+      "eventCategory": "Management",
+      "eventName": "GenerateDataKey",
+      "eventSource": "kms.amazonaws.com",
+      "eventTime": "2025-12-31T03:01:00Z",
+      "eventType": "AwsApiCall",
+      "eventVersion": "1.09",
+      "recipientAccountId": "111122223333",
+      "requestParameters": {
+        "keyId": "alias/aws/s3"
+      },
+      "responseElements": null,
+      "sourceIPAddress": "s3.amazonaws.com",
+      "userAgent": "s3.amazonaws.com",
+      "userIdentity": {
+        "accountId": "111122223333",
+        "arn": "arn:aws:iam::111122223333:root",
+        "principalId": "111122223333",
+        "type": "Root",
+        "invokedBy": "s3.amazonaws.com"
+      }
+    },
+    "fires": false
+  }
+]
