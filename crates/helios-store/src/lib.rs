@@ -22,7 +22,8 @@ use arrow::datatypes::SchemaRef;
 use iceberg::Catalog;
 use iceberg::table::Table;
 
-pub use batch::{TimeBounds, build_batch};
+pub use batch::build_batch;
+pub use helios_types::TimeBounds;
 
 /// The Arrow schema of the events table, without opening a store.
 pub fn events_schema() -> Result<SchemaRef> {

@@ -11,8 +11,9 @@ It sits below [Horae](https://github.com/mikecb/horae), which explains and proje
 and beside [Nomos](https://github.com/mikecb/nomos), which says what exists and what
 is permitted.
 
-The design is in [DESIGN.md](DESIGN.md). Of its nine steps the first is built: a
-single-node log store.
+The design is in [DESIGN.md](DESIGN.md). Of its nine steps the first is built, a
+single-node log store, and the second is under way: mappings from a source's
+records to OCSF events exist and are tested, and are not yet run on what arrives.
 
 ## What runs today
 
@@ -84,6 +85,26 @@ HTTP request must carry it (`Authorization: Bearer`, or `Splunk` as collector
 clients send). It refuses to listen beyond the machine without a token unless
 `--allow-unauthenticated` is given. Syslog has no authentication and no TLS yet.
 
+### Mappings
+
+A source is described by a **pack**: for each of its datasets a mapping, written in
+[VRL](https://vrl.dev), from the source's records to
+[OCSF](https://schema.ocsf.io) events, and sample records with the event each must
+become. The first is [packs/sshd](packs/sshd). To check one, and to see what a
+mapping makes of each sample:
+
+```bash
+./target/release/helios pack test packs/sshd --show
+```
+
+A mapping takes what it understands from the record and Helios keeps the rest, so a
+field nobody mapped is never lost; a mapping that fails on a record costs that
+record its class and nothing else. [packs/README.md](packs/README.md) is how to
+write one.
+
+`helios serve` does not use packs yet: records still land as phase 1 stored them.
+That is the next piece.
+
 ### What it does not do yet
 
 - Files are never compacted and snapshots never expired, so a store that runs for
@@ -114,7 +135,8 @@ The compiler is pinned in `rust-toolchain.toml`, so a checkout and CI build with
 same one; `rustup` fetches it on first use.
 
 Everything that reads bytes from outside (the parsers, the syslog and HTTP framing,
-the write-ahead log's reader, `json_get`) is also fuzzed, briefly on each pull
+the write-ahead log's reader, `json_get`, and the records a mapping is run on) is
+also fuzzed, briefly on each pull
 request and for longer every night. [fuzz/README.md](fuzz/README.md) says what each
 target checks and how to run one:
 
@@ -175,6 +197,12 @@ builder or the flush; not yet profiled), not by the machine.
 - **Restart.** 70 ms after a clean stop. After `kill -9` with 800,000 acknowledged
   records not yet in the table (208 MB of log), 0.7 s, with every record present
   once.
+
+- **Mapping.** `helios pack measure packs/sshd` maps about 70,000 records a second on one
+  core: syslog lines of about a hundred bytes, each tried against up to six regular
+  expressions, parsed, mapped to OCSF and built into columns. Parsing the same
+  lines alone is over a million a second, so mapping is by far the dearest thing
+  done to a record. It divides across cores. DESIGN 5.2 has where the time goes.
 
 Not measured: real logs, syslog at a rate, a run of hours (so nothing is known
 about many small files or a long history of snapshots), and reads from a cold disk.

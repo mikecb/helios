@@ -1,0 +1,203 @@
+# Packs
+
+A pack is what Helios needs to understand one source: for each of its datasets, a
+mapping from the source's records to OCSF events, and sample records that test
+the mapping. (Later a pack also carries the source's derivations, detections and
+baselines; DESIGN 4.)
+
+```text
+sshd/
+  pack.toml          what it is, and the datasets it defines
+  sshd.vrl           a dataset's mapping
+  samples/sshd.json  records of that dataset, and the event each must become
+```
+
+## pack.toml
+
+```toml
+name = "sshd"
+version = "1"
+description = "OpenSSH server: logins, failed logins and sessions, from syslog"
+ocsf = "1.9.0"
+
+[[dataset]]
+name = "sshd"
+format = "syslog"
+mapping = "sshd.vrl"
+personal = ["user.name", "src_endpoint.ip"]
+```
+
+| Field | Meaning |
+|---|---|
+| `ocsf` | The version of OCSF the datasets are mapped to. Helios holds 1.9.0 |
+| `dataset.name` | The dataset: 1 to 64 of `a-z 0-9 _ . -` |
+| `dataset.format` | How its records are read, `json`, `syslog` or `text`, where that is not as they arrive. A syslog line sent over HTTP is still a syslog line |
+| `dataset.mapping` | The mapping, a file in the pack |
+| `dataset.personal` | The columns that identify a person (DESIGN 14). Each must be one the mapping fills |
+
+## A mapping
+
+A mapping is a [VRL](https://vrl.dev) program that turns one record into one
+event. It starts with an event that holds only `.record`, the fields the parser
+found, and writes OCSF attributes beside it:
+
+```coffee
+.class_uid = 3002
+.activity_id = 1
+.user.name = del(.record.user)
+.src_endpoint.ip = del(.record.ip)
+```
+
+**Take what you understand with `del`.** Whatever is still in `.record` when the
+program ends was not placed, and Helios keeps it in the event's `unmapped`. A
+mapping says nothing about the fields it has no use for, and none is lost.
+
+`.record` is the object itself for a JSON record, and for syslog the parts of the
+message: `host`, `app`, `procid`, `msgid`, `structured_data`, `message`,
+`facility` and `severity`. For text nobody has parsed it is empty, and the program
+reads `%raw`.
+
+Beside the event, to read:
+
+| | |
+|---|---|
+| `%raw` | The record as it was received |
+| `%dataset`, `%source`, `%format` | Where it is filed, who sent it, how it was read |
+| `%received_at` | When Helios received it |
+| `%time` | The record's own time, where the parser found one, else null |
+
+### What Helios fills in
+
+The program must set `class_uid`. Helios then sets what follows from it:
+`class_name`, `category_uid`, `category_name`, `type_uid`, the OCSF version in
+`metadata.version`, and `raw_data`, the record itself. It sets `activity_id` and
+`severity_id` to 0, unknown, where the program did not, and gives
+`activity_name`, `type_name` and `severity` their names from the numbers unless
+the program gave its own, as it must for 99, "Other".
+
+`time` is the program's `.time` if it set one, as a timestamp or as OCSF's
+milliseconds since the epoch; else the time the parser found; else the time
+received. A time more than 400 days before the record was received or a day
+after it is not believed: the time received is used and the event's error says
+so.
+
+### Columns
+
+A dataset's table has a column for each OCSF attribute its mapping assigns, typed
+as OCSF types it and nested as OCSF nests it, and no others. The columns are read
+from the program when it is compiled, so there is no list to keep in step. Assign
+attributes by name: `.device = some_object` leaves Helios unable to know which
+attributes will be there, and it says so.
+
+Written to an attribute that is not in OCSF, or that has no column, a value is
+kept in `unmapped` under `_unplaced`. So is a value of the wrong type, and that
+one is also an error on the event: `wrong type for src_endpoint.port`. Text is
+not turned into a number for you; a number is written as text where OCSF has
+text.
+
+### When it goes wrong
+
+Nothing a mapping does can lose a record.
+
+| What happens | What is stored |
+|---|---|
+| The program fails, or calls `abort` | A Base Event holding the record as parsed in `unmapped`, with the reason in its error |
+| No `class_uid`, or one that is not a class | A Base Event with what the program wrote, and the reason |
+| The record could not be parsed | Whatever the program makes of `%raw`, with the parser's reason |
+
+### What a mapping may not do
+
+A mapping shapes one record, and the record was written by whoever is being
+watched. It cannot reach the network, the environment or the host: those functions
+are not built in. Beyond that:
+
+- **No clock and no dice**: `now`, `uuid_v4`, `uuid_v7`, `random_*`, and the three
+  parsers that take a missing year from today, `parse_syslog`,
+  `parse_linux_authorization` and `parse_klog`. The same record must always become
+  the same event, or replaying history proves nothing. Helios's own syslog parser
+  has read the line already, and takes the year from when it was received.
+- **No Grok**: `parse_grok`, `parse_groks`. They match by backtracking, which a
+  chosen input can hold for minutes. `parse_regex` runs in time proportional to
+  its input and does the same work.
+- **No decompression**: `decode_gzip`, `decode_zlib`, `decode_zstd`,
+  `decode_snappy`, `decode_lz4`. A few bytes become gigabytes.
+- **Nothing that nests as deep as its input**: `parse_xml`, `parse_ruby_hash`,
+  `unflatten`, and `set`. Each goes as deep into the stack as a record tells it to,
+  and a stack that overflows takes the process with it. `parse_json`, `parse_yaml`
+  and `parse_cbor` stop at a depth and are there to use. For `set` with a path you
+  can write out, write the assignment.
+- **No `log`.** A mapping writes events, not the server's log.
+
+And three bounds on a run, each of which costs the record its mapping and nothing
+else:
+
+- **50,000 steps.** A program has no loop that is not over its record; `sshd.vrl`
+  takes about a hundred.
+- **One second.** Steps do not measure time. A loop that copies what it has built
+  so far on each turn, as `list = push(list, x)` does, is quadratic in the record,
+  and on a record with ten thousand elements that is seconds. Prefer `map_values`
+  and `filter`, which do not copy.
+- **160 levels** of nesting in what the program leaves.
+
+A time written with no zone is read as UTC.
+
+Write patterns for input an adversary chose. `sshd.vrl` has an example: a login
+name is whatever the client sent, so a client that logs in as
+`root from 10.0.0.1 port 22` is hoping to be read as coming from that address.
+
+None of this makes it safe to compile a mapping nobody has read. VRL's compiler
+takes seconds over a long chain of operators and overflows its stack on deep
+nesting, and a program can be written to fill memory. So a mapping is compiled and
+tested by `helios pack test`, in a process of its own, before a person approves
+it, and the server loads only what has been approved.
+
+## Samples
+
+`samples/<dataset>.json` is a list. Each entry is a record as it would arrive and
+the whole event it must become:
+
+```json
+{
+  "name": "a wrong password for a user that does not exist",
+  "record": "<38>Dec 31 03:00:03 web-1 sshd[814]: Failed password for invalid user admin from 203.0.113.9 port 4243 ssh2",
+  "event": {
+    "class_uid": 3002,
+    "class_name": "Authentication",
+    "activity_id": 1,
+    "status_id": 2,
+    "status_detail": "no such user",
+    "user": { "name": "admin" },
+    "...": "and every other column that is not null"
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | What the sample is there to show |
+| `record` | Text, or for a JSON record the JSON itself |
+| `event` | The event as stored and read back: every column that is not null, `unmapped` as the JSON it holds, and no `raw_data` |
+| `error` | The event's error, where there should be one |
+| `format`, `source`, `received_at` | Where they matter. A sample is taken as received at 2026-01-01T00:00:00Z unless it says |
+
+The event is compared whole. That is the point: a change to a mapping then shows
+as a change to events, which is what a person approving it should read.
+
+To write samples, give each its `name` and `record` and let Helios fill in the
+rest, then read what it wrote:
+
+```bash
+helios pack test packs/sshd --bless
+```
+
+To check a pack, as CI does for every pack here:
+
+```bash
+helios pack test packs/sshd
+```
+
+To see what a mapping costs on one core:
+
+```bash
+helios pack measure packs/sshd
+```

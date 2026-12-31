@@ -16,8 +16,16 @@ for a panic, a hang, or a broken promise.
 | `http_lines` | A JSON Lines request body | The records are the body's lines, in order, with only blank ones left out |
 | `http_collector` | A Splunk collector request body | Each event is an object, and is exactly the bytes sent for it. A body that is not all events yields none |
 | `events` | Records of any format, received at any time | Each becomes one row. The row holds the bytes that arrived. Its time is near the time received |
+| `map_records` | Records, run through the `sshd` mapping or through one that hands whatever a record holds to columns of every type | Each becomes one row that fits its table, in a class OCSF has, with a time near the time received and the record kept beside it. The same records are the same rows |
 
 Not fuzzed: SQL, which is DataFusion's parser and planner and has its own.
+
+A mapping's own text is not fuzzed, and that is a decision and not an omission.
+VRL's compiler was not written for hostile programs: a chain of a few hundred
+operators takes it seconds, since its time grows with the cube of the chain, and
+deep nesting overflows its stack. So a mapping nobody has approved is compiled and
+tested in a process of its own (`helios pack test`), which can be given limits and
+killed, and the server compiles only what a person has approved (DESIGN 5.2).
 
 ## Running
 
@@ -64,6 +72,16 @@ fuzzer.
   order as the index, the source type and the host.
 - A record whose time received lay outside the calendar could not be made into a
   row, which would have stopped everything behind it.
+
+And what writing the mapper's target found before the fuzzer ran, by trying VRL's
+functions against the inputs a target would make:
+
+- Four functions (`parse_xml`, `parse_ruby_hash`, `unflatten`, and `set` with a
+  path from the record) go as deep into the stack as their input is nested, which
+  ends the process. They are not offered to mappings.
+- A value nested deeper than the stack ended the process when it was written out
+  or freed. What a program leaves is now measured before anything walks it.
+- VRL reads a time with no zone in the zone of the machine. Mappings are given UTC.
 
 ## Adding a target
 

@@ -1,0 +1,15 @@
+<38>Dec 31 02:59:58 web-1 sshd[812]: Accepted password for jo from 10.0.0.5 port 51234 ssh2
+<38>Dec 31 03:00:01 web-1 sshd[813]: Accepted publickey for deploy from 10.0.0.9 port 40022 ssh2: ED25519 SHA256:Zx3kq0u1yXc0n5cB9mJfS2m0r1cQwE7tYh8uI6oP4aA
+<38>Dec 31 03:00:02 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2
+<38>Dec 31 03:00:03 web-1 sshd[814]: Failed password for invalid user admin from 203.0.113.9 port 4243 ssh2
+<38>Dec 31 03:00:03 web-1 sshd[814]: Invalid user admin from 203.0.113.9 port 4243
+<35>Dec 31 03:00:04 web-1 sshd[814]: error: maximum authentication attempts exceeded for invalid user admin from 203.0.113.9 port 4243 ssh2 [preauth]
+<38>Dec 31 03:00:05 web-1 sshd[815]: Connection closed by authenticating user root 2001:db8::bad port 55010 [preauth]
+<38>Dec 31 03:14:15 web-1 sshd[812]: Disconnected from user jo 10.0.0.5 port 51234
+<86>Dec 31 02:59:58 web-1 sshd[812]: pam_unix(sshd:session): session opened for user jo(uid=1000) by (uid=0)
+<86>Dec 31 03:14:15 web-1 sshd[812]: pam_unix(sshd:session): session closed for user jo
+<38>1 2025-12-31T04:00:00.250+01:00 web-2 sshd 990 - - Accepted password for jo from 10.0.0.5 port 51300 ssh2
+<38>Dec 31 02:00:00 web-1 sshd[700]: Server listening on 0.0.0.0 port 22.
+<38>Dec 31 03:00:06 web-1 sshd[816]: Invalid user root from 10.0.0.1 port 22 from 203.0.113.9 port 4250
+Accepted password for jo from 10.0.0.5 port 51234 ssh2
+<38>Dec 31 03:00:07 web-1 sshd[817]: Failed password for invalid user admin from 10.0.0.1 port 22 ssh2 from 203.0.113.9 port 4251 ssh2

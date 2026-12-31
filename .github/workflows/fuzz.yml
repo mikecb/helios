@@ -6,6 +6,7 @@ on:
     paths:
       - crates/**
       - fuzz/**
+      - packs/**
       - Cargo.lock
       - .github/workflows/fuzz.yml
   # A longer one every night, which is where most of the searching happens.

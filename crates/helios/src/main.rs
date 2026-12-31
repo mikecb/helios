@@ -1,4 +1,5 @@
 mod bench;
+mod pack;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -27,6 +28,8 @@ enum Command {
     Query(Query),
     /// Load a running Helios with made-up records and measure it.
     Bench(bench::Bench),
+    /// Work with packs: a source's mappings and the samples that test them.
+    Pack(pack::PackArgs),
 }
 
 #[derive(Args)]
@@ -95,6 +98,7 @@ fn main() -> Result<()> {
             Command::Serve(args) => serve(args).await,
             Command::Query(args) => query(args).await,
             Command::Bench(args) => bench::run(args).await,
+            Command::Pack(args) => pack::run(args),
         }
     })
 }

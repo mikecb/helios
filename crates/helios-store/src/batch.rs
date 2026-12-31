@@ -9,28 +9,7 @@ use arrow::array::{
 use arrow::compute::{SortColumn, cast, concat_batches, lexsort_to_indices, take_record_batch};
 use arrow::datatypes::{DataType, SchemaRef, TimeUnit, TimestampMicrosecondType};
 use helios_parse::Parsed;
-use helios_types::Record;
-
-/// How far a record's own time may be from the time it was received and still
-/// be used. Outside that, the time received is used and the reason recorded.
-///
-/// The table is partitioned by the hour of event time, so without a bound one
-/// sender could create a partition, and a file, for every hour it cared to name.
-#[derive(Debug, Clone, Copy)]
-pub struct TimeBounds {
-    pub max_age_micros: i64,
-    pub max_ahead_micros: i64,
-}
-
-impl Default for TimeBounds {
-    fn default() -> Self {
-        const DAY: i64 = 86_400_000_000;
-        Self {
-            max_age_micros: 400 * DAY,
-            max_ahead_micros: DAY,
-        }
-    }
-}
+use helios_types::{Record, TIME_OUT_OF_RANGE, TimeBounds};
 
 /// Builds one batch in the events table's schema. `records` and `parsed` run in
 /// step.
@@ -56,23 +35,13 @@ pub fn build_batch(
 
     for (r, p) in records.iter().zip(parsed) {
         let mut why = p.error.clone();
-        let event_time = match p.time {
-            Some(t)
-                if t >= r.received_at.saturating_sub(bounds.max_age_micros)
-                    && t <= r.received_at.saturating_add(bounds.max_ahead_micros) =>
-            {
-                t
-            }
-            Some(_) => {
-                let note = "event time out of range; time received used";
-                why = Some(match why {
-                    Some(w) => format!("{w}; {note}"),
-                    None => note.to_string(),
-                });
-                r.received_at
-            }
-            None => r.received_at,
-        };
+        let (event_time, set_aside) = bounds.event_time(p.time, r.received_at);
+        if set_aside {
+            why = Some(match why {
+                Some(w) => format!("{w}; {TIME_OUT_OF_RANGE}"),
+                None => TIME_OUT_OF_RANGE.to_string(),
+            });
+        }
         time.push(event_time);
         received_at.push(r.received_at);
         dataset.append_value(&r.dataset);

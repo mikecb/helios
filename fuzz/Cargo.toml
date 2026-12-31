@@ -13,6 +13,7 @@ cargo-fuzz = true
 
 [dependencies]
 helios-ingest = { path = "../crates/helios-ingest" }
+helios-map = { path = "../crates/helios-map" }
 helios-parse = { path = "../crates/helios-parse" }
 helios-store = { path = "../crates/helios-store" }
 helios-types = { path = "../crates/helios-types" }
@@ -93,6 +94,13 @@ bench = false
 [[bin]]
 name = "events"
 path = "fuzz_targets/events.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "map_records"
+path = "fuzz_targets/map_records.rs"
 test = false
 doc = false
 bench = false

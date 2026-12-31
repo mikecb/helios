@@ -1,0 +1,23 @@
+[package]
+name = "helios-map"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+helios-ocsf.workspace = true
+helios-parse.workspace = true
+helios-types.workspace = true
+anyhow.workspace = true
+arrow.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+# Without the functions that reach the network, the environment or the host:
+# a mapping shapes one record and can do nothing else.
+vrl = { version = "0.41", default-features = false, features = ["compiler", "stdlib-base"] }
+
+[dev-dependencies]
+tempfile.workspace = true

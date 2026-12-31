@@ -24,6 +24,15 @@ impl Format {
         }
     }
 
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "json" => Some(Format::Json),
+            "syslog" => Some(Format::Syslog),
+            "text" => Some(Format::Text),
+            _ => None,
+        }
+    }
+
     pub fn as_u8(self) -> u8 {
         match self {
             Format::Json => 1,
@@ -109,5 +118,47 @@ mod tests {
             assert_eq!(Format::from_u8(f.as_u8()), Some(f));
         }
         assert_eq!(Format::from_u8(0), None);
+    }
+}
+
+/// How far a record's own time may be from the time it was received and still
+/// be used. Outside that, the time received is used and the reason recorded.
+///
+/// Tables are partitioned by the hour of event time, so without a bound one
+/// sender could create a partition, and a file, for every hour it cared to name.
+#[derive(Debug, Clone, Copy)]
+pub struct TimeBounds {
+    pub max_age_micros: i64,
+    pub max_ahead_micros: i64,
+}
+
+/// What is recorded beside an event whose own time was not believed.
+pub const TIME_OUT_OF_RANGE: &str = "event time out of range; time received used";
+
+impl Default for TimeBounds {
+    fn default() -> Self {
+        const DAY: i64 = 86_400_000_000;
+        Self {
+            max_age_micros: 400 * DAY,
+            max_ahead_micros: DAY,
+        }
+    }
+}
+
+impl TimeBounds {
+    /// The time to file an event under: the time it claims, if it claims one
+    /// within the bounds, and otherwise the time it was received. The second
+    /// value says whether a claimed time was set aside.
+    pub fn event_time(&self, claimed: Option<i64>, received_at: i64) -> (i64, bool) {
+        match claimed {
+            Some(t)
+                if t >= received_at.saturating_sub(self.max_age_micros)
+                    && t <= received_at.saturating_add(self.max_ahead_micros) =>
+            {
+                (t, false)
+            }
+            Some(_) => (received_at, true),
+            None => (received_at, false),
+        }
     }
 }

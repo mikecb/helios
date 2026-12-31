@@ -12,6 +12,8 @@ repository = "https://github.com/mikecb/helios"
 
 [workspace.dependencies]
 helios-types = { path = "crates/helios-types" }
+helios-ocsf = { path = "crates/helios-ocsf" }
+helios-map = { path = "crates/helios-map" }
 helios-wal = { path = "crates/helios-wal" }
 helios-parse = { path = "crates/helios-parse" }
 helios-store = { path = "crates/helios-store" }
@@ -40,6 +42,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio"] }
 tempfile = "3"
 thiserror = "2"
+toml = "1"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
