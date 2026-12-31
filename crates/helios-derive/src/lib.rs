@@ -7,7 +7,7 @@
 //! dataset of their own, which rules, people and other derivations read as
 //! they read any other.
 //!
-//! So far: the aggregate, the span, and what appears and what goes silent.
+//! Every kind of DESIGN 6.1 but the interaction, which is the graph's.
 
 pub mod aggregate;
 pub mod define;
@@ -15,6 +15,7 @@ pub mod derivation;
 pub mod engine;
 pub mod ordered;
 pub mod pack;
+pub mod rate;
 mod read;
 pub mod rules;
 

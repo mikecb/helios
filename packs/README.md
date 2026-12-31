@@ -740,12 +740,102 @@ learn: 7d
 |---|---|---|
 | `appeared` | The first event of a key not seen before | How long a key is remembered since its last event, up to `90d`. One not seen for longer appears again |
 | `silent` | A key that has sent nothing for `within`, open; and its return, closing it under the same id, with the silence as its length | How long a silence must be |
+| `departed` | A key whose events came far faster or far slower than is usual for it, open; and its coming back, closing it under the same id | What the rate is counted over: a bucket, from `1m` to `1d` |
 
 `learn`, for what appears, is how long after the first event read nothing is
 told of, everything being new to what has only begun to look: as long as
 `within` unless said. `after`, for what goes silent, is how many events a key
 must have sent for its silence to be one: 2 unless said. Something silent for
 thirty times `within` is forgotten, and never returns.
+
+#### A rate that departed
+
+```yaml
+kind: state_change
+change: departed
+dataset: sshd.failures_departed
+reads: sshd
+where:
+  failed_login: { class_uid: 3002, activity_id: 1, status_id: 2 }
+  condition: failed_login
+key:
+  host: dst_endpoint.hostname
+within: 1h
+learn: 1d
+```
+
+No one number of failed logins an hour is too many: a bastion has thousands
+and a build host has none. This judges each key against itself. Its events are
+counted in buckets `within` long, and each bucket, once it is over, is held
+against what that key has had **in that hour of the week**. Three buckets in a
+row further out than `beyond` times the spread, the same way, are a departure:
+told of then, open, with `.record.outcome` `above` or `below`; and told of
+again, closed, when three in a row have been back inside. That is Horae's rule
+for a sustained departure, and Horae's numbers: `beyond` is 4 unless said, and
+`learn`, how long a key is watched before anything is judged, is `1d`.
+
+`emit` is given what it was a departure from:
+
+| `.record.` | Is |
+|---|---|
+| `outcome` | `above` or `below` |
+| `count` | How many events the buckets outside had between them |
+| `rate.usual` | How many events a bucket was expected to have, when it began |
+| `rate.spread` | The spread it was judged by |
+| `rate.furthest` | The bucket furthest from usual: how many events it had |
+| `rate.buckets` | How many buckets were outside |
+| `rate.per` | `within`, as written |
+| `rate.settled` | True where it ended by staying, and not by coming back |
+| `start`, `end` | The beginning of the first bucket outside, and the end of the last |
+
+What to know about it:
+
+- **A bucket with nothing in it is a bucket.** A key that stops is `below`,
+  where what was usual for it was far enough from nothing. That is about
+  sixteen events a bucket: with fewer, nothing is within chance of usual, and
+  `silent` is the change to ask for.
+- **The spread is never less than chance.** It is the wider of what the key's
+  own past shows and the square root of what was expected, and never under 1:
+  three a bucket, every bucket, does not make four a departure.
+- **What is usual is learnt, and not from what is told of.** A bucket becomes
+  part of what is usual no further out than the edge it was judged by, and the
+  buckets of a burst are judged by what was usual before it began and not by
+  each other. So a burst does not make the next one ordinary. What is usual is
+  what about the last four weeks were.
+- **An hour of the week is on its own after two weeks.** Until a key has been
+  seen in that hour for two weeks, a bucket is held against every hour
+  together, so a key that is busy by day is told of on its first mornings.
+- **Something that begins to come round is told of for about three weeks**,
+  each time, before it is what that hour is: a job newly run every night, say.
+  A rule on the dataset decides what that is worth.
+- **A level that stays is settled after a week.** The departure is ended with
+  `rate.settled` true, what was usual is forgotten, and the key is learnt
+  again from there.
+- **It is told of late by design**: three buckets and the `wait`. For a burst
+  that should be told of in seconds, an aggregate with a bound is the kind.
+- **A key costs memory**: what is usual for each of the 168 hours of its week,
+  about 2 KB. `most` is 1,000 unless said and 20,000 at most; one more key than
+  that is left out and counted. A key that sends nothing for two weeks is
+  forgotten. `carry` and `measures` are not for it.
+- A departure is of one key against itself. Many unlike things departing
+  together, for one cause, is not found here: that is Horae's, which is sent
+  these (DESIGN 13.2).
+
+How far to trust it, measured on made-up series with a working day and a
+quiet weekend in them, six weeks each, the events arriving by chance about a
+rate (`cargo test -p helios-derive ordinary_weeks -- --nocapture`):
+
+| Events a bucket, off hours (five times that in working hours) | Ordinary weeks called a departure | An hour at ten times the rate found | At three times | At twice | An hour of nothing found |
+|---|---|---|---|---|---|
+| 0.05 | 0 in 60 series | 2% | 0% | 0% | 0% |
+| 0.5 | 0 in 60 | 62% | 0% | 0% | 0% |
+| 5 | 0 in 60 | 100% | 47% | 13% | 47% |
+| 50 | 0 in 60 | 100% | 100% | 93% | 98% |
+
+So it finds what is large against the key's own rate, says little of a key
+that hardly sends anything, and was not seen to cry wolf on series like
+these. Real series are not like these: they have holidays, deploys and
+retries in them, and nothing here has been run on any.
 
 ### Sequences
 

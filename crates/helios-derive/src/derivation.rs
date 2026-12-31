@@ -471,6 +471,9 @@ impl Derivation {
             };
             match self.definition.kind {
                 Kind::Aggregate => tellings.extend(state.add(&self.definition, seen)),
+                _ if self.definition.is_rate() => {
+                    state.rates.add(&self.definition, &mut state.counts, seen)
+                }
                 _ => state
                     .ordered
                     .push(&self.definition, &mut state.counts, seen, role(rows[at])),
@@ -484,6 +487,9 @@ impl Derivation {
     pub fn close(&self, state: &mut State, now: i64) -> Vec<Telling> {
         match self.definition.kind {
             Kind::Aggregate => state.close(&self.definition, now),
+            _ if self.definition.is_rate() => {
+                state.rates.close(&self.definition, &mut state.counts, now)
+            }
             _ => state
                 .ordered
                 .advance(&self.definition, &mut state.counts, now),
@@ -574,6 +580,18 @@ impl Derivation {
             }
             said.into()
         };
+        if let Some(rate) = &group.rate {
+            record.insert(
+                "rate".into(),
+                json!({
+                    "usual": rate.usual,
+                    "spread": rate.spread,
+                    "furthest": rate.furthest,
+                    "buckets": rate.buckets,
+                    "per": definition.within.to_string(),
+                }),
+            );
+        }
         if definition.kind == Kind::Sequence {
             let steps: serde_json::Map<String, Json> = definition
                 .steps

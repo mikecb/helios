@@ -512,8 +512,10 @@ or why they cannot:
 ```
 
 Selections, conditions with `1 of` and `all of`, wildcards, and the modifiers in
-common use are read. What is not read (correlations, placeholders, a modifier
-Helios does not know) is refused with the reason and never quietly dropped.
+common use are read, and a correlation in a pack is read as a derivation and a
+rule on it. What is not read (a correlation given on its own, placeholders, a
+modifier Helios does not know) is refused with the reason and never quietly
+dropped.
 [packs/README.md](packs/README.md#rules) has the whole of it.
 
 All the rules for a dataset are compiled into one matcher, so that a value is
@@ -686,11 +688,13 @@ Nothing catches those yet, and the list says so.
 
 A pack can say what its events add up to (DESIGN 6;
 [packs/README.md](packs/README.md#derivations) has the form). The `sshd` pack has
-five: one address that failed under five names or more in ten minutes; one
+six: one address that failed under five names or more in ten minutes; one
 account failed for five times or more from one address in five; a session,
 from the login to the disconnect; a login from an address the account has
-not used in thirty days; and, read from the second of those and the logins, a
-burst of failures followed by a login that worked. A rule may be written on
+not used in thirty days; read from the second of those and the logins, a
+burst of failures followed by a login that worked; and a host whose failed
+logins an hour left what is usual for that host at that hour of the week. A
+rule may be written on
 any of them, and a Sigma
 correlation among a pack's rules is read as one more: a count that is an
 event, and a rule on it. Each is an event in a table of its own, made as the
@@ -733,9 +737,12 @@ What to know about it:
 - A session or anything else that needs its events in order is told of `wait`
   after it happened, thirty seconds unless its derivation says: that long is
   waited for an earlier event still on its way.
-- Aggregates, spans, two state changes (appeared, and gone silent), sequences
-  and fusions are built. Running a derivation again over what is stored when it
-  changes is not, nor a rate that left its usual range.
+- Aggregates, spans, three state changes (appeared, gone silent, and a rate
+  that left what is usual for it), sequences and fusions are built. Running a
+  derivation again over what is stored when it changes is not.
+- A rate is judged against its own key's past and nothing else, three buckets
+  late, and has been measured only on made-up series
+  ([packs/README.md](packs/README.md#a-rate-that-departed) has the numbers).
 - A fusion's accounts are of one thing by having the same values in the same
   columns. Two logs that name a host differently are not fused until Helios
   knows they are one host (DESIGN 7).
@@ -764,8 +771,6 @@ What to know about it:
   there are no alerts or cases (DESIGN 9.5).
 - A detection that fires on everything writes a signal for everything. Nothing
   bounds it yet but the count in `helios detection list`.
-- Sigma's correlation rules are refused: they are to be read as derivations,
-  and are not yet (DESIGN 6).
 - Compaction merges files and does not sort across them. Rows stay in the order
   they were committed, which is nearly the order of their times.
 - A search for part of a word (`raw LIKE '%allor%'`) reads every row in the time
