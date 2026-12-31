@@ -1,0 +1,46 @@
+title: A password was guessed at, and then the login worked
+description: >
+  One address failed to log in to one account five times or more in five
+  minutes, and within half an hour of that the same address logged in to the
+  same account. Either the guessing found the password, or someone mistyped
+  theirs a great deal. The failures alone are what every host on the internet
+  sees all day; the login alone is a login. In this order they are a password
+  that gave.
+kind: sequence
+dataset: sshd.guessed_then_in
+reads: [sshd.password_guessed, sshd]
+# The burst as it is first told of, at its fifth failure: not five minutes on,
+# when its window has closed and the login is long past.
+takes: first
+key:
+  user: user.name
+  address: src_endpoint.ip
+within: 30m
+steps:
+  - name: guessed
+    in: sshd.password_guessed
+    where:
+      burst:
+        class_uid: 3002
+      condition: burst
+  - name: logged_in
+    in: sshd
+    where:
+      accepted:
+        class_uid: 3002
+        activity_id: 1
+        status_id: 1
+      condition: accepted
+carry:
+  host: dst_endpoint.hostname
+emit: |
+  .class_uid = 3002
+  .activity_id = 1
+  .status_id = 1
+  .severity_id = 4
+  .is_remote = true
+  .user.name = .record.key.user
+  .src_endpoint.ip = .record.key.address
+  .dst_endpoint.hostname = .record.steps.logged_in.host
+  .service.name = "sshd"
+  .message = "a login that followed a burst of failed ones, from the same address to the same account"

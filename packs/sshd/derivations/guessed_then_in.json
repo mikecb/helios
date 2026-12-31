@@ -1,0 +1,195 @@
+[
+  {
+    "title": "Five failures and then the login",
+    "records": [
+      {
+        "record": "<38>Dec 31 03:00:01 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:02 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:03 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:09 web-1 sshd[815]: Failed password for root from 203.0.113.9 port 4250 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:10 web-1 sshd[815]: Failed password for root from 203.0.113.9 port 4250 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:11 web-1 sshd[815]: Accepted password for root from 203.0.113.9 port 4250 ssh2"
+      }
+    ],
+    "emits": [
+      {
+        "class_uid": 3002,
+        "status_id": 1,
+        "severity_id": 4,
+        "user.name": "root",
+        "src_endpoint.ip": "203.0.113.9",
+        "dst_endpoint.hostname": "web-1",
+        "count": 2,
+        "start_time": "2025-12-31T03:00:10Z",
+        "end_time": "2025-12-31T03:00:11Z",
+        "helios.kind": "sequence",
+        "helios.level": 2,
+        "helios.revision": 1,
+        "helios.is_open": false
+      }
+    ]
+  },
+  {
+    "title": "The login in the same second as the fifth failure",
+    "records": [
+      {
+        "record": "<38>Dec 31 03:00:01 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:02 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:03 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:09 web-1 sshd[815]: Failed password for root from 203.0.113.9 port 4250 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:11 web-1 sshd[815]: Failed password for root from 203.0.113.9 port 4250 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:11 web-1 sshd[815]: Accepted password for root from 203.0.113.9 port 4250 ssh2"
+      }
+    ],
+    "emits": [
+      {
+        "user.name": "root",
+        "duration": 0
+      }
+    ]
+  },
+  {
+    "title": "The login first, and the failures after it",
+    "records": [
+      {
+        "record": "<38>Dec 31 03:00:00 web-1 sshd[813]: Accepted password for root from 203.0.113.9 port 4200 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:01 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:02 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:03 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:09 web-1 sshd[815]: Failed password for root from 203.0.113.9 port 4250 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:10 web-1 sshd[815]: Failed password for root from 203.0.113.9 port 4250 ssh2"
+      }
+    ],
+    "emits": []
+  },
+  {
+    "title": "Four failures and the login: no burst, so no sequence",
+    "records": [
+      {
+        "record": "<38>Dec 31 03:00:01 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:02 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:03 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:09 web-1 sshd[815]: Failed password for root from 203.0.113.9 port 4250 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:11 web-1 sshd[815]: Accepted password for root from 203.0.113.9 port 4250 ssh2"
+      }
+    ],
+    "emits": []
+  },
+  {
+    "title": "The failures from one address and the login from another",
+    "records": [
+      {
+        "record": "<38>Dec 31 03:00:01 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:02 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:03 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:09 web-1 sshd[815]: Failed password for root from 203.0.113.9 port 4250 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:10 web-1 sshd[815]: Failed password for root from 203.0.113.9 port 4250 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:11 web-1 sshd[900]: Accepted password for root from 192.0.2.10 port 5000 ssh2"
+      }
+    ],
+    "emits": []
+  },
+  {
+    "title": "The login three quarters of an hour after the burst",
+    "records": [
+      {
+        "record": "<38>Dec 31 03:00:01 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:02 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:03 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:09 web-1 sshd[815]: Failed password for root from 203.0.113.9 port 4250 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:10 web-1 sshd[815]: Failed password for root from 203.0.113.9 port 4250 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:45:11 web-1 sshd[815]: Accepted password for root from 203.0.113.9 port 4250 ssh2"
+      }
+    ],
+    "emits": []
+  },
+  {
+    "title": "Two logins after one burst are one event: the burst is used up by the first",
+    "records": [
+      {
+        "record": "<38>Dec 31 03:00:01 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:02 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:03 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:09 web-1 sshd[815]: Failed password for root from 203.0.113.9 port 4250 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:10 web-1 sshd[815]: Failed password for root from 203.0.113.9 port 4250 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:00:11 web-1 sshd[815]: Accepted password for root from 203.0.113.9 port 4250 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 03:02:00 web-1 sshd[816]: Accepted password for root from 203.0.113.9 port 4260 ssh2"
+      }
+    ],
+    "emits": [
+      {
+        "end_time": "2025-12-31T03:00:11Z"
+      }
+    ]
+  }
+]

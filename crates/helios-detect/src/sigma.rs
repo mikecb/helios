@@ -260,6 +260,8 @@ pub enum Counts {
     Values(String),
     /// How many of its rules fired.
     Rules,
+    /// Nothing: its rules fired one after another, in the order given.
+    InOrder,
 }
 
 /// A Sigma correlation: a count, over a span of time and for each of some
@@ -416,23 +418,32 @@ fn correlation(value: &Value, dataset: &str) -> Result<Correlation, String> {
                 "a {kind} counts no field's values, and its condition names one"
             ));
         }
-        ("temporal_ordered", _) => {
-            return Err(
-                "this correlation is of rules firing in a given order, which is a sequence. \
-                 Helios does not make those yet"
-                    .to_string(),
-            );
-        }
+        ("temporal_ordered", None) => Counts::InOrder,
         (other, _) => {
             return Err(format!(
                 "Helios does not read correlations of type {other:?}. It reads event_count, \
-                 value_count and temporal"
+                 value_count, temporal and temporal_ordered"
             ));
         }
     };
     match (&counts, condition.is_empty()) {
         // Rules that all fire: as many as there are, unless it says.
         (Counts::Rules, true) => condition.push(("gte".to_string(), rules.len() as f64)),
+        // In order, it is all of them or it is not the sequence.
+        (Counts::InOrder, true) => {}
+        (Counts::InOrder, false) => {
+            let all = condition.len() == 1
+                && matches!(condition[0].0.as_str(), "gte" | "eq")
+                && condition[0].1 == rules.len() as f64;
+            if !all {
+                return Err(format!(
+                    "rules in order are all of them in order: a condition here can only say \
+                     so, as gte or eq of {}",
+                    rules.len()
+                ));
+            }
+            condition.clear();
+        }
         (_, true) => return Err("the correlation has no condition on its count".to_string()),
         _ => {}
     }

@@ -214,6 +214,75 @@ correlation:
 }
 
 #[test]
+fn rules_in_order_are_a_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    // Signed in with a password alone, and then stopped the trail.
+    let rule = "
+title: A user signed in without a second factor and then stopped the trail
+correlation:
+  type: temporal_ordered
+  rules:
+    - console_login_without_mfa
+    - trail_stopped
+  group-by:
+    - userIdentity.arn
+  timespan: 1h
+level: critical
+";
+    let address = "198.51.100.77";
+    let pack = with(
+        dir.path(),
+        "signed_in_then_stopped",
+        rule,
+        json!([
+            { "name": "in that order", "fires": true, "records": [
+                sign_in(1, "jo", address), trail_stopped(9, "jo", address)] },
+            { "name": "received in the other order", "fires": true, "records": [
+                trail_stopped(9, "jo", address), sign_in(1, "jo", address)] },
+            { "name": "the other way about", "fires": false, "records": [
+                trail_stopped(1, "jo", address), sign_in(9, "jo", address)] },
+            { "name": "one each by two users", "fires": false, "records": [
+                sign_in(1, "jo", address), trail_stopped(9, "sam", address)] },
+            { "name": "the sign-in twice", "fires": false, "records": [
+                sign_in(1, "jo", address), sign_in(9, "jo", address)] },
+        ]),
+    );
+    let result = tried(&pack, "signed_in_then_stopped");
+    assert!(result.passed(), "{:#?}", result.failures);
+
+    let loaded = Pack::load(&pack).unwrap();
+    let derived = helios_derive::pack::load(&loaded).unwrap();
+    let (compiled, refused) = helios_derive::compile(
+        &helios_derive::pack::sources(&loaded, &derived),
+        &helios_derive::pack::mapped(&loaded),
+    );
+    assert!(refused.is_empty(), "{refused:#?}");
+    let records: Vec<helios_derive::pack::CaseRecord> = serde_json::from_value(json!([
+        sign_in(1, "jo", address),
+        trail_stopped(9, "jo", address)
+    ]))
+    .unwrap();
+    let made = helios_derive::pack::run(&loaded, &compiled, &records, None).unwrap();
+    let events =
+        helios_derive::pack::closed(&made, "aws-cloudtrail.signed_in_then_stopped").unwrap();
+    assert_eq!(events.len(), 1, "{events:#?}");
+    let event = &events[0];
+    assert_eq!(event["class_uid"], 2004);
+    assert_eq!(event["severity_id"], 5);
+    assert_eq!(event["count"], 2);
+    assert_eq!(event["duration"], 8 * 60 * 1000);
+    assert_eq!(
+        event["message"],
+        "A user signed in without a second factor and then stopped the trail: 2 rules fired, \
+         in order"
+    );
+    assert_eq!(
+        helios_derive::pack::at(event, "helios.kind").unwrap(),
+        "sequence"
+    );
+}
+
+#[test]
 fn what_of_a_correlation_is_not_read_is_refused_with_the_reason() {
     let refused = |correlation: &str| -> String {
         let dir = tempfile::tempdir().unwrap();
@@ -225,8 +294,11 @@ fn what_of_a_correlation_is_not_read_is_refused_with_the_reason() {
     let rest = "  rules: trail_stopped\n  group-by: sourceIPAddress\n  timespan: 1h\n";
     let count = "  condition:\n    gte: 2\n";
 
-    let why = refused(&format!("  type: temporal_ordered\n{rest}"));
-    assert!(why.contains("a sequence"), "{why}");
+    let why = refused(
+        "  type: temporal_ordered\n  rules: [trail_stopped, root_user_call]\n  \
+         group-by: sourceIPAddress\n  timespan: 1h\n  condition:\n    gte: 1\n",
+    );
+    assert!(why.contains("all of them in order"), "{why}");
     let why = refused(&format!(
         "  type: event_count\n{rest}{count}  aliases: {{}}\n"
     ));

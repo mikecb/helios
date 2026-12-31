@@ -25,7 +25,7 @@ fn pack_test_runs_a_pack_s_rules_over_their_cases() {
         .unwrap();
     let (out, err) = text(&output);
     assert!(output.status.success(), "{out}{err}");
-    assert!(out.contains("  rules: 4\n"), "{out}");
+    assert!(out.contains("  rules: 5\n"), "{out}");
     // One a Sigma correlation, read as a count and a rule on it.
     assert!(
         out.contains(
@@ -34,7 +34,7 @@ fn pack_test_runs_a_pack_s_rules_over_their_cases() {
         ),
         "{out}"
     );
-    assert!(out.contains("  derivations: 4\n"), "{out}");
+    assert!(out.contains("  derivations: 5\n"), "{out}");
     // One of them on what a derivation makes of several records.
     assert!(
         out.contains(
@@ -55,7 +55,8 @@ fn pack_test_runs_a_pack_s_rules_over_their_cases() {
     assert!(
         out.contains(
             "    caught  root_password_guessed: Passwords were guessed for root until one was \
-             right (7 records; root_login_accepted on 1, too_many_attempts on 2)"
+             right (7 records; password_guessed_then_login on 1, root_login_accepted on 1, \
+             too_many_attempts on 2)"
         ),
         "{out}"
     );
@@ -68,7 +69,7 @@ fn pack_test_runs_a_pack_s_rules_over_their_cases() {
         "{out}"
     );
     assert!(
-        out.ends_with("15 samples, 4 rules, 4 derivations and 3 planted attacks passed\n"),
+        out.ends_with("15 samples, 5 rules, 5 derivations and 3 planted attacks passed\n"),
         "{out}"
     );
 }

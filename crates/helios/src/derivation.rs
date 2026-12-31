@@ -80,6 +80,7 @@ pub async fn run(args: DerivationArgs) -> Result<()> {
                 let how_long = match text(&one["kind"]) {
                     "aggregate" => format!("every {within}"),
                     "span" => format!("for at most {within}"),
+                    "sequence" | "fusion" => format!("within {within}"),
                     _ => format!("over {within}"),
                 };
                 println!(

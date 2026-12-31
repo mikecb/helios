@@ -46,6 +46,9 @@ struct Input {
     picks: Option<usize>,
     starts: Option<usize>,
     ends: Option<usize>,
+    /// For a sequence: where each of its steps is in the matcher, for the
+    /// steps that events of this dataset can be.
+    steps: Vec<Option<usize>>,
     /// Rules in place of `where`: where each is in the matcher, and its
     /// number among the derivation's.
     counted: Vec<(usize, usize)>,
@@ -136,6 +139,14 @@ impl Derivation {
             let picks = asked("where", &definition.picks)?;
             let starts = asked("starts", &definition.starts)?;
             let ends = asked("ends", &definition.ends)?;
+            let mut steps = Vec::new();
+            for step in &definition.steps {
+                let here = step.dataset.as_ref().is_none_or(|of| of == dataset);
+                steps.push(match (&step.picks, here) {
+                    (Some(_), true) => asked(&format!("the step {}", step.name), &step.picks)?,
+                    _ => None,
+                });
+            }
             // Rules in place of `where`: those of them that are for this
             // dataset, each by its number among them all.
             let mut counted = Vec::new();
@@ -150,6 +161,16 @@ impl Derivation {
             }
             if !definition.counted.is_empty() && counted.is_empty() {
                 return Err(format!("none of the rules it counts is for {dataset}"));
+            }
+            // And in place of a step's `where`, in what was read from
+            // Sigma: the rules are the steps, in their order.
+            if definition.kind == Kind::Sequence && !definition.counted.is_empty() {
+                for (number, step) in steps.iter_mut().enumerate() {
+                    *step = counted
+                        .iter()
+                        .find(|(_, of)| *of == number)
+                        .map(|(at, _)| *at);
+                }
             }
             let matcher = (!matcher.is_empty()).then_some(matcher);
             let place = |what: &str, part: &str, path: &str| {
@@ -213,6 +234,7 @@ impl Derivation {
                 picks,
                 starts,
                 ends,
+                steps,
                 counted,
                 raw_column: found.described.raw_column.clone(),
                 key,
@@ -292,7 +314,12 @@ impl Derivation {
     /// Adds a batch of one dataset's events to the groups. Returns the
     /// groups that are now to be told of for the first time.
     pub fn take(&self, state: &mut State, dataset: &str, batch: &RecordBatch) -> Vec<Telling> {
-        let Some(input) = self.inputs.iter().find(|input| input.dataset == dataset) else {
+        let Some((source, input)) = self
+            .inputs
+            .iter()
+            .enumerate()
+            .find(|(_, input)| input.dataset == dataset)
+        else {
             return Vec::new();
         };
         state.counts.read += batch.num_rows() as u64;
@@ -318,15 +345,37 @@ impl Derivation {
             (None, false) => fired.keys().copied().collect(),
         };
         let (starts, ends) = (hit(input.starts), hit(input.ends));
+        let steps: Vec<Option<Vec<u32>>> = input.steps.iter().map(|at| hit(*at)).collect();
+        let among = |rows: &Option<Vec<u32>>, row: u32| {
+            rows.as_ref()
+                .is_some_and(|rows| rows.binary_search(&row).is_ok())
+        };
+        // Of a sequence, only what is one of its steps is anything to it.
+        let rows: Vec<u32> = match self.definition.kind {
+            Kind::Sequence => rows
+                .into_iter()
+                .filter(|row| steps.iter().any(|step| among(step, *row)))
+                .collect(),
+            _ => rows,
+        };
         state.counts.picked += rows.len() as u64;
         if rows.is_empty() {
             return Vec::new();
         }
         let role = |row: u32| {
-            let among = |rows: &Option<Vec<u32>>| {
-                rows.as_ref()
-                    .is_some_and(|rows| rows.binary_search(&row).is_ok())
-            };
+            if self.definition.kind == Kind::Sequence {
+                let mut which = 0u32;
+                for (at, step) in steps.iter().enumerate() {
+                    if among(step, row) {
+                        which |= 1 << at;
+                    }
+                }
+                return Role::Step {
+                    first: which.trailing_zeros() as u8,
+                    steps: which,
+                };
+            }
+            let among = |rows: &Option<Vec<u32>>| among(rows, row);
             match (among(&starts), among(&ends)) {
                 (true, _) => Role::Start,
                 (false, true) => Role::End,
@@ -418,14 +467,13 @@ impl Derivation {
                 logged: logged[at].unwrap_or(time),
                 measured: &measured,
                 carried: &carried,
+                source,
             };
             match self.definition.kind {
                 Kind::Aggregate => tellings.extend(state.add(&self.definition, seen)),
-                Kind::Span | Kind::StateChange => {
-                    state
-                        .ordered
-                        .push(&self.definition, &mut state.counts, seen, role(rows[at]))
-                }
+                _ => state
+                    .ordered
+                    .push(&self.definition, &mut state.counts, seen, role(rows[at])),
             }
         }
         tellings
@@ -436,11 +484,9 @@ impl Derivation {
     pub fn close(&self, state: &mut State, now: i64) -> Vec<Telling> {
         match self.definition.kind {
             Kind::Aggregate => state.close(&self.definition, now),
-            Kind::Span | Kind::StateChange => {
-                state
-                    .ordered
-                    .advance(&self.definition, &mut state.counts, now)
-            }
+            _ => state
+                .ordered
+                .advance(&self.definition, &mut state.counts, now),
         }
     }
 
@@ -518,6 +564,40 @@ impl Derivation {
         }
         if let Some(outcome) = &group.outcome {
             record.insert("outcome".into(), json!(outcome));
+        }
+        // One of the events it is made of: when, and what was carried.
+        let part = |part: &crate::aggregate::Part| -> Json {
+            let mut said = serde_json::Map::new();
+            said.insert("time".into(), json!(rfc3339(part.time)));
+            for (name, value) in definition.carry.keys().zip(&part.carried) {
+                said.insert(name.clone(), json!(value));
+            }
+            said.into()
+        };
+        if definition.kind == Kind::Sequence {
+            let steps: serde_json::Map<String, Json> = definition
+                .steps
+                .iter()
+                .zip(&group.steps)
+                .map(|(step, seen)| (step.name.clone(), part(seen)))
+                .collect();
+            record.insert("steps".into(), steps.into());
+        }
+        if definition.kind == Kind::Fusion {
+            let reads = definition.reads.all();
+            let sources: serde_json::Map<String, Json> = group
+                .sources
+                .iter()
+                .filter_map(|(at, seen)| Some((reads.get(*at)?.to_string(), part(seen))))
+                .collect();
+            let missing: Vec<&str> = reads
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| !group.sources.contains_key(at))
+                .map(|(_, dataset)| *dataset)
+                .collect();
+            record.insert("sources".into(), sources.into());
+            record.insert("missing".into(), json!(missing));
         }
         record.insert("open".into(), json!(telling.open));
         record
@@ -597,7 +677,7 @@ impl Derivation {
                 // in its window, anything else's between its first and last.
                 let (from, to) = match definition.kind {
                     Kind::Aggregate => (group.window, group.window + definition.within.0),
-                    Kind::Span | Kind::StateChange => (group.first, group.last),
+                    _ => (group.first, group.last),
                 };
                 let mut from = json!({
                     "datasets": definition.reads.all(),

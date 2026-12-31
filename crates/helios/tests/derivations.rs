@@ -235,7 +235,15 @@ async fn a_group_is_told_of_when_it_is_met_and_again_when_its_window_closes() {
         out.contains("running  sshd/root_from_several_addresses"),
         "{out}"
     );
-    assert!(out.contains("8 derivations, 8 running"), "{out}");
+    assert!(out.contains("running  sshd/guessed_then_in"), "{out}");
+    assert!(
+        out.contains(
+            "sequence of sshd.password_guessed, sshd by address and user, within 30m; \
+             kept as sshd.guessed_then_in (level 2)"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("9 derivations, 9 running"), "{out}");
 
     // What a derivation makes is not somewhere records are sent.
     let response = reqwest::Client::new()

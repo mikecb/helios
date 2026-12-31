@@ -475,8 +475,8 @@ and those become notices, each level a log of its own.
 
 ### 6.6 What is built
 
-The aggregate, the span and two state changes (appeared, and gone silent), and what
-every kind stands on: derivations in packs with records that test them, the engine
+The aggregate, the span, two state changes (appeared, and gone silent), the
+sequence and the fusion, and what every kind stands on: derivations in packs with records that test them, the engine
 that runs them as events arrive, their state kept across a restart, and their
 events in tables of their own. `packs/README.md` has the form
 as it is written; what follows is what was decided in building it.
@@ -516,11 +516,33 @@ as it is written; what follows is what was decided in building it.
 - **Told of early, then finally.** A group whose bound stays met once met is told
   of when it is, and again at the close, under one id: the id is a hash of the
   derivation, the key and the window, the revision is 1 then 2. What reads a
-  derived dataset is given only the final telling, and counts it at the time it
-  became final, not the time what it tells of began. A session from nine to five is
-  one of five o'clock's: the alternative is every reader waiting as long as the
-  longest thing it reads can last.
-- **Spans and state changes take their events in order.** Whether a disconnect ends
+  derived dataset is given each event once: the final telling unless it asks for
+  the first (`takes: first`), and counts it at the time it was told, not the time
+  what it tells of began. A session from nine to five is one of five o'clock's:
+  the alternative is every reader waiting as long as the longest thing it reads
+  can last. A reader that cannot wait for the end (a sequence of a burst and then
+  a login, where the burst's window closes minutes after the login) takes the
+  first, and has of an open event only what there was then. A telling's time is
+  by the events' own times and never the clock they were received by, so that a
+  reader puts it among those events where it happened.
+- **A sequence is found wherever its steps happened in order.** For each key, and
+  for each number of steps, one beginning is kept: of all the ways to have come
+  that far, the one that began last, which has the longest left to finish in. That
+  is enough to find a sequence whenever there is one within `within`, whatever
+  came between the steps and however often one was repeated, in memory that does
+  not grow with either; the unit tests and the fuzzer both hold it to trying every
+  way. A sequence is told of once, complete. One that was begun and never finished
+  is nothing, and is forgotten. Steps of one instant are taken in the order asked
+  for, since a log that keeps time to the second cannot say otherwise.
+- **A fusion does not stretch.** The first account of a key opens it and it takes
+  what comes within `within` of that, an hour at most: accounts are of one
+  occurrence by being about the same thing at nearly the same time, and a thing
+  that goes on happening is not one occurrence. What one source alone saw is an
+  event unless the derivation asks for more, and says which sources gave nothing.
+  The key is the same columns in every dataset read; fusing accounts that name
+  the thing differently (the proxy's host name, the firewall's address) needs
+  entity bindings, which are step 5's.
+- **Every kind but the aggregate takes its events in order.** Whether a disconnect ends
   a session depends on the login having been read first, so for these kinds an
   event waits until the records received are `wait` past it, and is taken in its
   turn; what is due with no event of its own (a span gone quiet, a key gone silent)
@@ -530,7 +552,9 @@ as it is written; what follows is what was decided in building it.
   first event and corrected if the order proves otherwise. Not built.
 - **A span ends four ways,** and says which: by an event, by going quiet, by
   reaching its longest (6.3's *unfinished*), or by another beginning for the same
-  key. A silence is a span of nothing: told of open when it begins, and closed
+  key. One begun twice in the same instant is begun once: an event's id is its
+  derivation, its key and when it began, so two of a key that began together
+  would be one id for two events. The fuzzer found that. A silence is a span of nothing: told of open when it begins, and closed
   under the same id when what was silent returns.
 - **What appears is not told of while learning.** For as long as a key is
   remembered, unless the derivation says, everything is new to what has only begun
@@ -936,8 +960,9 @@ count is first told of. `event_count`, `value_count` and `temporal` (how many of
 its rules fired) are read. The event is a Detection Finding. Its windows are an
 aggregate's, fixed and not sliding, which is the one place it means something a
 little other than Sigma does, and the pack's documentation says so.
-`temporal_ordered` waits for sequences; aliases, and a correlation of correlations,
-are refused with the reason.
+`temporal_ordered` is read as a sequence whose steps are its rules, which slides
+as Sigma's does; aliases, and a correlation of correlations, are refused with the
+reason.
 
 *Built in step 3, so far: reading and testing.* A rule is compiled for a dataset
 and run over a batch of its events as Arrow columns, which is what a record
@@ -1882,9 +1907,8 @@ Licence: MIT, as the siblings.
    aggregate, the span, and what appears and what goes silent; the engine that
    runs derivations on the way in and at any depth, their state kept across a
    restart, and their events in tables of their own; rules on what derivations
-   make (6.6); Sigma's correlations, but for the ordered kind (9.1). Next:
-   deriving again over what is stored; sequences and fusion; deviations; the
-   feeds.*
+   make (6.6); Sigma's correlations (9.1); sequences and fusion. Next: deriving
+   again over what is stored; deviations; the feeds.*
 5. **Entities and the graph.** Bindings, Nomos's `catalog` and `structure`,
    interactions, edge summaries, first-seen and neighbourhood queries. Counting
    baselines. Alerts and cases. The triage and tuning agents. Referrals to Horae.
@@ -1973,7 +1997,7 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | How much one OTLP request may become | 64 MiB written out, twice the largest body. A resource is sent once and written into every record under it, so a small request could otherwise be made into a very large one | 2026-12-31 |
 | What a rule is run on | The batch of Arrow columns a record becomes, which is also what a table gives back: one evaluator for what arrives and for replay (9.1, 9.6) | 2026-12-31 |
 | Where a Sigma rule reads a field | The column the pack names for it; else the record itself, by its path, where records are JSON; else the rule is refused for that dataset. A rule in OCSF's names says so by the product `helios`. A rule is never held to what a mapping happened to carry over (9.1) | 2026-12-31 |
-| What of Sigma is not read | Refused with the reason, never ignored: an unknown modifier, a placeholder, an ordered correlation, the old aggregations. A rule that loads and means something else is worse than one that does not load (9.1) | 2026-12-31 |
+| What of Sigma is not read | Refused with the reason, never ignored: an unknown modifier, a placeholder, the old aggregations. A rule that loads and means something else is worse than one that does not load (9.1) | 2026-12-31 |
 | A rule's tests | Records, not events: each is read and mapped as it would be, so a case tests the mapping and the rule together. One it fires on and one it does not are both required (9.1) | 2026-12-31 |
 | The matcher | One automaton for the strings of each field, a lookup for whole values, sets for patterns; the plain evaluator kept beside it as what it must agree with (9.1) | 2026-12-31 |
 | A key written twice in a record | Read both times by rules. Whoever writes a record cannot hide a value behind a second copy of its key (9.1) | 2026-12-31 |
@@ -1992,6 +2016,9 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Spans and order | Events for a span wait `wait` and are taken in the order they happened, so the same records give the same spans however they arrive. A span is told of that much later than it began (6.6) | 2026-12-31 |
 | A correlation's window | An aggregate's: fixed, beginning on a multiple of its length. Sigma's slides. A burst across a boundary is two counts (9.1) | 2026-12-31 |
 | What a correlation says of itself | Reaches the event as data. Nothing from a rule's text is written into the program that makes the event | 2026-12-31 |
+| Which telling a reader of derived events takes | One of them, so an event is counted once: the final unless it asks for the first. A telling's time is by the events' times, not the clock (6.6) | 2026-12-31 |
+| How a sequence is found | Wherever its steps happened in order within its time, by keeping for each key the latest beginning of each length. Checked against trying every way (6.6) | 2026-12-31 |
+| How long a fusion takes accounts | For `within` after the first, and no longer. Keys are columns; fusing by entity waits for bindings (6.6) | 2026-12-31 |
 | Rules on derived events | Asked of every telling, with no memory of having fired: a rule that should fire once names the telling (6.6) | 2026-12-31 |
 | A derivation's conditions | Sigma's, in the events' column names, compiled into the matcher rules use. Its `emit` is VRL. One language for both was the plan; asking a condition of every event a column at a time, and reading Sigma's correlations, were worth two (6.6) | 2026-12-31 |
 | An aggregate's windows | Tumbling, on multiples of their length. Order of arrival then does not matter, and a burst across an edge is split in two. Sliding windows come with the kinds that need order anyway (6.6) | 2026-12-31 |

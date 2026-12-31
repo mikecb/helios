@@ -1,8 +1,12 @@
-//! Spans and state changes take their events in the order they happened,
-//! whatever order they arrive in. So the same events give the same spans
-//! however they are shuffled and cut into batches, and with a stop and a
-//! start between two of them; a span told of as open is closed once; and
-//! every event read is in a span or counted as left out.
+//! Spans, state changes, sequences and fusions take their events in the
+//! order they happened, whatever order they arrive in. So the same events
+//! give the same spans however they are shuffled and cut into batches, and
+//! with a stop and a start between two of them; a span told of as open is
+//! closed once; and every event read is in a span or counted as left out.
+//!
+//! A sequence is found exactly where trying every way finds one. Every
+//! account a fusion takes is in one event, and none of them runs longer
+//! than it may.
 //!
 //! The derivation's own text is not fuzzed: its `emit` is a VRL program,
 //! and the README says why those are not.
@@ -53,7 +57,28 @@ enum Kind {
     Silent {
         after: u8,
     },
+    /// Two steps or three, each the events that do one thing.
+    Sequence {
+        three: bool,
+    },
+    /// Two datasets' accounts: what does an even thing is the one's.
+    Fusion {
+        both: bool,
+    },
 }
+
+impl Kind {
+    /// How many steps, of a sequence.
+    fn steps(&self) -> Option<usize> {
+        match self {
+            Kind::Sequence { three } => Some(2 + *three as usize),
+            _ => None,
+        }
+    }
+}
+
+/// The other dataset a fusion reads.
+const OTHER: &str = "fuzz.other";
 
 #[derive(Arbitrary, Debug)]
 struct Input {
@@ -138,36 +163,103 @@ fn engine(input: &Input) -> Engine {
             "state_change",
             format!("change: silent\nafter: {}\n", 1 + after % 3),
         ),
+        Kind::Sequence { .. } => {
+            let steps: String = (0..input.kind.steps().unwrap_or(0))
+                .map(|at| {
+                    format!(
+                        "  - name: s{at}\n    where:\n      is:\n        activity_id: {at}\n      \
+                         condition: is\n"
+                    )
+                })
+                .collect();
+            ("sequence", format!("steps:\n{steps}"))
+        }
+        Kind::Fusion { both: true } => ("fusion", "when:\n  sources:\n    gte: 2\n".to_string()),
+        Kind::Fusion { both: false } => ("fusion", String::new()),
+    };
+    let reads = match input.kind {
+        Kind::Fusion { .. } => format!("[fuzz, {OTHER}]"),
+        _ => "fuzz".to_string(),
     };
     let text = format!(
-        "title: Fuzzed\nkind: {kind}\ndataset: fuzz.made\nreads: fuzz\n\
+        "title: Fuzzed\nkind: {kind}\ndataset: fuzz.made\nreads: {reads}\n\
          where:\n  taken:\n    status_id: 2\n  condition: taken\n\
          key:\n  user: user.name\nwithin: {within}s\nwait: {wait}s\n{more}\
          emit: |\n  .class_uid = 3002\n  .activity_id = 1\n  .user.name = .record.key.user\n  \
          .status_detail = .record.outcome\n"
     );
-    let dataset = Dataset {
-        name: "fuzz".to_string(),
+    let dataset = |name: &str| Dataset {
+        name: name.to_string(),
         logsources: vec![Logsource {
             category: None,
             product: Some("helios".to_string()),
-            service: Some("fuzz".to_string()),
+            service: Some(name.to_string()),
         }],
         fields: BTreeMap::new(),
         columns: schema().fields().clone(),
         raw_column: "raw_data".to_string(),
         json: true,
     };
+    let readable = BTreeMap::from([
+        ("fuzz".to_string(), dataset("fuzz")),
+        (OTHER.to_string(), dataset(OTHER)),
+    ]);
     let sources = [Source {
         name: "fuzz/made".to_string(),
         text,
         ocsf: helios_ocsf::CURRENT.to_string(),
         definition: None,
     }];
-    let (compiled, refused) =
-        helios_derive::compile(&sources, &BTreeMap::from([("fuzz".to_string(), dataset)]));
+    let (compiled, refused) = helios_derive::compile(&sources, &readable);
     assert!(refused.is_empty(), "{refused:?}");
     Engine::new(compiled)
+}
+
+/// Gives the engine some events: all one dataset's, but for a fusion,
+/// where what does an odd thing is the other's account.
+fn take(engine: &mut Engine, kind: &Kind, events: &[Event]) -> Vec<Made> {
+    let bounds = TimeBounds::default();
+    if !matches!(kind, Kind::Fusion { .. }) {
+        return engine.take("fuzz", &batch(events), bounds);
+    }
+    let (one, other): (Vec<Event>, Vec<Event>) = events
+        .iter()
+        .cloned()
+        .partition(|event| event.does % 2 == 0);
+    let mut made = engine.take("fuzz", &batch(&one), bounds);
+    made.extend(engine.take(OTHER, &batch(&other), bounds));
+    made
+}
+
+/// Where the sequences of one user's events end and how long each took,
+/// in seconds, by trying every way: the events in the order they are
+/// taken, each sequence the first that can be finished and begun as late
+/// as it can be, and nothing used twice.
+fn sequences(events: &[&Event], steps: usize, within: i64) -> Vec<(i64, i64)> {
+    fn began(events: &[&Event], before: usize, step: usize, end: i64, within: i64) -> Option<i64> {
+        (0..before)
+            .filter(|at| events[*at].does as usize % 4 == step)
+            .filter_map(|at| match step {
+                0 => Some(events[at].at as i64),
+                _ => began(&events[..at], at, step - 1, end, within),
+            })
+            .filter(|began| end - began <= within)
+            .max()
+    }
+    let mut found = Vec::new();
+    let mut from = 0;
+    for last in 0..events.len() {
+        if events[last].does as usize % 4 != steps - 1 {
+            continue;
+        }
+        let end = events[last].at as i64;
+        let since = &events[from..last];
+        if let Some(began) = began(since, since.len(), steps - 2, end, within) {
+            found.push((end, end - began));
+            from = last + 1;
+        }
+    }
+    found
 }
 
 fn events(made: &[Made]) -> Vec<Value> {
@@ -201,7 +293,7 @@ fuzz_target!(|input: Input| {
     let mut sorted = all.to_vec();
     sorted.sort_by_key(|event| event.at);
     let mut whole = engine(&input);
-    let mut made = whole.take("fuzz", &batch(&sorted), bounds);
+    let mut made = take(&mut whole, &input.kind, &sorted);
     made.extend(whole.close(i64::MAX, bounds));
     let wanted = told(&made);
 
@@ -219,7 +311,13 @@ fuzz_target!(|input: Input| {
     for (id, event) in &closed {
         let revision = event["helios"]["revision"].as_i64().unwrap();
         match &input.kind {
-            Kind::Appeared { .. } => assert_eq!((revision, open.get(id)), (1, None)),
+            // Told of once, when it is all there.
+            Kind::Appeared { .. } | Kind::Sequence { .. } | Kind::Fusion { .. } => {
+                assert_eq!((revision, open.get(id)), (1, None));
+                if !matches!(input.kind, Kind::Appeared { .. }) {
+                    assert!(event["duration"].as_i64().unwrap() <= within / 1000);
+                }
+            }
             // A silence is told of when it begins, and a span when it does.
             _ => assert_eq!(revision, 1 + open.contains_key(id) as i64),
         }
@@ -230,7 +328,17 @@ fuzz_target!(|input: Input| {
         }
     }
     let counts = whole.running()[0].counts().clone();
-    let taken = all.iter().filter(|event| event.taken).count() as u64;
+    // To a sequence, only what is one of its steps is anything.
+    let is_step = |event: &Event| {
+        input
+            .kind
+            .steps()
+            .is_none_or(|steps| (event.does as usize % 4) < steps)
+    };
+    let taken = all
+        .iter()
+        .filter(|event| event.taken && is_step(event))
+        .count() as u64;
     assert_eq!(counts.read, all.len() as u64);
     assert_eq!(counts.picked, taken);
     assert_eq!((counts.failed, counts.late, counts.missed), (0, 0, 0));
@@ -243,6 +351,55 @@ fuzz_target!(|input: Input| {
         let in_spans: u64 = closed.values().map(|e| e["count"].as_u64().unwrap()).sum();
         let left_out = counts.without_key + counts.unmatched + counts.outside + counts.over;
         assert_eq!(in_spans + left_out, counts.picked);
+    }
+
+    if let Kind::Fusion { both } = input.kind {
+        assert!(open.is_empty());
+        assert_eq!(whole.running()[0].held(), 0);
+        if !both {
+            // Every account taken is in one event.
+            let fused: u64 = closed.values().map(|e| e["count"].as_u64().unwrap()).sum();
+            assert_eq!(fused + counts.without_key + counts.over, counts.picked);
+        }
+    }
+    if let Some(steps) = input.kind.steps() {
+        assert!(open.is_empty());
+        assert_eq!(whole.running()[0].held(), 0);
+        // Found exactly where trying every way finds them, for each user.
+        let mut found: Vec<(String, i64, i64)> = closed
+            .values()
+            .map(|event| {
+                assert_eq!(event["count"].as_u64(), Some(steps as u64));
+                let end = chrono::DateTime::parse_from_rfc3339(
+                    event["end_time"].as_str().expect("an end"),
+                )
+                .expect("a time")
+                .timestamp_micros();
+                (
+                    event["user"]["name"].as_str().expect("a user").to_string(),
+                    (end - START) / SECOND,
+                    event["duration"].as_i64().unwrap() / 1000,
+                )
+            })
+            .collect();
+        found.sort();
+        let mut wanted = Vec::new();
+        for user in 0..3 {
+            // In the order they are taken: by when, and of one instant the
+            // earlier step first.
+            let mut theirs: Vec<&Event> = sorted
+                .iter()
+                .filter(|e| e.taken && is_step(e) && e.user.map(|u| u % 3) == Some(user))
+                .collect();
+            theirs.sort_by_key(|event| (event.at, event.does % 4));
+            for (end, took) in sequences(&theirs, steps, within / SECOND) {
+                wanted.push((format!("user-{user}"), end, took));
+            }
+        }
+        wanted.sort();
+        if counts.over == 0 {
+            assert_eq!(found, wanted);
+        }
     }
 
     // In another order, a few at a time, with a stop and a start between
@@ -278,7 +435,7 @@ fuzz_target!(|input: Input| {
     let mut again = engine(&input);
     let mut made = Vec::new();
     for (at, events) in shuffled.chunks(1 + input.cut as usize % 8).enumerate() {
-        made.extend(again.take("fuzz", &batch(events), bounds));
+        made.extend(take(&mut again, &input.kind, events));
         if at == input.stop_after as usize % 8 {
             let kept = serde_json::to_vec(&again.keep()).expect("what is held is JSON");
             again = engine(&input);

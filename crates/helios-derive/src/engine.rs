@@ -8,6 +8,7 @@ use helios_types::TimeBounds;
 use serde::{Deserialize, Serialize};
 
 use crate::aggregate::{Counts, Kept, State, Telling};
+use crate::define::Takes;
 use crate::derivation::{Derivation, Readable};
 
 /// A derivation and where it stands.
@@ -32,6 +33,38 @@ impl Running {
 pub struct Made {
     pub dataset: String,
     pub batch: RecordBatch,
+}
+
+/// What is waiting to be read: a dataset's events, and for derived ones
+/// which telling of them they are.
+type Queue = VecDeque<(String, RecordBatch, Option<Told>)>;
+
+/// Which telling of an event one is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Told {
+    /// The first, of something still open.
+    Open,
+    /// The first and the last: of something told of once, when it is over.
+    Whole,
+    /// The last, of something told of before.
+    Ended,
+}
+
+impl Told {
+    fn of(telling: &Telling) -> Told {
+        match (telling.open, telling.group.told) {
+            (true, _) => Told::Open,
+            (false, 0 | 1) => Told::Whole,
+            (false, _) => Told::Ended,
+        }
+    }
+
+    fn is_for(self, takes: Takes) -> bool {
+        match takes {
+            Takes::Final => self != Told::Open,
+            Takes::First => self != Told::Ended,
+        }
+    }
 }
 
 /// A derivation that cannot run, and why.
@@ -233,7 +266,7 @@ impl Engine {
     /// made of it, and of those.
     pub fn take(&mut self, dataset: &str, batch: &RecordBatch, bounds: TimeBounds) -> Vec<Made> {
         let mut made = Vec::new();
-        let mut queue = VecDeque::from([(dataset.to_string(), batch.clone())]);
+        let mut queue = VecDeque::from([(dataset.to_string(), batch.clone(), None)]);
         self.run(&mut queue, bounds, &mut made);
         made
     }
@@ -242,7 +275,7 @@ impl Engine {
     /// received by. Returns the events that makes.
     pub fn close(&mut self, now: i64, bounds: TimeBounds) -> Vec<Made> {
         let mut made = Vec::new();
-        let mut queue = VecDeque::new();
+        let mut queue = Queue::new();
         for at in 0..self.running.len() {
             // What a lower level has just closed reaches this one first.
             self.run(&mut queue, bounds, &mut made);
@@ -254,18 +287,20 @@ impl Engine {
         made
     }
 
-    fn run(
-        &mut self,
-        queue: &mut VecDeque<(String, RecordBatch)>,
-        bounds: TimeBounds,
-        made: &mut Vec<Made>,
-    ) {
-        while let Some((dataset, batch)) = queue.pop_front() {
+    fn run(&mut self, queue: &mut Queue, bounds: TimeBounds, made: &mut Vec<Made>) {
+        while let Some((dataset, batch, told)) = queue.pop_front() {
             let Some(readers) = self.readers.get(&dataset).cloned() else {
                 continue;
             };
             for at in readers {
                 let running = &mut self.running[at];
+                // A derived event is one event however often it is told
+                // of, and is taken once: as it ends, or as it is first
+                // told of, whichever its reader asks for.
+                let takes = running.derivation.definition.takes;
+                if told.is_some_and(|told| !told.is_for(takes)) {
+                    continue;
+                }
                 let tellings = running
                     .derivation
                     .take(&mut running.state, &dataset, &batch);
@@ -283,21 +318,27 @@ impl Engine {
         tellings: &[Telling],
         bounds: TimeBounds,
         made: &mut Vec<Made>,
-        queue: &mut VecDeque<(String, RecordBatch)>,
+        queue: &mut Queue,
     ) {
         let running = &mut self.running[at];
         let dataset = &running.derivation.definition.dataset;
-        let (open, closed): (Vec<Telling>, Vec<Telling>) =
-            tellings.iter().cloned().partition(|telling| telling.open);
-        for (tellings, goes_on) in [(open, false), (closed, true)] {
+        let of = |told: Told| -> Vec<Telling> {
+            tellings
+                .iter()
+                .filter(|telling| Told::of(telling) == told)
+                .cloned()
+                .collect()
+        };
+        for told in [Told::Open, Told::Whole, Told::Ended] {
+            let tellings = of(told);
             match running
                 .derivation
                 .tell(&tellings, bounds, &mut running.state.counts)
             {
                 Ok(None) => {}
                 Ok(Some(batch)) => {
-                    if goes_on && self.readers.contains_key(dataset) {
-                        queue.push_back((dataset.clone(), batch.clone()));
+                    if self.readers.contains_key(dataset) {
+                        queue.push_back((dataset.clone(), batch.clone(), Some(told)));
                     }
                     made.push(Made {
                         dataset: dataset.clone(),
