@@ -587,6 +587,17 @@ seconds. So:
   contend and a table gains about one snapshot a minute.
 - The committer compacts small files into large ones (a few hundred MB), sorts,
   writes indexes, and expires old snapshots.
+- Compaction as built in step 2 works an hour at a time. An hour is taken once it
+  ended more than an hour ago and holds four or more files under 32 MB. Those
+  files are read in the order they were committed and written as one, and a
+  commit of the `replace` kind swaps them, with the new file taking the new
+  sequence number and every file carried over keeping its own. The same commit
+  rewrites the manifests it touched and every small one into few, so a table's
+  list of manifests shrinks with each compaction where it grew by one with each
+  flush. The rows are read and written while flushes go on; only the commit makes
+  a flush wait. What was written and not committed is, to cleanup, a file nothing
+  refers to. It does not yet sort across files, nor merge the large files of a
+  day into larger: both wait for a measured need.
 - A snapshot is kept for six hours after a newer one replaces it, which is how long
   a reader that began on it has to finish, and the newest two are kept whatever
   their age. A file that no kept snapshot names is then removed. Removal is the one
@@ -1373,8 +1384,13 @@ schema changes, Puffin files and the variant type. What it lacks bears on step 2
   keeps the pieces a caller would need for it private, on purpose: a table commit
   cannot be built outside it. What is public is enough to write the manifests, the
   manifest list and the new metadata by hand, and the SQL catalog's commit is one
-  compare-and-swap on a row whose layout Java and Python share. So Helios can
-  write it itself, beside the library, for this catalog.
+  compare-and-swap on a row whose layout Java and Python share. So Helios writes
+  it itself, beside the library, for this catalog (`helios-store/src/compact.rs`):
+  everything the commit names is written and synced first, and the row is changed
+  only if it still names the metadata the commit was built on. A table the library
+  that wrote it can read proves little, so CI builds one that has been appended
+  to, compacted, appended to and compacted again, and reads every snapshot of it
+  with PyIceberg (`interop/`). The code goes when the library has the commit.
 - **No commit of row-level deletes**, which erasure and retention by row would want.
 - **Its local storage does not sync.** Helios syncs the files of each commit itself
   before the WAL is trimmed. The catalog's row is durable before those files are,
@@ -1426,9 +1442,9 @@ Licence: MIT, as the siblings.
    in CEF, and intrusion detection) wait for lines from a real gateway; OTLP logs
    over HTTP and gRPC (5.1); expiring snapshots and removing what nothing refers
    to (8.1); stepping a table back from a commit that a power cut kept off the
-   disk (16). Next: compaction, which needs a commit Helios must write itself (16),
-   and indexes; then coverage; and last the MCP tools, proposals and the two
-   agents, which need all of it to act on.*
+   disk (16); compaction of an hour's small files, by a commit Helios writes
+   itself and PyIceberg checks (8.1, 16). Next: indexes; then coverage; and last
+   the MCP tools, proposals and the two agents, which need all of it to act on.*
 3. **Rules.** Sigma single-event rules, the combined matcher, signals, replay. The
    detection agent, and the corpus of planted attacks.
 4. **Derived events.** The operators; spans, aggregates and state changes first,
@@ -1506,6 +1522,7 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Samples nobody captured | A pack written from a format's documentation says so. Real records are the test, and the onboarding agent's first job on a source (12.1) | 2026-12-31 |
 | Reading committed files | Iceberg chooses the files and DataFusion's Parquet reader reads them, matching columns by name. Iceberg's Rust reader cannot read a file older than a column inside an object (8.1) | 2026-12-31 |
 | A commit that did not reach the disk | Found at start by checking each table's newest commit, and stepped back to the newest whole one for the log to replay. Only when the log holds what the dropped commit covered; otherwise the table is left as found, said to be damaged, and Helios starts all the same, since a SIEM that will not take records is worse than one with a table it cannot read (16) | 2026-12-31 |
+| Compaction | An hour at a time, once it has settled: its small files read in commit order and written as one, by a `replace` commit Helios writes itself, since the Rust library has none. Manifests are merged in the same commit. Checked in CI by PyIceberg reading every snapshot (8.1, 16) | 2026-12-31 |
 | Snapshots | Kept six hours after being replaced, and the newest two always. A reader has that long; a table's metadata stops growing (8.1) | 2026-12-31 |
 | Removing files | Only on certain knowledge: of a kind Helios writes, in the table's directory, over an hour old, named by nothing kept; and not at all unless every manifest was read and every file named is present (8.1) | 2026-12-31 |
 | An OTLP log record | One JSON record, with its resource and scope written into it, filed by the resource's `helios.dataset`. It costs a second parse and repeats the resource in every record, which columnar storage mostly takes back; in exchange a mapping, a query and a replay see OTLP as they see everything else. A path that skips the JSON waits for a measurement that says it is needed (5.1) | 2026-12-31 |
@@ -1573,12 +1590,12 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
    three fixes listed in 5.2 return.
 8. **Iceberg in Rust.** What its write path covers is answered in 16: appends, not
    compaction. So who writes the commit that replaces files, Helios or upstream?
-   *Proposed: Helios, beside the library, checked by reading the result with
-   another implementation; and offered upstream, to be dropped here when it lands.
-   Not yet built, and yours to overrule.* And does a commit a minute for each
+   *Helios, beside the library, checked in CI by reading the result with
+   PyIceberg; to be offered upstream and dropped here when it lands. Built that
+   way in step 2, and still yours to overrule.* And does a commit a minute for each
    table hold up over a year? *In part: with snapshots expired a table's metadata
-   file no longer grows, about 0.4 KB a snapshot kept plus 15 KB. But each commit
-   still adds a manifest, half a million a year, until compaction merges them.*
+   file no longer grows, about 0.4 KB a snapshot kept plus 15 KB, and compaction
+   folds each commit's manifest into a few. Not yet run for a year, or a week.*
 9. **Double reporting.** The rule by which Horae skips series Helios has judged
    (9.3) needs writing on both sides.
 10. **Which estate is the 20 TB one.** The homes are the first deployment and are

@@ -22,8 +22,8 @@ are acknowledged, and can be queried with SQL within a fraction of a second. A
 record whose dataset has a mapping becomes an [OCSF](https://schema.ocsf.io) event
 in a table of that dataset's own; the rest are kept as they came. About once a
 minute everything is committed to Apache Iceberg tables of Parquet files on local
-disk, with a SQLite catalog beside them. There is no index yet, no compaction, no
-rules and no graph.
+disk, with a SQLite catalog beside them, and the small files of each hour are
+merged once the hour has settled. There is no index yet, no rules and no graph.
 
 ```bash
 cargo build --release
@@ -121,8 +121,21 @@ could not.
 
 ### Keeping it small
 
-A table gains a snapshot with every flush. Every ten minutes Helios expires the
-snapshots that were replaced more than six hours ago (`--snapshot-hours`), always
+Every flush writes a file for each hour of event time it holds, so an hour of a
+busy table ends as sixty small files and a manifest for each commit. Every ten
+minutes Helios looks for hours that ended more than an hour ago and hold four or
+more files under 32 MB, reads those files in the order they were committed, writes
+their rows as one file, and commits the swap. The same commit folds the table's
+small manifests together. No row changes, and a query sees the same rows before
+and after. A late record for an hour already merged makes a new small file, which
+is merged in its turn. At most 1 GB is read each time, oldest hours first.
+
+Iceberg's Rust library has no commit that replaces files, so Helios writes that
+one itself from the library's own parts. CI reads every snapshot of a table that
+has been through it with [PyIceberg](https://py.iceberg.apache.org), a second
+implementation, to check it is a table anyone can read (`interop/`).
+
+A table gains a snapshot with every commit. Helios then expires the snapshots that were replaced more than six hours ago (`--snapshot-hours`), always
 keeping the newest two, and then removes the files nothing refers to any longer:
 old metadata, the manifest lists of expired snapshots, and data files left by a
 flush that failed. A reader that began on a snapshot, in Helios or in another
@@ -131,7 +144,7 @@ engine, has those six hours to finish.
 A file is removed only if it is of a kind Helios writes, lies in the table's own
 directory, is over an hour old and is named by nothing kept; and nothing is
 removed at all unless every manifest could be read and every file they name is
-where it is said to be. `GET /v1/stats` counts what went.
+where it is said to be. `GET /v1/stats` counts what was merged and what went.
 
 ### After a power cut
 
@@ -182,10 +195,8 @@ syslog in. A pack that does not load stops Helios starting, and says why.
 
 ### What it does not do yet
 
-- Files are never compacted, so a store that runs for months collects small data
-  files and one manifest for every commit. Snapshots are expired and the files
-  nothing refers to removed (below); merging files needs a commit Iceberg's Rust
-  library does not have yet.
+- Compaction merges files and does not sort across them. Rows stay in the order
+  they were committed, which is nearly the order of their times.
 - A search for a string reads every row in the time range. Indexes are step 2.
 - Records that arrived before their dataset had a pack are not made events
   afterwards.

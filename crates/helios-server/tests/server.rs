@@ -1412,6 +1412,104 @@ async fn snapshots_are_expired_while_helios_runs_and_nothing_queried_changes() {
     server.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn small_files_are_merged_while_helios_runs_and_nothing_queried_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = with_packs(dir.path());
+    // Only the newest snapshot is kept, so that what compaction replaced
+    // can be seen to go without waiting six hours.
+    config.retention.snapshots = Duration::ZERO;
+    config.retention.keep_snapshots = 1;
+    config.retention.unreferenced = Duration::ZERO;
+    let server = start(config.clone()).await.unwrap();
+    let client = Client::new(&server);
+    // The lines say when they were written, which is an hour long past; the
+    // records beside them are of now, an hour that has not ended.
+    let line = |n: u32| {
+        format!(
+            "<38>Dec 30 12:00:{n:02} web-1 sshd[77]: Failed password for root \
+             from 203.0.113.{n} port 4242 ssh2"
+        )
+    };
+    const FLUSHES: u32 = 6;
+    for n in 0..FLUSHES {
+        client.syslog(&server, &[&line(n)]).await;
+        client.lines("other", &[&format!(r#"{{"n":{n}}}"#)]).await;
+        client.wait_for_counts(n as i64 + 1, n as i64 + 1).await;
+        server.flush().await.unwrap();
+    }
+    let seen = || async {
+        client
+            .query(
+                "SELECT time, src_endpoint.ip AS what, status_id, \"user\".name AS who \
+                 FROM sshd ORDER BY time",
+            )
+            .await
+    };
+    let counted = || async {
+        client
+            .query("SELECT dataset, count(*) AS n FROM events GROUP BY dataset")
+            .await
+    };
+    let before = (seen().await, counted().await);
+    assert_eq!(before.0.len() as u32, FLUSHES);
+    let files = |table: &str| {
+        let data = dir.path().join(format!("warehouse/helios/{table}/data"));
+        let mut found = Vec::new();
+        let mut dirs = vec![data];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    dirs.push(entry.path());
+                } else {
+                    found.push(entry.path());
+                }
+            }
+        }
+        found.len() as u32
+    };
+    assert_eq!((files("sshd"), files("records")), (FLUSHES, FLUSHES));
+
+    // The settled hour of sshd is merged; the records of now are left.
+    let done = server.compact().await.unwrap();
+    assert_eq!(
+        (done.hours, done.files_in, done.files_out, done.rows),
+        (1, FLUSHES as usize, 1, u64::from(FLUSHES))
+    );
+    assert_eq!((seen().await, counted().await), before);
+    let stats = client.stats().await;
+    assert_eq!(stats["compacted_hours"], 1);
+    assert_eq!(stats["compacted_files_in"], FLUSHES);
+    assert_eq!(stats["compacted_files_out"], 1);
+    assert_eq!(stats["compaction_failures"], 0);
+    assert_eq!(server.compact().await.unwrap().hours, 0);
+
+    // The files it replaced go once no snapshot names them.
+    server.tidy().await.unwrap();
+    assert_eq!((files("sshd"), files("records")), (1, FLUSHES));
+    assert_eq!((seen().await, counted().await), before);
+
+    // More arrives for the same hour, and Helios starts again on it all.
+    client.syslog(&server, &[&line(FLUSHES)]).await;
+    client
+        .wait_for_counts(FLUSHES as i64 + 1, FLUSHES as i64)
+        .await;
+    server.shutdown().await.unwrap();
+    let server = start(config).await.unwrap();
+    let client = Client::new(&server);
+    client
+        .wait_for_counts(FLUSHES as i64 + 1, FLUSHES as i64)
+        .await;
+    let stats = client.stats().await;
+    assert_eq!(
+        (&stats["stepped_back"], &stats["damaged_tables"]),
+        (&0.into(), &0.into())
+    );
+    assert_eq!(client.count_in("sshd").await, i64::from(FLUSHES) + 1);
+    server.shutdown().await.unwrap();
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {

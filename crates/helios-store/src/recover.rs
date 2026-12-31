@@ -114,7 +114,7 @@ async fn not_whole(table: &Table) -> Option<String> {
 }
 
 /// The catalog's row for a table: the metadata file it names.
-struct CatalogRow {
+pub struct CatalogRow {
     db: PathBuf,
     catalog: String,
     namespace: String,
@@ -122,6 +122,15 @@ struct CatalogRow {
 }
 
 impl CatalogRow {
+    pub fn new(db: &Path, catalog: &str, ident: &TableIdent) -> Self {
+        Self {
+            db: db.to_path_buf(),
+            catalog: catalog.to_string(),
+            namespace: ident.namespace().join("."),
+            table: ident.name().to_string(),
+        }
+    }
+
     async fn connect(&self) -> Result<sqlx::SqliteConnection> {
         Ok(SqliteConnectOptions::new()
             .filename(&self.db)
@@ -143,16 +152,18 @@ impl CatalogRow {
         Ok(row.try_get(0)?)
     }
 
-    /// Points the row at `to` if it points at `from`.
-    async fn swap(&self, from: &str, to: &str) -> Result<()> {
+    /// Points the row at `to` if it points at `from`, and says which
+    /// metadata file came before, as the catalog itself does on a commit.
+    pub async fn swap(&self, from: &str, to: &str, previous: Option<&str>) -> Result<()> {
         let mut conn = self.connect().await?;
         let done = sqlx::query(
             "UPDATE iceberg_tables \
-             SET metadata_location = ?, previous_metadata_location = NULL \
+             SET metadata_location = ?, previous_metadata_location = ? \
              WHERE catalog_name = ? AND table_namespace = ? AND table_name = ? \
                AND metadata_location = ?",
         )
         .bind(to)
+        .bind(previous)
         .bind(&self.catalog)
         .bind(&self.namespace)
         .bind(&self.table)
@@ -220,12 +231,7 @@ pub async fn load(
     log: Option<&[u64]>,
 ) -> Result<Loaded> {
     let name = ident.name();
-    let row = CatalogRow {
-        db: db.to_path_buf(),
-        catalog: catalog_name.to_string(),
-        namespace: ident.namespace().join("."),
-        table: name.to_string(),
-    };
+    let row = CatalogRow::new(db, catalog_name, ident);
     let lost = row.location().await.context("reading the catalog")?;
     // What the commit that is not whole says it holds of the log, if that
     // much of it can be read.
@@ -278,7 +284,7 @@ pub async fn load(
     let mut at = lost.clone();
     let mut refused = format!("no earlier commit that is whole was found beside {lost}");
     for candidate in earlier(&lost)?.into_iter().take(TRIES) {
-        row.swap(&at, &candidate).await?;
+        row.swap(&at, &candidate, None).await?;
         at = candidate.clone();
         let Ok(table) = catalog.load_table(ident).await else {
             continue;
@@ -317,7 +323,7 @@ pub async fn load(
     }
     // Leave it exactly as it was found.
     if at != lost {
-        row.swap(&at, &lost).await?;
+        row.swap(&at, &lost, None).await?;
     }
     left(refused)
 }
