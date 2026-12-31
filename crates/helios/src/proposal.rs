@@ -48,9 +48,9 @@ struct Decision {
     note: String,
 }
 
-struct Client {
-    url: String,
-    token: Option<String>,
+pub(crate) struct Client {
+    pub(crate) url: String,
+    pub(crate) token: Option<String>,
 }
 
 impl Client {
@@ -75,12 +75,12 @@ impl Client {
         Ok(value)
     }
 
-    async fn get(&self, path: &str) -> Result<Value> {
+    pub(crate) async fn get(&self, path: &str) -> Result<Value> {
         self.send(reqwest::Client::new().get(format!("{}{path}", self.url)))
             .await
     }
 
-    async fn post(&self, path: &str, body: Value) -> Result<Value> {
+    pub(crate) async fn post(&self, path: &str, body: Value) -> Result<Value> {
         let request = reqwest::Client::new()
             .post(format!("{}{path}", self.url))
             .header("content-type", "application/json")
@@ -89,8 +89,22 @@ impl Client {
     }
 }
 
-fn text(value: &Value) -> &str {
+pub(crate) fn text(value: &Value) -> &str {
     value.as_str().unwrap_or("-")
+}
+
+/// Text that came from the estate or from a model, made fit to print: a
+/// terminal obeys the control characters it is sent.
+pub(crate) fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() && c != '\n' {
+                '\u{fffd}'
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 fn line(proposal: &Value) -> String {
@@ -149,15 +163,40 @@ async fn decide(client: &Client, decision: Decision, which: &str) -> Result<()> 
 /// the mapping itself.
 fn show(proposal: &Value) {
     println!("{}", line(proposal));
-    println!(
-        "pack {} version {}",
-        text(&proposal["pack"]),
-        text(&proposal["version"])
-    );
-    println!("\n{}", text(&proposal["why"]));
+    let said = &proposal["source"];
+    if said.is_object() {
+        println!(
+            "a description of the source {:?}",
+            plain(text(&said["untrusted_source"]))
+        );
+        println!("\n{}", text(&proposal["why"]));
+        println!("\nWhat the proposer says of it, which is not evidence:");
+        println!("  what it is:   {}", plain(text(&said["untrusted_what"])));
+        println!("  format:       {}", text(&said["format"]));
+        println!("  belongs in:   {}", text(&said["belongs_in"]));
+        println!("  expect a day: {}", said["expected_per_day"]);
+        let heard = &said["heard"];
+        println!(
+            "\nWhat Helios had heard of it: {} records since {}, {} in the last whole day, \
+             usually {} a day; it was {} and last heard at {}",
+            heard["records"],
+            text(&heard["first_heard"]),
+            heard["records_last_day"],
+            heard["usual_per_day"],
+            text(&heard["state"]),
+            text(&heard["last_heard"]),
+        );
+    } else {
+        println!(
+            "pack {} version {}",
+            text(&proposal["pack"]),
+            text(&proposal["version"])
+        );
+        println!("\n{}", text(&proposal["why"]));
+    }
     println!(
         "\nThe proposer's own words, which are not evidence:\n  {}",
-        text(&proposal["untrusted_rationale"]).replace('\n', "\n  ")
+        plain(text(&proposal["untrusted_rationale"])).replace('\n', "\n  ")
     );
     if let Some(by) = proposal["decided_by"].as_str() {
         println!(
@@ -227,6 +266,9 @@ fn show(proposal: &Value) {
         }
     }
     let files = &proposal["pack_files"];
+    if !files.is_object() {
+        return;
+    }
     println!("\n--- pack.toml\n{}", text(&files["pack.toml"]));
     println!("--- mapping.vrl\n{}", text(&files["mapping.vrl"]));
     println!(

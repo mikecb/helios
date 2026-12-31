@@ -24,7 +24,9 @@ in a table of that dataset's own; the rest are kept as they came. About once a
 minute everything is committed to Apache Iceberg tables of Parquet files on local
 disk, with a SQLite catalog beside them, and the small files of each hour are
 merged once the hour has settled. A search for one value in a column a pack has
-named opens only the files that could hold it. There are no rules yet and no graph.
+named opens only the files that could hold it. Agents can read all of it and
+propose mappings, and Helios can run two of its own. There are no rules yet and
+no graph.
 
 ```bash
 cargo build --release
@@ -228,13 +230,16 @@ the same token as the rest:
 | `sample_records` | The newest records of a dataset, exactly as they arrived |
 | `get_stats` | The counts of `/v1/stats` |
 | `propose_mapping` | Proposes a mapping for a dataset, and gives what trying it found |
+| `get_mapping` | The mapping a dataset goes by now: its manifest and its program |
+| `propose_source` | Proposes what a source is and how much to expect of it |
 | `list_proposals`, `get_proposal` | What has been proposed, and where each stands |
 
 ```json
 {"mcpServers": {"helios": {"type": "http", "url": "http://127.0.0.1:8760/mcp"}}}
 ```
 
-All but one read, and that one changes nothing by itself: see the next section.
+All but two read, and those two change nothing by themselves: see the next two
+sections.
 Each POST carries one JSON-RPC message and
 gets one JSON answer, with no session and nothing streamed, as Nomos serves its
 own tools.
@@ -309,6 +314,88 @@ Proposals are kept under `<data-dir>/proposals/`, each with its pack, the pack
 it was tried against and what the trial found. No tool decides one: deciding is
 at `POST /v1/proposals/{id}/accept` and `/reject`, with who decided written
 down as they gave it, since Helios does not yet know one caller from another.
+
+### Helios's own agents
+
+The tools above are for any agent. Helios can also run two of its own, which
+do the two jobs that otherwise wait for a person to notice them:
+
+| Agent | Started when | Proposes |
+|---|---|---|
+| `schema` | A dataset has had 50 records and has no mapping; or a mapping begins to leave records as Base Events that it used to place | A mapping, through `propose_mapping`, as above |
+| `onboarding` | A source has been heard for an hour, has sent 20 records, and nobody has said what it is | What the source is, its format, the dataset it belongs in and how many records a day to expect, through `propose_source` |
+
+They are off unless asked for, because a run sends what it reads of your logs
+to the Claude API and is paid for there:
+
+```sh
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+```
+
+```sh
+helios serve --data-dir ./data --packs ./packs --agents
+```
+
+Then every fifteen minutes Helios looks for such work and starts the one run
+that matters most, a failing mapping before a missing one before an unnamed
+source. Or ask for one:
+
+```sh
+helios agent run schema okta
+helios agent run onboarding syslog --source fw-01
+helios agent list
+helios agent show a000003             # every tool it called, what it sent and was told
+helios agent roles --instructions     # what each is told and may call
+```
+
+The schema agent is told how to write a mapping by [packs/README.md](packs/README.md)
+and the `sshd` mapping, word for word: what is wrong there is wrong in what it
+writes.
+
+An agent decides nothing. What it proposes is tried and waits like anybody's
+proposal, under its own name (`agent:schema`, `agent:onboarding`), and it has
+no tool that accepts one. What it can do is fixed in the program, not in its
+instructions:
+
+- Each role has a list of tools, compiled in. A call to any other is answered
+  by Helios without being run, whatever the model was talked into.
+- A run begins with Helios's own words and the name of one dataset. Records
+  reach the model only as the result of a tool it called, under `untrusted_…`;
+  a source's name, which its sender chooses, is given as a value of JSON under
+  `untrusted_source`.
+- A run is at most 40 turns and 30 minutes, one run at a time with ten
+  waiting at most, and Helios starts at most 12 a day by itself (`--agent-runs-a-day`). Whoever can send
+  records can invent datasets and sources, and so make work for an agent; the
+  cap is what that can cost. Runs a person asks for are not counted.
+- Every run is kept whole under `<data-dir>/agents/`: the task, each call with
+  its arguments and its answer, what the model said, and the tokens used.
+- Helios does not go back to the same dataset or source within a day of a run,
+  nor while a proposal for it waits.
+
+A description of a source is a proposal of the kind `source`. There is no
+program in it to try, so what Helios checks is that there is such a source, and
+it keeps what it had measured of the source beside what the agent says: an
+agent's figure for records a day is a claim, and the count beside it is not.
+Accepted descriptions are the table `sources`, which joins to `coverage`:
+
+```sql
+SELECT c.dataset, c.source, s.what, c.usual_per_day, s.expected_per_day
+FROM coverage c LEFT JOIN sources s ON c.dataset = s.dataset AND c.source = s.source
+WHERE c.state = 'silent'
+```
+
+The first description of a source takes nothing away, so it is of the tier
+`adds`; one that would replace a description already accepted is `changes` and
+waits for a person whatever Helios is told.
+
+The agents run on `claude-opus-5-6` at effort `high` unless told otherwise
+(`--agent-model`, `--agent-effort`); that model needs an organization with
+30-day data retention. A request the model declines on safety grounds is
+answered by the API's fallback model, and the run records which model
+answered. Helios runs the loop itself, in its own process, through the
+official SDK: every tool is Helios's own, and each call is checked against the
+role where it is run. What a model makes of these tools has been tried here
+only against a stand-in for the API (see below).
 
 ### Keeping it small
 
@@ -394,6 +481,15 @@ syslog in. A pack that does not load stops Helios starting, and says why.
   need a summary for each hour or day, asked first (DESIGN 8.2).
 - A proposal replaces a whole pack of one dataset. A pack that defines
   several is changed by hand.
+- The agents have been run only against a stand-in for the Claude API. How
+  good a mapping a model writes with these tools, and what a run costs, are
+  not measured: DESIGN 12.5's scenarios are not built.
+- The onboarding agent does not say who owns a source or which system Nomos
+  knows it as, since Helios is not yet connected to Nomos. Where it says a
+  source belongs in another dataset, that is advice: Helios cannot yet move
+  a source's records between datasets.
+- An agent's identity is a name Helios gives it. It acts for no principal, and
+  cannot be limited to what somebody may read, until there are people.
 - A decision is recorded with the name its maker gave and is not checked
   against anyone: whoever holds the token can accept. The rules about who may
   decide what (DESIGN 12.3) need people first.

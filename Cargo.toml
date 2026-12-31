@@ -20,8 +20,11 @@ helios-store = { path = "crates/helios-store" }
 helios-query = { path = "crates/helios-query" }
 helios-ingest = { path = "crates/helios-ingest" }
 helios-server = { path = "crates/helios-server" }
+helios-agents = { path = "crates/helios-agents" }
 
 anyhow = "1"
+# The official SDK for the Claude API. Only its client for the API itself.
+anthropic = { version = "0.5", default-features = false, features = ["rustls"] }
 arrow = "58"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["http2"] }

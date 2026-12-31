@@ -122,10 +122,11 @@ pub enum Tier {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Proposal {
     pub id: String,
-    /// What is proposed. Only `mapping`, so far.
+    /// What is proposed: `mapping`, or `source`, a description of a source.
     pub kind: String,
+    /// The dataset it is a mapping for, or the one the source is heard in.
     pub dataset: String,
-    /// The pack it would be, by name and version.
+    /// The pack it would be, by name and version. Empty for a source.
     pub pack: String,
     pub version: String,
     /// Who proposed it, as they named themselves.
@@ -146,6 +147,50 @@ pub struct Proposal {
     pub applied: Option<String>,
     /// What trying it found.
     pub trial: Option<Trial>,
+    /// For a source: what is said of it, and what Helios had measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Described>,
+}
+
+/// A source as a proposal describes it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Described {
+    /// The name the source sends under.
+    pub untrusted_source: String,
+    /// What it is, in the proposer's words.
+    pub untrusted_what: String,
+    pub format: Option<String>,
+    pub belongs_in: Option<String>,
+    pub expected_per_day: Option<u64>,
+    /// What Helios had heard of it when this was proposed. The proposer's
+    /// figure is beside it, not in place of it.
+    pub heard: Heard,
+    /// Whether it had a description already, which this would replace.
+    pub replaces: bool,
+}
+
+/// What coverage knew of a source.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Heard {
+    pub state: String,
+    pub first_heard: String,
+    pub last_heard: String,
+    pub records: u64,
+    pub records_last_day: u64,
+    pub usual_per_day: Option<u64>,
+}
+
+/// What an agent sends to describe a source.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskedSource {
+    pub dataset: String,
+    pub source: String,
+    pub what: String,
+    pub rationale: String,
+    pub format: Option<String>,
+    pub belongs_in: Option<String>,
+    pub expected_per_day: Option<u64>,
 }
 
 /// What an agent sends to propose a mapping.
@@ -225,10 +270,14 @@ pub struct Proposals {
     one: tokio::sync::Mutex<()>,
 }
 
-fn now() -> String {
-    chrono::DateTime::from_timestamp_micros(helios_types::now_micros())
+fn at(micros: i64) -> String {
+    chrono::DateTime::from_timestamp_micros(micros)
         .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         .unwrap_or_default()
+}
+
+fn now() -> String {
+    at(helios_types::now_micros())
 }
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -355,6 +404,9 @@ impl Proposals {
     /// The pack a proposal holds, as text: its manifest, its mapping and its
     /// samples with the events the trial found they become.
     pub fn pack_text(&self, proposal: &Proposal) -> Result<Json> {
+        if proposal.kind != "mapping" {
+            return Ok(Json::Null);
+        }
         let dir = self.settings.dir.join(&proposal.id).join("pack");
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
         let samples = read(&format!("samples/{}.json", proposal.dataset));
@@ -490,6 +542,7 @@ impl Proposals {
             note: None,
             applied: None,
             trial: None,
+            source: None,
         };
         match outcome {
             Err(why) => proposal.why = why,
@@ -548,6 +601,7 @@ impl Proposals {
         if proposal.state == State::Waiting {
             for mut older in all {
                 if older.state == State::Waiting
+                    && older.kind == proposal.kind
                     && older.dataset == proposal.dataset
                     && older.by == by
                 {
@@ -570,6 +624,150 @@ impl Proposals {
             && proposal.tier == Some(Tier::Adds)
             && self.settings.apply_what_only_adds
         {
+            let note = "it only adds sight, and Helios is set to apply such without waiting";
+            return self.decided(api, proposal, true, "helios", note).await;
+        }
+        Ok(proposal)
+    }
+
+    /// Takes a description of a source. There is nothing to try: what Helios
+    /// can check is that there is such a source, and what it has measured of
+    /// it is kept beside what the proposer says. Describing a source takes
+    /// nothing away from what is seen, so it is of the tier `adds`, unless
+    /// it would replace a description a person accepted.
+    pub(crate) async fn propose_source(
+        &self,
+        api: &Api,
+        by: &str,
+        asked: AskedSource,
+    ) -> Result<Proposal, Failed> {
+        let invalid = |message: &str| failed("invalid_arguments", message);
+        if !valid_dataset(&asked.dataset) {
+            return Err(invalid("a dataset's name is 1 to 64 of a-z 0-9 _ . -"));
+        }
+        if asked
+            .belongs_in
+            .as_deref()
+            .is_some_and(|d| !valid_dataset(d))
+        {
+            return Err(invalid(
+                "belongs_in is a dataset's name: 1 to 64 of a-z 0-9 _ . -",
+            ));
+        }
+        if asked.what.trim().is_empty() || asked.what.len() > 500 {
+            return Err(invalid("what the source is, in 1 to 500 bytes"));
+        }
+        if asked.rationale.len() > MOST_RATIONALE_BYTES {
+            return Err(invalid("the rationale is too long"));
+        }
+        if let Some(format) = &asked.format
+            && !["json", "syslog", "text"].contains(&format.as_str())
+        {
+            return Err(invalid("format is json, syslog or text"));
+        }
+        let (_, heard) = api.core.coverage.report(helios_types::now_micros());
+        let Some(row) = heard
+            .iter()
+            .find(|row| row.dataset == asked.dataset && row.source == asked.source)
+        else {
+            return Err(failed(
+                "not_found",
+                format!(
+                    "nothing has been heard in {} from a source of that name; get_coverage                      gives the names there are",
+                    asked.dataset
+                ),
+            ));
+        };
+        let replaces = api.sources.get(&asked.dataset, &asked.source).is_some();
+
+        let _one = self.one.lock().await;
+        let all = self.list().map_err(internal)?;
+        let waiting = all.iter().filter(|p| p.state == State::Waiting).count();
+        if waiting >= MOST_WAITING {
+            return Err(failed(
+                "too_many_waiting",
+                format!(
+                    "{waiting} proposals are waiting for a person; no more are taken until some are decided"
+                ),
+            ));
+        }
+        let id = {
+            let mut next = self.next.lock().unwrap();
+            let id = format!("p{:06}", *next);
+            *next += 1;
+            id
+        };
+        let (tier, why) = if replaces {
+            (
+                Tier::Changes,
+                "the source has a description already, which this would replace",
+            )
+        } else {
+            (
+                Tier::Adds,
+                "nobody has described the source, so this takes nothing away",
+            )
+        };
+        let proposal = Proposal {
+            id,
+            kind: "source".to_string(),
+            dataset: asked.dataset.clone(),
+            pack: String::new(),
+            version: String::new(),
+            by: by.to_string(),
+            untrusted_rationale: asked.rationale,
+            state: State::Waiting,
+            tier: Some(tier),
+            why: why.to_string(),
+            proposed_at: now(),
+            decided_at: None,
+            decided_by: None,
+            note: None,
+            applied: None,
+            trial: None,
+            source: Some(Described {
+                untrusted_source: asked.source,
+                untrusted_what: asked.what,
+                format: asked.format,
+                belongs_in: asked.belongs_in,
+                expected_per_day: asked.expected_per_day,
+                heard: Heard {
+                    state: row.state.to_string(),
+                    first_heard: at(row.first_heard),
+                    last_heard: at(row.last_heard),
+                    records: row.records,
+                    records_last_day: row.records_last_day,
+                    usual_per_day: row.usual_per_day,
+                },
+                replaces,
+            }),
+        };
+        let said = proposal.source.as_ref().expect("set above");
+        for mut older in all {
+            if older.state == State::Waiting
+                && older.dataset == proposal.dataset
+                && older.by == by
+                && older
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| s.untrusted_source == said.untrusted_source)
+            {
+                older.state = State::Replaced;
+                older.note = Some(format!("replaced by {}", proposal.id));
+                self.save(&older).map_err(internal)?;
+            }
+        }
+        std::fs::create_dir_all(self.settings.dir.join(&proposal.id))
+            .map_err(|e| internal(e.into()))?;
+        self.save(&proposal).map_err(internal)?;
+        tracing::info!(
+            id = proposal.id,
+            dataset = proposal.dataset,
+            by,
+            tier = ?proposal.tier,
+            "a description of a source was proposed"
+        );
+        if proposal.tier == Some(Tier::Adds) && self.settings.apply_what_only_adds {
             let note = "it only adds sight, and Helios is set to apply such without waiting";
             return self.decided(api, proposal, true, "helios", note).await;
         }
@@ -663,7 +861,24 @@ impl Proposals {
         by: &str,
         note: &str,
     ) -> Result<Proposal, Failed> {
-        if accept {
+        if let (true, Some(said)) = (accept, &proposal.source) {
+            api.sources
+                .put(crate::sources::Named {
+                    dataset: proposal.dataset.clone(),
+                    source: said.untrusted_source.clone(),
+                    what: said.untrusted_what.clone(),
+                    format: said.format.clone(),
+                    belongs_in: said.belongs_in.clone(),
+                    expected_per_day: said.expected_per_day,
+                    named_at: helios_types::now_micros(),
+                    proposed_by: proposal.by.clone(),
+                    decided_by: by.to_string(),
+                    proposal: proposal.id.clone(),
+                })
+                .map_err(internal)?;
+            proposal.state = State::Accepted;
+            proposal.applied = Some("now".to_string());
+        } else if accept {
             let Some(packs) = self.settings.packs.clone() else {
                 return Err(failed(
                     "unavailable",

@@ -1,3 +1,4 @@
+mod agent;
 mod bench;
 mod pack;
 mod proposal;
@@ -33,6 +34,9 @@ enum Command {
     Pack(pack::PackArgs),
     /// Read and decide what agents have proposed to a running Helios.
     Proposal(proposal::ProposalArgs),
+    /// See what a running Helios's own agents are and have done, and ask
+    /// one for a run.
+    Agent(agent::AgentArgs),
 }
 
 #[derive(Args)]
@@ -52,6 +56,28 @@ struct Serve {
     /// changes or takes away what is seen waits for a person regardless.
     #[arg(long)]
     apply_what_only_adds: bool,
+    /// Run Helios's own agents: the onboarding agent, which says what a
+    /// source is, and the schema agent, which writes mappings. They read
+    /// records and propose; they decide nothing. Each run sends what it
+    /// reads of your logs to the Claude API, under the credentials found in
+    /// the environment (ANTHROPIC_API_KEY) or a profile `ant auth login`
+    /// made, and is paid for there.
+    #[arg(long)]
+    agents: bool,
+    /// The model the agents run on.
+    #[arg(long, default_value = helios_agents::MODEL)]
+    agent_model: String,
+    /// How hard the model is asked to think: low, medium, high, xhigh or max.
+    #[arg(long, default_value = "high")]
+    agent_effort: helios_agents::Effort,
+    /// How often Helios looks for work for its agents, in minutes. 0: only
+    /// when asked, with `helios agent run`.
+    #[arg(long, default_value_t = 15)]
+    agents_every: u64,
+    /// The most runs Helios starts by itself in a day. Whoever can send it
+    /// records can make work for an agent, and this is the most that costs.
+    #[arg(long, default_value_t = 12)]
+    agent_runs_a_day: u32,
     /// The address for ingest and queries over HTTP.
     #[arg(long, default_value = "127.0.0.1:8760")]
     http: SocketAddr,
@@ -125,6 +151,7 @@ fn main() -> Result<()> {
             Command::Query(args) => query(args).await,
             Command::Bench(args) => bench::run(args).await,
             Command::Proposal(args) => proposal::run(args).await,
+            Command::Agent(args) => agent::run(args).await,
             Command::Pack(_) => unreachable!("run above"),
         }
     })
@@ -136,6 +163,24 @@ async fn serve(args: Serve) -> Result<()> {
     // A proposed pack is tried by this program, as a process of its own.
     config.trier = std::env::current_exe().ok();
     config.apply_what_only_adds = args.apply_what_only_adds;
+    if args.agents {
+        let client = helios_agents::client().map_err(|why| {
+            anyhow::anyhow!(
+                "--agents needs credentials for the Claude API, and none were found ({why}). \
+                 Sign in with `ant auth login`, or set ANTHROPIC_API_KEY"
+            )
+        })?;
+        config.agents = Some(helios_server::agents::Settings {
+            client,
+            run: helios_agents::Settings {
+                model: args.agent_model,
+                effort: args.agent_effort,
+                ..helios_agents::Settings::default()
+            },
+            every: (args.agents_every > 0).then(|| Duration::from_secs(args.agents_every * 60)),
+            most_runs_a_day: args.agent_runs_a_day,
+        });
+    }
     config.http = args.http;
     config.syslog_udp = args.syslog_udp;
     config.syslog_tcp = args.syslog_tcp;

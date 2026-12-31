@@ -96,9 +96,10 @@ pub fn tools() -> Vec<Tool> {
             name: "get_coverage",
             description: "Who is being heard from: for each dataset and source, when it was \
                 last heard, how much it sends, how far behind its records arrive, the classes \
-                of event it produces, and whether it has gone silent. Before reading an \
-                absence of events as nothing having happened, check here that the source \
-                that would have reported them was being heard.",
+                of event it produces, whether it has gone silent, and whether anyone has \
+                described it (the table `sources` holds the descriptions). Before reading \
+                an absence of events as nothing having happened, check here that the \
+                source that would have reported them was being heard.",
             input: object(
                 json!({
                     "dataset": {"type": "string"},
@@ -166,6 +167,34 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "get_mapping",
+            description: "The mapping a dataset's records go by now, as its pack holds it: \
+                the manifest and the VRL program. Read it before proposing a change to it.",
+            input: object(json!({"dataset": {"type": "string"}}), &["dataset"]),
+        },
+        Tool {
+            name: "propose_source",
+            description: "Proposes a description of one source: what it is, the format it \
+                writes, the dataset its records belong in and how many to expect of it in a \
+                day. You change nothing by this. Helios checks that there is such a source \
+                and keeps what it has measured of it beside what you say; a person accepts \
+                or rejects the description. Name the source exactly as get_coverage gives it.",
+            input: object(
+                json!({
+                    "dataset": {"type": "string", "description": "The dataset the source is heard in"},
+                    "source": {"type": "string", "description": "The source's name, as coverage has it"},
+                    "what": {"type": "string", "description": "What it is, in a line a person would recognise"},
+                    "rationale": {"type": "string", "description": "What in its records says so, and what you are unsure of"},
+                    "format": {"type": "string", "enum": ["json", "syslog", "text"]},
+                    "belongs_in": {"type": "string",
+                        "description": "The dataset its records belong in, where that is not the one they arrive in"},
+                    "expected_per_day": {"type": "integer", "minimum": 0,
+                        "description": "Records to expect of it in a day"},
+                }),
+                &["dataset", "source", "what", "rationale"],
+            ),
+        },
+        Tool {
             name: "list_proposals",
             description: "The proposals there are, newest first: what each would change, who                 proposed it, its tier (`adds` takes nothing away from what is seen; `changes`                 alters or takes away something) and where it stands.",
             input: object(
@@ -188,9 +217,20 @@ pub fn tools() -> Vec<Tool> {
 /// Who a proposal made over MCP is by, until callers have names.
 const CALLER: &str = "mcp";
 
-/// Runs one tool. `None` if there is no tool of that name.
+/// Runs one tool for a caller over MCP. `None` if there is no tool of that
+/// name.
 pub(crate) async fn call(
     api: &Api,
+    name: &str,
+    arguments: &Value,
+) -> Option<Result<Value, Failed>> {
+    call_as(api, CALLER, name, arguments).await
+}
+
+/// Runs one tool as `by`, which is who anything it proposes is by.
+pub(crate) async fn call_as(
+    api: &Api,
+    by: &str,
     name: &str,
     arguments: &Value,
 ) -> Option<Result<Value, Failed>> {
@@ -224,7 +264,9 @@ pub(crate) async fn call(
         "get_coverage" => get_coverage(api, arguments),
         "sample_records" => sample_records(api, arguments).await,
         "get_stats" => Ok(stats_json(api).await),
-        "propose_mapping" => propose_mapping(api, CALLER, arguments).await,
+        "get_mapping" => get_mapping(api, arguments).await,
+        "propose_mapping" => propose_mapping(api, by, arguments).await,
+        "propose_source" => propose_source(api, by, arguments).await,
         "list_proposals" => list_proposals(api, arguments),
         "get_proposal" => get_proposal(api, arguments),
         _ => unreachable!("every tool listed is run here"),
@@ -318,6 +360,7 @@ fn list_datasets(api: &Api) -> Value {
             "records": "records of datasets with no mapping, as they came",
             "events": "every event of every mapped dataset, with the columns all events have",
             "coverage": "who is being heard from",
+            "sources": "the sources somebody has described: what each is, and how much to expect of it",
         },
     })
 }
@@ -373,6 +416,7 @@ fn describe_table(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
     let table = required(arguments, "table")?;
     let found = match table {
         "coverage" => columns(crate::coverage::schema().fields()),
+        "sources" => columns(crate::sources::schema().fields()),
         helios_query::EVENTS => {
             let mut all = vec![("dataset".to_string(), "string".to_string())];
             all.extend(columns(&api.core.every_event));
@@ -449,8 +493,17 @@ fn get_coverage(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
     crate::coverage::table(&found)
         .and_then(|batch| write_jsonl(&mut lines, &batch))
         .map_err(|e| failed("failed", format!("{e:#}")))?;
-    // A source is named by whoever sends as it.
-    Ok(json!({ "untrusted_sources": rows(&lines) }))
+    // A source is named by whoever sends as it. Whether anyone has said
+    // what it is, is Helios's to say.
+    let mut sources = rows(&lines);
+    for row in &mut sources {
+        let described = match (row["dataset"].as_str(), row["source"].as_str()) {
+            (Some(dataset), Some(source)) => api.sources.get(dataset, source).is_some(),
+            _ => false,
+        };
+        row["described"] = json!(described);
+    }
+    Ok(json!({ "untrusted_sources": sources }))
 }
 
 async fn sample_records(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
@@ -511,6 +564,83 @@ pub(crate) async fn propose_mapping(
             .into(),
     };
     Ok(said)
+}
+
+/// Proposes a description of a source as `by`.
+pub(crate) async fn propose_source(
+    api: &Api,
+    by: &str,
+    arguments: &Arguments,
+) -> Result<Value, Failed> {
+    let asked = serde_json::from_value(Value::Object(arguments.clone()))
+        .map_err(|e| failed("invalid_arguments", e.to_string()))?;
+    let proposal = api.proposals.propose_source(api, by, asked).await?;
+    let mut said = serde_json::to_value(&proposal).map_err(|e| failed("failed", e.to_string()))?;
+    said["next"] = match proposal.state {
+        crate::proposals::State::Accepted => {
+            "applied without waiting, since it only adds sight".into()
+        }
+        _ => "waiting for a person to accept or reject it; there is nothing more for you to do"
+            .into(),
+    };
+    Ok(said)
+}
+
+/// The mapping a dataset goes by, as text.
+async fn get_mapping(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+    let dataset = required(arguments, "dataset")?.to_string();
+    if !helios_types::valid_dataset(&dataset) {
+        return Err(failed(
+            "invalid_arguments",
+            "a dataset's name is 1 to 64 of a-z 0-9 _ . -",
+        ));
+    }
+    let none = |dataset: &str| {
+        failed(
+            "not_found",
+            format!("no pack maps {dataset}; list_datasets says which datasets have mappings"),
+        )
+    };
+    let Some(packs) = api.core.packs.clone() else {
+        return Err(none(&dataset));
+    };
+    let read = move || -> anyhow::Result<Option<Value>> {
+        let Some((dir, _)) = crate::route::pack_of(&packs, &dataset)? else {
+            return Ok(None);
+        };
+        let manifest = std::fs::read_to_string(dir.join("pack.toml"))?;
+        let table: toml::Table = toml::from_str(&manifest)?;
+        let file = table
+            .get("dataset")
+            .and_then(|all| all.as_array())
+            .into_iter()
+            .flatten()
+            .find(|one| one.get("name").and_then(|n| n.as_str()) == Some(dataset.as_str()))
+            .and_then(|one| one.get("mapping"))
+            .and_then(|file| file.as_str())
+            .ok_or_else(|| anyhow::anyhow!("the pack names no mapping for {dataset}"))?
+            .to_string();
+        // A manifest names a file of its pack, and no path out of it.
+        let name = std::path::Path::new(&file);
+        if name.components().count() != 1 {
+            anyhow::bail!("the mapping of {dataset} is not a file of its pack");
+        }
+        let mapping = std::fs::read_to_string(dir.join(name))?;
+        Ok(Some(json!({
+            "dataset": dataset,
+            "pack": dir.file_name().unwrap_or_default().to_string_lossy(),
+            "pack.toml": manifest,
+            "mapping_file": file,
+            "mapping": mapping,
+        })))
+    };
+    let asked = required(arguments, "dataset")?;
+    match tokio::task::spawn_blocking(read).await {
+        Ok(Ok(Some(found))) => Ok(found),
+        Ok(Ok(None)) => Err(none(asked)),
+        Ok(Err(e)) => Err(failed("failed", format!("{e:#}"))),
+        Err(e) => Err(failed("failed", e.to_string())),
+    }
 }
 
 fn list_proposals(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {

@@ -7,12 +7,14 @@
 //!           write-ahead log ◄── removed once a commit covers it
 //! ```
 
+pub mod agents;
 mod api;
 pub mod coverage;
 mod mcp;
 mod process;
 pub mod proposals;
 mod route;
+pub mod sources;
 pub mod tools;
 
 use std::net::SocketAddr;
@@ -52,6 +54,9 @@ pub struct Config {
     /// (DESIGN 12.3). One that changes or takes away what is seen waits
     /// whatever this says.
     pub apply_what_only_adds: bool,
+    /// Helios's own agents: the model they run on and how often Helios
+    /// looks for work for them (DESIGN 12). `None`: there are none.
+    pub agents: Option<agents::Settings>,
     pub http: SocketAddr,
     pub syslog_udp: Option<SocketAddr>,
     pub syslog_tcp: Option<SocketAddr>,
@@ -113,6 +118,7 @@ impl Config {
             trier: None,
             trial_timeout: Duration::from_secs(60),
             apply_what_only_adds: false,
+            agents: None,
             http: SocketAddr::from(([127, 0, 0, 1], 8760)),
             syslog_udp: None,
             syslog_tcp: None,
@@ -139,6 +145,7 @@ pub struct Running {
     pub syslog_udp: Option<SocketAddr>,
     pub syslog_tcp: Option<SocketAddr>,
     core: Arc<process::Core>,
+    api: api::Api,
     ingest: Ingest,
     stop: watch::Sender<bool>,
     listeners: Vec<JoinHandle<()>>,
@@ -292,7 +299,33 @@ pub async fn start(config: Config) -> Result<Running> {
         trial_timeout: config.trial_timeout,
         apply_what_only_adds: config.apply_what_only_adds,
     })?);
-    let app = api::router(core.clone(), ingest.clone(), proposals, &config);
+    let sources = Arc::new(sources::Sources::open(&config.data_dir)?);
+    let agents = match config.agents.clone() {
+        Some(settings) => Some(Arc::new(agents::Agents::open(
+            config.data_dir.join("agents"),
+            settings,
+            stopped.clone(),
+        )?)),
+        None => None,
+    };
+    let api = api::api(
+        core.clone(),
+        ingest.clone(),
+        proposals,
+        sources,
+        agents.clone(),
+        &config,
+    );
+    if let Some(agents) = agents
+        && let Some(every) = agents.settings().every
+    {
+        listeners.push(tokio::spawn(agents.look_periodically(
+            api.clone(),
+            every,
+            stopped.clone(),
+        )));
+    }
+    let app = api::router(api.clone(), &config);
     let mut until = stopped.clone();
     listeners.push(tokio::spawn(async move {
         let serve = axum::serve(
@@ -339,6 +372,7 @@ pub async fn start(config: Config) -> Result<Running> {
         syslog_udp,
         syslog_tcp,
         core,
+        api,
         ingest,
         stop,
         listeners,
@@ -367,6 +401,7 @@ impl Running {
         }
         // With the listeners gone this is the last handle the server itself
         // holds; the writer ends once any connection still handing in is done.
+        drop(self.api);
         drop(self.ingest);
         if tokio::time::timeout(Duration::from_secs(30), self.writer)
             .await
@@ -400,6 +435,15 @@ impl Running {
     pub async fn coverage(&self, now: i64) -> (coverage::Checked, Vec<coverage::Row>) {
         let found = self.core.check_sources(now).await;
         (found, self.core.coverage.report(now).1)
+    }
+
+    /// Looks for work for the agents now, as Helios does every so often, and
+    /// gives the id of the run it started, if it started one.
+    pub fn look_for_work(&self, now: i64) -> Result<Option<String>> {
+        let Some(agents) = &self.api.agents else {
+            return Ok(None);
+        };
+        Ok(agents.look(&self.api, now)?.map(|kept| kept.id))
     }
 
     /// Merges the small files of settled hours now.
