@@ -589,12 +589,13 @@ is made and before it can be queried, and each event it fires on is a row of
 |---|---|
 | `time` | When what was found happened: the event's time |
 | `detected_at` | When it was found |
-| `detection`, `title`, `kind` | Which detection, and what kind it is (`rule`) |
+| `detection`, `title`, `kind` | Which detection, and what kind it is: `rule`, or `baseline` |
 | `version` | Which text of the detection: a hash of its file |
 | `severity_id`, `severity` | The rule's level, numbered as OCSF numbers severity |
 | `techniques` | The ATT&CK techniques the rule's tags name |
 | `dataset`, `source` | Where the event came from |
-| `event` | The event, whole, as JSON |
+| `event` | The event, whole, as JSON. A baseline's is the edge it judged and what it found of it |
+| `entities` | The entities it concerns, each as `kind:name`. A baseline's are the two ends of its edge; a rule's are not said yet |
 
 A signal carries its event and does not point at it, so it still says what was
 found after the event's hour has been removed.
@@ -791,6 +792,32 @@ names it went by in the events (`written_as`). An entity is written
 `kind:name`. Agents ask the same three questions over MCP (`graph_neighbours`,
 `graph_between`, `graph_meant`).
 
+With `--baselines`, Helios says when an edge is new or at an odd hour
+(DESIGN 9.3), by counting what the graph has seen. Each is a row of `signals`
+of kind `baseline`, of low severity, with the two ends of the edge as its
+entities:
+
+- `baseline/new_edge`: a subject did something to an object for the first
+  time, and one of the two has been seen for a week with no more than ten
+  others of the kind. A third account logging in to a host two log in to is
+  said; one more address reaching a web server thousands reach is not. The
+  signal says which way it is new (`new_to_object`, `new_for_subject`) and
+  how many others there were.
+- `baseline/unusual_hour`: a subject did something in an hour of the day,
+  by UTC, that it was not seen in or beside on any of the days it was seen in
+  the four weeks before, having been seen on fourteen of them. It is said
+  once for the hour.
+
+```bash
+./target/release/helios query "SELECT time, detection, entities, json_get(event, 'found') FROM signals WHERE kind = 'baseline' ORDER BY time DESC LIMIT 20"
+```
+
+A baseline does not alert: its signals are weak, and are for adding up with
+others, which nothing does yet. The counting goes on whether or not
+`--baselines` is given, so that turning it on has something to judge by.
+`GET /v1/stats` says under `baselines` what they judge by and how many of each
+they have found since start.
+
 Told where [Nomos](https://github.com/mikecb/nomos) is, Helios reads what Nomos
 says the estate is and says it of what it has seen (DESIGN 5.3, 13.1):
 
@@ -842,6 +869,19 @@ counted once. What to know about it:
   which has been tried with a handful of items and not with a large estate.
 - The reader has been run against a stand-in that serves feeds as Nomos's
   documents and code say it does, and not against a running Nomos.
+- The baselines' week, ten others and fourteen days are fixed, and are
+  guesses: they have been tried on made-up logins and not measured on real
+  ones, and nothing yet replays a baseline over what is stored before it is
+  turned on, as a rule is replayed.
+- What is new is new since Helios began to count: the first week after a
+  source is added, nothing about it is said. Peers are the others of one kind
+  that did the same thing to the same object, or had it done by the same
+  subject; a group Nomos knows, as the members of a system, is not used yet.
+- An edge told of late, for a time before what is held, is not judged. A
+  subject's hours are held for a quarter of a million subjects and things
+  done unless told otherwise (`graph.hour_profiles_not_held`), and are by
+  UTC: a subject whose day moves with the clocks in spring is an hour out,
+  which the hour either side allows for.
 - After a crash a change of what a name means may be in `bindings` twice.
 - A stretch is kept as narrow as it was told of for two days, then by the
   hour for ninety, then by the day. A question about part of a wide stretch
@@ -895,8 +935,8 @@ the changes after it. What to know about it:
   not yet by a technique nothing watches, a Sigma release or a case no
   detection caught (DESIGN 12.1): there are no cases, and Helios does not yet
   know which techniques its detections cover between them.
-- A signal names no entities, so signals do not accumulate on anything, and
-  there are no alerts or cases (DESIGN 9.5).
+- A rule's signal names no entities yet, and nothing adds signals up: there
+  are no alerts or cases (DESIGN 9.5).
 - A detection that fires on everything writes a signal for everything. Nothing
   bounds it yet but the count in `helios detection list`.
 - Compaction merges files and does not sort across them. Rows stay in the order

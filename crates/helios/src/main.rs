@@ -97,6 +97,12 @@ struct Serve {
     /// records can make work for an agent, and this is the most that costs.
     #[arg(long, default_value_t = 12)]
     agent_runs_a_day: u32,
+    /// Turn on the counting baselines: a signal for something done for the
+    /// first time where few have done it or to few, and for something done
+    /// at an hour of the day it is not usually done at. They count either
+    /// way; this says to tell.
+    #[arg(long)]
+    baselines: bool,
     /// Where Nomos is, as https://nomos.example. Helios reads its feeds of
     /// what the estate is, and says of what it has seen which item of
     /// Nomos's it is. Helios writes nothing there.
@@ -217,6 +223,7 @@ async fn serve(args: Serve) -> Result<()> {
             most_runs_a_day: args.agent_runs_a_day,
         });
     }
+    config.baselines = args.baselines.then(Default::default);
     if let Some(url) = args.nomos_url.filter(|url| !url.is_empty()) {
         let settings = helios_server::nomos::Settings {
             url,

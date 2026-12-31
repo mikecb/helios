@@ -42,6 +42,9 @@ use crate::coverage::Coverage;
 
 pub use process::ServerStats;
 
+/// What the counting baselines judge by.
+pub use helios_graph::baseline::Settings as Baselines;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Everything Helios keeps lives under here.
@@ -63,6 +66,10 @@ pub struct Config {
     /// Helios's own agents: the model they run on and how often Helios
     /// looks for work for them (DESIGN 12). `None`: there are none.
     pub agents: Option<agents::Settings>,
+    /// What the counting baselines judge by (DESIGN 9.3). `None`: they
+    /// are off, and count all the same, so that they have something to
+    /// judge by when they are turned on.
+    pub baselines: Option<Baselines>,
     /// Where Nomos is, for reading what the estate is (DESIGN 13.1).
     /// `None`: it is not read, and what was read before is still held.
     pub nomos: Option<nomos::Settings>,
@@ -128,6 +135,7 @@ impl Config {
             trial_timeout: Duration::from_secs(60),
             apply_what_only_adds: false,
             agents: None,
+            baselines: None,
             nomos: None,
             http: SocketAddr::from(([127, 0, 0, 1], 8760)),
             syslog_udp: None,
@@ -265,7 +273,7 @@ pub async fn start(config: Config) -> Result<Running> {
         detections,
         derivations,
         feeds: Arc::new(feeds::Feeds::open(&config.data_dir).await?),
-        graph: graph::Edges::default(),
+        graph: graph::Edges::new(config.baselines),
         nomos: Arc::new(nomos::Nomos::open(&config.data_dir)?),
         stats,
         time_bounds: config.time_bounds,

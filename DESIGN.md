@@ -1194,6 +1194,34 @@ alert volume and its hits on known cases shown, before it is enabled.
 
 Models do not alert. They emit signals, and 9.5 decides.
 
+**As built, counting baselines** (step 5). Two, counted from the rows of the
+table of edges as the graph takes them, and judged as a row is about to be kept:
+
+- **A new edge where there are few.** For each entity, each thing done, each end
+  of it and each kind of entity at the other end, the graph counts how many others
+  there are and since when. An edge that is the first between its two ends is a
+  signal where, for either end, there have been others for a week and no more than
+  ten of them. *Peers* are those others: the accounts that log in to a host are
+  each other's peers there, and the addresses that do are not theirs.
+- **An hour it is not seen near.** For each subject and thing done, the hours of
+  the day of each of its last twenty-eight days. Something done in an hour that
+  is in none of them, nor the hour either side, by a subject seen on fourteen of
+  them, is a signal, once for the hour.
+
+What is found of a row is defined by time and not by order of arrival: by the
+edges that began before it. So it is found the same when the row is asked of
+again after a crash, when the graph already holds it and what came after, and the
+segment a signal is a row of decides whether it is written again (9.5). A fuzz
+target holds this against counting by hand.
+
+The signal is of kind `baseline` and low severity, carries the edge and what was
+found of it as its event, and names the edge's two ends in `entities`, a column
+of `signals` added for it. The thresholds are fixed and unmeasured. The standard
+of this section, replay over history before a model is enabled, is not met: a
+baseline is turned on by a flag, counts from when Helios first saw the source,
+and says nothing for a week. Peer groups from Nomos, a value's rarity within an
+event (a user agent, a process name) and first-seen beyond edges are not built.
+
 ### 9.4 Threat intelligence
 
 Indicators (addresses, domains, hashes, certificates) are a dataset like any other,
@@ -2032,7 +2060,8 @@ Licence: MIT, as the siblings.
    memory, and the neighbourhood and first-seen questions (7.1); bindings in packs,
    kept as a table, and edges resolved by them (5.3); Nomos's `catalog`,
    `structure` and `inventory-changes` read, and an interface said to be the item
-   with its hardware address (5.3). Next: counting baselines.*
+   with its hardware address (5.3); two counting baselines over the graph, whose
+   signals name entities (9.3). Next: alerts and cases.*
 6. **Graph patterns.** Rego, path questions, the anti-join with Nomos. Outcomes on
    edges, exploration and decoy patterns, where a case could go next. Requests for
    containment.
@@ -2145,6 +2174,8 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | What a leased address means | The interface, by its hardware address: the server's account, not the name the client gave (5.3) | 2026-12-31 |
 | What Nomos says of an entity | Looked up when a question is asked and said beside the answer, not written on the edge: a correction in Nomos corrects every answer, and what is said is Nomos's present account (5.3) | 2026-12-31 |
 | What ties an entity to Nomos | A hardware address, the one key its feeds give that a log also does. Hosts by name, accounts and cloud resources wait for a key in the feeds (5.3) | 2026-12-31 |
+| What a baseline judges by | The edges that began before the one judged, not the ones that arrived before it: the same answer when asked again after a crash (9.3) | 2026-12-31 |
+| Who an entity's peers are | The others of one kind at the other end of the same thing done: accounts with accounts, addresses with addresses (9.3) | 2026-12-31 |
 | What is published in `events` | What a derivation says to, with `publish: true`. Lines are written as events are made and a repeated or earlier telling is not written, so at-least-once tellings are published once (13.2) | 2026-12-31 |
 | What `series` is of | Each dataset by the hour, by time of receipt, and each key of a published rate. Not each sender: those are too many (13.2) | 2026-12-31 |
 | Helios's own outage and a rate | The buckets Helios was stopped for are not judged or learnt from (6.6) | 2026-12-31 |

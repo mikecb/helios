@@ -10,8 +10,10 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 use arrow::array::RecordBatch;
-use arrow::datatypes::Fields;
+use arrow::datatypes::{Fields, SchemaRef};
 use futures::StreamExt;
+use helios_detect::{Detection, Level, signal};
+use helios_graph::baseline::{self, Found, Settings};
 use helios_graph::{Direction, Entity, Graph, Outcome, Predicate, Window};
 use helios_store::Store;
 use serde_json::{Value, json};
@@ -29,9 +31,141 @@ pub struct Edges {
     /// Rows of the table that are not edges this Helios knows how to read.
     not_edges: AtomicU64,
     tidied: AtomicI64,
+    /// The counting baselines, where they are on (DESIGN 9.3).
+    baselines: Option<Baselines>,
+}
+
+/// The counting baselines as detections: what they judge by, what their
+/// signals name them as, and how many each has made since start.
+struct Baselines {
+    settings: Settings,
+    new_edge: Detection,
+    unusual_hour: Detection,
+    new_edges: AtomicU64,
+    unusual_hours: AtomicU64,
+}
+
+impl Baselines {
+    fn new(settings: Settings) -> Baselines {
+        // A baseline's version is what it judges by: change that, and its
+        // signals are another version's.
+        let detection = |id: &str, title: &str, judged_by: String| Detection {
+            id: id.to_string(),
+            title: title.to_string(),
+            version: signal::version(&format!("{id} 1 {judged_by}")),
+            level: Level::Low,
+            techniques: Vec::new(),
+        };
+        Baselines {
+            settings,
+            new_edge: detection(
+                baseline::NEW_EDGE,
+                "Something done for the first time, where few have done it or to few",
+                format!("learning={} few={}", settings.learning, settings.few),
+            ),
+            unusual_hour: detection(
+                baseline::UNUSUAL_HOUR,
+                "Something done at an hour of the day it is not usually done at",
+                format!("days={} of={}", settings.days, baseline::PROFILE_DAYS),
+            ),
+            new_edges: AtomicU64::new(0),
+            unusual_hours: AtomicU64::new(0),
+        }
+    }
+}
+
+fn rfc3339(micros: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp_micros(micros)
+        .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
 }
 
 impl Edges {
+    /// A graph with nothing in it, judged by the baselines if they are on.
+    pub fn new(baselines: Option<Settings>) -> Edges {
+        Edges {
+            baselines: baselines.map(Baselines::new),
+            ..Edges::default()
+        }
+    }
+
+    /// What the baselines find of rows of the table of edges, as rows of
+    /// the table of signals. Asked before the rows are stored, and the
+    /// answer is the same if it is asked after: a row told of twice is
+    /// judged as it was. `None` where the baselines are off or find nothing.
+    pub fn judge(&self, batch: &RecordBatch, schema: &SchemaRef, now: i64) -> Option<RecordBatch> {
+        let baselines = self.baselines.as_ref()?;
+        let (rows, _) = helios_graph::rows(batch).ok()?;
+        let findings = self.graph.read().unwrap().judge(&rows, &baselines.settings);
+        if findings.is_empty() {
+            return None;
+        }
+        let made: Vec<signal::Made<'_>> = findings
+            .iter()
+            .map(|finding| {
+                let row = &rows[finding.row];
+                let detection = match finding.found {
+                    Found::NewEdge { .. } => &baselines.new_edge,
+                    Found::UnusualHour { .. } => &baselines.unusual_hour,
+                };
+                let event = json!({
+                    "subject": row.subject.to_string(),
+                    "predicate": row.predicate.as_str(),
+                    "object": row.object.to_string(),
+                    "outcome": row.outcome.as_str(),
+                    "count": row.count,
+                    "first": rfc3339(row.first),
+                    "last": rfc3339(row.last),
+                    "said_by": row.derivation,
+                    "subject_was": row.subject_was.as_ref().map(Entity::to_string),
+                    "object_was": row.object_was.as_ref().map(Entity::to_string),
+                    "found": finding.found,
+                });
+                signal::Made {
+                    time: row.first,
+                    detection,
+                    kind: signal::KIND_BASELINE,
+                    dataset: helios_graph::EDGES,
+                    event: event.to_string(),
+                    entities: vec![row.subject.to_string(), row.object.to_string()],
+                }
+            })
+            .collect();
+        match helios_store::conform(&signal::fields(), &signal::made(&made, now), schema) {
+            Ok(signals) => {
+                for finding in &findings {
+                    let counted = match finding.found {
+                        Found::NewEdge { .. } => &baselines.new_edges,
+                        Found::UnusualHour { .. } => &baselines.unusual_hours,
+                    };
+                    counted.fetch_add(1, Ordering::Relaxed);
+                }
+                Some(signals)
+            }
+            Err(e) => {
+                tracing::error!("what the baselines found could not be made signals: {e:#}");
+                None
+            }
+        }
+    }
+
+    /// Whether the baselines are on, what they judge by, and what they
+    /// have found since start.
+    pub fn baselines(&self) -> Value {
+        let Some(baselines) = &self.baselines else {
+            return json!({"on": false});
+        };
+        const DAY: i64 = 24 * HOUR;
+        json!({
+            "on": true,
+            "learning_days": baselines.settings.learning / DAY,
+            "few": baselines.settings.few,
+            "days_seen": baselines.settings.days,
+            "of_days": baseline::PROFILE_DAYS,
+            "new_edges": baselines.new_edges.load(Ordering::Relaxed),
+            "unusual_hours": baselines.unusual_hours.load(Ordering::Relaxed),
+        })
+    }
+
     /// Takes rows of the table of edges, as they are stored.
     pub fn take(&self, batch: &RecordBatch) {
         match helios_graph::rows(batch) {
@@ -83,6 +217,8 @@ impl Edges {
             "most_edges": stats.most,
             "edges_not_held": stats.not_held,
             "rows_not_edges": self.not_edges.load(Ordering::Relaxed),
+            "hour_profiles": stats.profiles,
+            "hour_profiles_not_held": stats.profiles_not_held,
         })
     }
 
