@@ -1,0 +1,6 @@
+# The compiler CI and every checkout build with. Raise it on purpose, in a
+# change of its own, so a new release's lints never break an unrelated change.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

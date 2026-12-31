@@ -1,5 +1,7 @@
 # Helios
 
+[![CI](https://github.com/mikecb/helios/actions/workflows/ci.yml/badge.svg)](https://github.com/mikecb/helios/actions/workflows/ci.yml)
+
 A security event platform in Rust: it takes in every log an estate produces, keeps
 it in an open format, turns it into events in one schema, derives from those the larger things that
 happened, folds them into a graph of who did what to what over time, and runs rules
@@ -90,6 +92,26 @@ clients send). It refuses to listen beyond the machine without a token unless
 - RFC 3164 syslog times carry no zone or year: UTC and the nearest year are assumed.
 - The write-ahead log and the table are on local disk; object storage comes with
   scale-out.
+
+## Working on it
+
+Every pull request and every push to `main` must pass three checks, which are the
+same commands to run before pushing:
+
+```bash
+cargo fmt --all -- --check
+```
+
+```bash
+cargo clippy --workspace --all-targets --locked -- -D warnings
+```
+
+```bash
+cargo test --workspace --locked
+```
+
+The compiler is pinned in `rust-toolchain.toml`, so a checkout and CI build with the
+same one; `rustup` fetches it on first use.
 
 ## Measured so far
 
