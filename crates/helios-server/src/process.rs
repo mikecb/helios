@@ -104,6 +104,8 @@ pub struct Core {
     pub feeds: Arc<crate::feeds::Feeds>,
     /// The table of edges, in memory.
     pub graph: crate::graph::Edges,
+    /// What Nomos says the estate is, as last read.
+    pub nomos: Arc<crate::nomos::Nomos>,
     pub stats: ServerStats,
     pub time_bounds: TimeBounds,
     pub flush_bytes: usize,

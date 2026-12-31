@@ -97,6 +97,18 @@ struct Serve {
     /// records can make work for an agent, and this is the most that costs.
     #[arg(long, default_value_t = 12)]
     agent_runs_a_day: u32,
+    /// Where Nomos is, as https://nomos.example. Helios reads its feeds of
+    /// what the estate is, and says of what it has seen which item of
+    /// Nomos's it is. Helios writes nothing there.
+    #[arg(long, env = "HELIOS_NOMOS_URL")]
+    nomos_url: Option<String>,
+    /// The token Nomos lets Helios read its `catalog`, `structure` and
+    /// `inventory-changes` feeds by.
+    #[arg(long, env = "HELIOS_NOMOS_TOKEN", hide_env_values = true)]
+    nomos_token: Option<String>,
+    /// How often Nomos is asked what is new, in seconds.
+    #[arg(long, default_value_t = 300)]
+    nomos_every: u64,
     /// The address for ingest and queries over HTTP.
     #[arg(long, default_value = "127.0.0.1:8760")]
     http: SocketAddr,
@@ -204,6 +216,15 @@ async fn serve(args: Serve) -> Result<()> {
             every: (args.agents_every > 0).then(|| Duration::from_secs(args.agents_every * 60)),
             most_runs_a_day: args.agent_runs_a_day,
         });
+    }
+    if let Some(url) = args.nomos_url.filter(|url| !url.is_empty()) {
+        let settings = helios_server::nomos::Settings {
+            url,
+            token: args.nomos_token.filter(|t| !t.is_empty()),
+            every: Duration::from_secs(args.nomos_every.max(10)),
+        };
+        settings.check()?;
+        config.nomos = Some(settings);
     }
     config.http = args.http;
     config.syslog_udp = args.syslog_udp;

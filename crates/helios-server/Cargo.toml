@@ -25,6 +25,7 @@ datafusion.workspace = true
 futures.workspace = true
 libc.workspace = true
 serde.workspace = true
+reqwest.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
@@ -36,6 +37,5 @@ anthropic = { workspace = true, features = ["test-util"] }
 flate2.workspace = true
 opentelemetry-proto.workspace = true
 prost.workspace = true
-reqwest.workspace = true
 tempfile.workspace = true
 tonic.workspace = true

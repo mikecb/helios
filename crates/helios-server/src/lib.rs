@@ -15,6 +15,7 @@ pub mod detect;
 pub mod feeds;
 pub mod graph;
 mod mcp;
+pub mod nomos;
 mod process;
 pub mod proposals;
 pub mod replay;
@@ -62,6 +63,9 @@ pub struct Config {
     /// Helios's own agents: the model they run on and how often Helios
     /// looks for work for them (DESIGN 12). `None`: there are none.
     pub agents: Option<agents::Settings>,
+    /// Where Nomos is, for reading what the estate is (DESIGN 13.1).
+    /// `None`: it is not read, and what was read before is still held.
+    pub nomos: Option<nomos::Settings>,
     pub http: SocketAddr,
     pub syslog_udp: Option<SocketAddr>,
     pub syslog_tcp: Option<SocketAddr>,
@@ -124,6 +128,7 @@ impl Config {
             trial_timeout: Duration::from_secs(60),
             apply_what_only_adds: false,
             agents: None,
+            nomos: None,
             http: SocketAddr::from(([127, 0, 0, 1], 8760)),
             syslog_udp: None,
             syslog_tcp: None,
@@ -261,6 +266,7 @@ pub async fn start(config: Config) -> Result<Running> {
         derivations,
         feeds: Arc::new(feeds::Feeds::open(&config.data_dir).await?),
         graph: graph::Edges::default(),
+        nomos: Arc::new(nomos::Nomos::open(&config.data_dir)?),
         stats,
         time_bounds: config.time_bounds,
         flush_bytes: config.flush_bytes,
@@ -372,6 +378,9 @@ pub async fn start(config: Config) -> Result<Running> {
             every,
             stopped.clone(),
         )));
+    }
+    if let Some(settings) = config.nomos.clone() {
+        listeners.push(core.nomos.clone().start(settings, stopped.clone())?);
     }
     let app = api::router(api.clone(), &config);
     let mut until = stopped.clone();
