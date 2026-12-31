@@ -25,7 +25,16 @@ fn pack_test_runs_a_pack_s_rules_over_their_cases() {
         .unwrap();
     let (out, err) = text(&output);
     assert!(output.status.success(), "{out}{err}");
-    assert!(out.contains("  rules: 3\n"), "{out}");
+    assert!(out.contains("  rules: 4\n"), "{out}");
+    // One a Sigma correlation, read as a count and a rule on it.
+    assert!(
+        out.contains(
+            "    ok  root_from_several_addresses.yml: Root logged in to one host from several \
+             addresses (sshd.root_from_several_addresses, 5 cases)"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("  derivations: 4\n"), "{out}");
     // One of them on what a derivation makes of several records.
     assert!(
         out.contains(
@@ -59,7 +68,7 @@ fn pack_test_runs_a_pack_s_rules_over_their_cases() {
         "{out}"
     );
     assert!(
-        out.ends_with("15 samples, 3 rules, 4 derivations and 3 planted attacks passed\n"),
+        out.ends_with("15 samples, 4 rules, 4 derivations and 3 planted attacks passed\n"),
         "{out}"
     );
 }

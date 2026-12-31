@@ -251,14 +251,226 @@ pub fn parse(source: &str) -> Result<Vec<Rule>, String> {
     Ok(rules)
 }
 
+/// What a correlation counts.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Counts {
+    /// The events its rules fire on.
+    Events,
+    /// The different values of one field among them.
+    Values(String),
+    /// How many of its rules fired.
+    Rules,
+}
+
+/// A Sigma correlation: a count, over a span of time and for each of some
+/// group, of the events other rules fire on. Helios reads one as a
+/// derivation that makes the count an event, and a rule on that event.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Correlation {
+    pub title: String,
+    /// The rules it counts, as it names them: by Sigma's `name`, by `id`,
+    /// or by the name a pack knows them by.
+    pub rules: Vec<String>,
+    pub counts: Counts,
+    /// The fields whose values make a group, in the rules' own names.
+    pub group_by: Vec<String>,
+    /// Over how long, as written: `5m`.
+    pub timespan: String,
+    /// What the count must come to: each of `gte`, `gt`, `lte`, `lt` and
+    /// `eq` that is given.
+    pub condition: Vec<(String, f64)>,
+    /// The rule that fires on the event the count makes: everything the
+    /// correlation says of itself, for the dataset named when it was read.
+    pub fires: Rule,
+}
+
+/// One document of a rule file.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Read {
+    Rule(Rule),
+    Correlation(Correlation),
+}
+
+/// The name Sigma lets a rule be called by where another refers to it.
+pub fn name_of(source: &str) -> Option<String> {
+    use serde::Deserialize;
+    let document = serde_yaml_ng::Deserializer::from_str(source).next()?;
+    let value = Value::deserialize(document).ok()?;
+    value.get("name")?.as_str().map(str::to_string)
+}
+
+/// Reads a file that holds one rule or one correlation. `dataset` is what
+/// a correlation's count would be kept as, which the rule that fires on it
+/// is written for.
+pub fn read(source: &str, dataset: &str) -> Result<Read, String> {
+    use serde::Deserialize;
+    if source.len() > MOST_RULE_BYTES {
+        return Err(format!(
+            "a rule file may be {MOST_RULE_BYTES} bytes at most"
+        ));
+    }
+    let mut found = None;
+    for document in serde_yaml_ng::Deserializer::from_str(source) {
+        let value = Value::deserialize(document).map_err(|e| format!("not YAML: {e}"))?;
+        if value.is_null() {
+            continue;
+        }
+        if found.is_some() {
+            return Err(
+                "a pack keeps one rule to a file, so that each has its own cases; \
+                 a correlation names the rules it counts, each in its own file"
+                    .to_string(),
+            );
+        }
+        found = Some(match value.get("correlation") {
+            Some(_) => Read::Correlation(correlation(&value, dataset)?),
+            None => Read::Rule(rule(&value)?),
+        });
+    }
+    found.ok_or_else(|| "there is no rule in it".to_string())
+}
+
+fn correlation(value: &Value, dataset: &str) -> Result<Correlation, String> {
+    let Value::Mapping(map) = value else {
+        return Err("a rule is a mapping of names to values".to_string());
+    };
+    let Some(Value::Mapping(of)) = map.get("correlation") else {
+        return Err("correlation is not a mapping".to_string());
+    };
+    for key in of.keys() {
+        let key = text(key, "a name in correlation")?;
+        match key.as_str() {
+            "type" | "rules" | "group-by" | "timespan" | "condition" => {}
+            "aliases" => {
+                return Err(
+                    "this correlation has aliases, which give one name to fields that \
+                     differ between its rules. Helios does not read those yet: where the \
+                     rules are for one dataset, name the field as they do"
+                        .to_string(),
+                );
+            }
+            other => {
+                return Err(format!(
+                    "correlation has {other:?}, which Helios does not know"
+                ));
+            }
+        }
+    }
+    let rules = list(of, "rules")?;
+    if rules.is_empty() {
+        return Err("the correlation names no rules to count".to_string());
+    }
+    let group_by = list(of, "group-by")?;
+    if group_by.is_empty() {
+        return Err(
+            "the correlation has no group-by, so it would count everything together. \
+             Helios counts for each of something: say what"
+                .to_string(),
+        );
+    }
+    let timespan =
+        optional(of, "timespan")?.ok_or("the correlation has no timespan to count over")?;
+    let mut condition = Vec::new();
+    let mut field = None;
+    match of.get("condition") {
+        Some(Value::Mapping(given)) => {
+            for (key, value) in given {
+                let key = text(key, "a name in the correlation's condition")?;
+                match key.as_str() {
+                    "field" => field = Some(text(value, "the condition's field")?),
+                    "gte" | "gt" | "lte" | "lt" | "eq" => {
+                        let number = value
+                            .as_f64()
+                            .ok_or_else(|| format!("the condition's {key} is not a number"))?;
+                        condition.push((key, number));
+                    }
+                    "neq" => {
+                        return Err(
+                            "a condition of `neq` is true of nearly every count, and Helios \
+                             does not read it"
+                                .to_string(),
+                        );
+                    }
+                    other => {
+                        return Err(format!(
+                            "the correlation's condition has {other:?}: it may have gte, gt, \
+                             lte, lt, eq and field"
+                        ));
+                    }
+                }
+            }
+        }
+        Some(_) => return Err("the correlation's condition is not a mapping".to_string()),
+        None => {}
+    }
+    let kind = optional(of, "type")?.ok_or("the correlation has no type")?;
+    let counts = match (kind.as_str(), field) {
+        ("event_count", None) => Counts::Events,
+        ("value_count", Some(field)) => Counts::Values(field),
+        ("value_count", None) => {
+            return Err("a value_count says in its condition which field's values".to_string());
+        }
+        ("temporal", None) => Counts::Rules,
+        (_, Some(_)) => {
+            return Err(format!(
+                "a {kind} counts no field's values, and its condition names one"
+            ));
+        }
+        ("temporal_ordered", _) => {
+            return Err(
+                "this correlation is of rules firing in a given order, which is a sequence. \
+                 Helios does not make those yet"
+                    .to_string(),
+            );
+        }
+        (other, _) => {
+            return Err(format!(
+                "Helios does not read correlations of type {other:?}. It reads event_count, \
+                 value_count and temporal"
+            ));
+        }
+    };
+    match (&counts, condition.is_empty()) {
+        // Rules that all fire: as many as there are, unless it says.
+        (Counts::Rules, true) => condition.push(("gte".to_string(), rules.len() as f64)),
+        (_, true) => return Err("the correlation has no condition on its count".to_string()),
+        _ => {}
+    }
+
+    // The rule that fires on the count: what the correlation says of
+    // itself, on the event the derivation makes, the first time it is told.
+    let mut fires = map.clone();
+    fires.remove("correlation");
+    let mut logsource = serde_yaml_ng::Mapping::new();
+    logsource.insert("product".into(), crate::NATIVE.into());
+    logsource.insert("service".into(), dataset.into());
+    fires.insert("logsource".into(), Value::Mapping(logsource));
+    let mut first = serde_yaml_ng::Mapping::new();
+    first.insert("helios.revision".into(), 1.into());
+    let mut detection = serde_yaml_ng::Mapping::new();
+    detection.insert("first_told".into(), Value::Mapping(first));
+    detection.insert("condition".into(), "first_told".into());
+    fires.insert("detection".into(), Value::Mapping(detection));
+    let fires = rule(&Value::Mapping(fires))?;
+    Ok(Correlation {
+        title: fires.title.clone(),
+        rules,
+        counts,
+        group_by,
+        timespan,
+        condition,
+        fires,
+    })
+}
+
 fn rule(value: &Value) -> Result<Rule, String> {
     let Value::Mapping(map) = value else {
         return Err("a rule is a mapping of names to values".to_string());
     };
     if map.contains_key("correlation") {
         return Err(
-            "this is a correlation: a count or a sequence over several events. Helios does \
-             not run those yet"
+            "this is a correlation: a count over the events other rules fire on. Helios \
+             reads one from a pack's rules, beside the rules it counts"
                 .to_string(),
         );
     }
@@ -308,8 +520,8 @@ fn rule(value: &Value) -> Result<Rule, String> {
             "condition" => conditions = Some(value),
             "timeframe" => {
                 return Err(
-                    "a timeframe counts over several events; that is a correlation, which \
-                     Helios does not run yet"
+                    "a timeframe counts over several events, which Sigma now writes as a \
+                     correlation: a file of its own that names this rule"
                         .to_string(),
                 );
             }

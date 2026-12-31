@@ -689,7 +689,9 @@ A pack can say what its events add up to (DESIGN 6;
 four: one address that failed under five names or more in ten minutes; one
 account failed for five times or more from one address in five; a session,
 from the login to the disconnect; and a login from an address the account has
-not used in thirty days. Each is an event in a table of its own, made as the
+not used in thirty days. A rule may be written on any of them, and a Sigma
+correlation among a pack's rules is read as one more: a count that is an
+event, and a rule on it. Each is an event in a table of its own, made as the
 records arrive:
 
 ```bash

@@ -69,8 +69,22 @@ pub struct PackRule {
     pub file: String,
     /// Its text.
     pub source: String,
+    /// The rule. For a correlation, the rule that fires on the event its
+    /// count makes.
     pub rule: Rule,
     pub cases: Vec<Case>,
+    /// What it counts, where the file is a Sigma correlation.
+    pub counted: Option<Counted>,
+}
+
+/// A correlation of a pack, with the rules it counts found.
+#[derive(Debug, Clone)]
+pub struct Counted {
+    pub correlation: crate::sigma::Correlation,
+    /// The dataset its counts are kept as, which its rule is for.
+    pub dataset: String,
+    /// The rules it counts: each by its name in the pack, with its text.
+    pub rules: Vec<(String, String, Rule)>,
 }
 
 impl PackRule {
@@ -134,10 +148,10 @@ pub fn with_columns(dataset: &helios_map::Dataset, columns: Fields) -> Dataset {
 /// A rule that cannot be read is an error; one that reads and does not
 /// work is for [`test`] to say.
 pub fn load(pack: &Pack) -> Result<Vec<PackRule>, String> {
-    load_dir(&pack.dir.join("rules"))
+    load_dir(&pack.name, &pack.dir.join("rules"))
 }
 
-fn load_dir(dir: &Path) -> Result<Vec<PackRule>, String> {
+fn load_dir(pack: &str, dir: &Path) -> Result<Vec<PackRule>, String> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -166,14 +180,28 @@ fn load_dir(dir: &Path) -> Result<Vec<PackRule>, String> {
             .to_string();
         let source = std::fs::read_to_string(&path)
             .map_err(|e| format!("reading {}: {e}", path.display()))?;
-        let mut parsed =
-            crate::sigma::parse(&source).map_err(|why| format!("{}: {why}", path.display()))?;
-        if parsed.len() != 1 {
-            return Err(format!(
-                "{}: a pack keeps one rule to a file, so that each has its own cases",
-                path.display()
-            ));
-        }
+        // What a correlation's counts are kept as: a dataset named for the
+        // pack and the file.
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(&file);
+        let dataset = format!("{pack}.{stem}");
+        let read = crate::sigma::read(&source, &dataset)
+            .map_err(|why| format!("{}: {why}", path.display()))?;
+        let (rule, correlation) = match read {
+            crate::sigma::Read::Rule(rule) => (rule, None),
+            crate::sigma::Read::Correlation(correlation) => {
+                if !helios_types::valid_dataset(&dataset) {
+                    return Err(format!(
+                        "{}: its counts would be kept as {dataset}, which is not a name a \
+                         dataset may have",
+                        path.display()
+                    ));
+                }
+                (correlation.fires.clone(), Some(correlation))
+            }
+        };
         let cases_path = path.with_extension("json");
         let cases: Vec<Case> = match std::fs::read_to_string(&cases_path) {
             Ok(text) => serde_json::from_str(&text)
@@ -193,9 +221,69 @@ fn load_dir(dir: &Path) -> Result<Vec<PackRule>, String> {
         rules.push(PackRule {
             file,
             source,
-            rule: parsed.remove(0),
+            rule,
             cases,
+            counted: correlation.map(|correlation| Counted {
+                correlation,
+                dataset,
+                rules: Vec::new(),
+            }),
         });
+    }
+    // The rules each correlation counts, found among the pack's others by
+    // what Sigma lets a rule be called: its `name`, its `id`, or here the
+    // name of its file.
+    struct Known {
+        name: String,
+        id: Option<String>,
+        sigma_name: Option<String>,
+        source: String,
+        rule: Rule,
+        is_correlation: bool,
+    }
+    let known: Vec<Known> = rules
+        .iter()
+        .map(|kept| Known {
+            name: kept.name(),
+            id: kept.rule.id.clone(),
+            sigma_name: crate::sigma::name_of(&kept.source),
+            source: kept.source.clone(),
+            rule: kept.rule.clone(),
+            is_correlation: kept.counted.is_some(),
+        })
+        .collect();
+    for kept in &mut rules {
+        let file = kept.file.clone();
+        let Some(counted) = &mut kept.counted else {
+            continue;
+        };
+        for wanted in &counted.correlation.rules {
+            let found = known.iter().find(|known| {
+                &known.name == wanted
+                    || known.id.as_ref() == Some(wanted)
+                    || known.sigma_name.as_ref() == Some(wanted)
+            });
+            match found {
+                None => {
+                    return Err(format!(
+                        "{file}: it counts the rule {wanted}, and the pack has no rule of that \
+                         name or id"
+                    ));
+                }
+                Some(known) if known.is_correlation => {
+                    return Err(format!(
+                        "{file}: it counts {wanted}, which is itself a correlation. Helios \
+                         does not read a correlation of correlations: write a derivation \
+                         that reads the other's dataset"
+                    ));
+                }
+                Some(known) => counted.rules.push((
+                    known.name.clone(),
+                    known.source.clone(),
+                    known.rule.clone(),
+                )),
+            }
+        }
     }
     Ok(rules)
 }

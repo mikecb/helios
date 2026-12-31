@@ -46,9 +46,24 @@ struct Input {
     picks: Option<usize>,
     starts: Option<usize>,
     ends: Option<usize>,
-    key: Vec<Vec<String>>,
-    measures: Vec<Vec<String>>,
+    /// Rules in place of `where`: where each is in the matcher, and its
+    /// number among the derivation's.
+    counted: Vec<(usize, usize)>,
+    /// The column the records are kept in as they came.
+    raw_column: String,
+    key: Vec<Spot>,
+    measures: Vec<Spot>,
     carry: Vec<Vec<String>>,
+}
+
+/// Where a part of the key, or what a measure is of, is read from.
+enum Spot {
+    Column(Vec<String>),
+    /// A path into the record as it came, which is JSON: so for a field a
+    /// Sigma correlation names that the dataset keeps in no column.
+    Record(String),
+    /// The rules the event fired.
+    Rules,
 }
 
 pub struct Derivation {
@@ -91,10 +106,10 @@ impl Derivation {
     pub fn compile(
         name: &str,
         source: &str,
+        definition: Definition,
         ocsf: &str,
         readable: &BTreeMap<String, Readable>,
     ) -> Result<Derivation, String> {
-        let definition = Definition::read(source)?;
         let mut inputs = Vec::new();
         let mut level = 0;
         for dataset in definition.reads.all() {
@@ -121,26 +136,70 @@ impl Derivation {
             let picks = asked("where", &definition.picks)?;
             let starts = asked("starts", &definition.starts)?;
             let ends = asked("ends", &definition.ends)?;
+            // Rules in place of `where`: those of them that are for this
+            // dataset, each by its number among them all.
+            let mut counted = Vec::new();
+            for (number, (rule_name, rule)) in definition.counted.iter().enumerate() {
+                if !helios_detect::is_for(rule, &found.described) {
+                    continue;
+                }
+                let at = matcher
+                    .add(rule)
+                    .map_err(|why| format!("the rule {rule_name}, in {dataset}: {why}"))?;
+                counted.push((at, number));
+            }
+            if !definition.counted.is_empty() && counted.is_empty() {
+                return Err(format!("none of the rules it counts is for {dataset}"));
+            }
             let matcher = (!matcher.is_empty()).then_some(matcher);
             let place = |what: &str, part: &str, path: &str| {
                 read::place(columns, path)
                     .map_err(|why| format!("{what} {part}, in {dataset}: {why}"))
             };
+            // A field named as the log names it is found as a rule's is:
+            // the column the dataset says it is; a column, where the rules
+            // here are written in column names; or the record itself,
+            // where records are JSON.
+            let in_columns = counted.iter().all(|(_, number)| {
+                definition.counted[*number].1.logsource.product.as_deref()
+                    == Some(helios_detect::NATIVE)
+            });
+            let spot = |what: &str, part: &str, path: &str| -> Result<Spot, String> {
+                if !definition.in_log_names {
+                    return place(what, part, path).map(Spot::Column);
+                }
+                match found.described.fields.get(path) {
+                    Some(column) => place(what, part, column).map(Spot::Column),
+                    None if in_columns => place(what, part, path).map(Spot::Column),
+                    None if found.described.json => Ok(Spot::Record(path.to_string())),
+                    None => Err(format!(
+                        "{what} {part}, in {dataset}: the dataset has nothing by the name \
+                         {path}: its pack says which column no such field is, and its \
+                         records are not JSON to read it from"
+                    )),
+                }
+            };
             let key = definition
                 .key
                 .iter()
-                .map(|(part, path)| place("the key's", part, path))
+                .map(|(part, path)| spot("the key's", part, path))
                 .collect::<Result<_, _>>()?;
             let mut measures = Vec::new();
             for (measure, what) in &definition.measures {
-                let path = place("the measure", measure, what.column())?;
-                if matches!(what, Measure::Sum(_)) && !read::is_number(columns, &path) {
+                if what.column() == crate::define::RULES {
+                    measures.push(Spot::Rules);
+                    continue;
+                }
+                let spot = spot("the measure", measure, what.column())?;
+                let is_number =
+                    matches!(&spot, Spot::Column(path) if read::is_number(columns, path));
+                if matches!(what, Measure::Sum(_)) && !is_number {
                     return Err(format!(
                         "the measure {measure}, in {dataset}: {} is not a number, so there is no sum of it",
                         what.column()
                     ));
                 }
-                measures.push(path);
+                measures.push(spot);
             }
             let carry = definition
                 .carry
@@ -154,6 +213,8 @@ impl Derivation {
                 picks,
                 starts,
                 ends,
+                counted,
+                raw_column: found.described.raw_column.clone(),
                 key,
                 measures,
                 carry,
@@ -239,9 +300,23 @@ impl Derivation {
             Some(matcher) => matcher.matches(batch),
             None => Vec::new(),
         };
+        // Where rules stand in place of `where`: the rows any of them
+        // fired on, and for each row which.
+        let mut fired: std::collections::BTreeMap<u32, Vec<String>> = Default::default();
+        for (at, number) in &input.counted {
+            for row in &hits[*at] {
+                fired
+                    .entry(*row)
+                    .or_default()
+                    .push(self.definition.counted[*number].0.clone());
+            }
+        }
         let mut hit = |at: Option<usize>| at.map(|at| std::mem::take(&mut hits[at]));
-        let rows: Vec<u32> =
-            hit(input.picks).unwrap_or_else(|| (0..batch.num_rows() as u32).collect());
+        let rows: Vec<u32> = match (hit(input.picks), input.counted.is_empty()) {
+            (Some(rows), _) => rows,
+            (None, true) => (0..batch.num_rows() as u32).collect(),
+            (None, false) => fired.keys().copied().collect(),
+        };
         let (starts, ends) = (hit(input.starts), hit(input.ends));
         state.counts.picked += rows.len() as u64;
         if rows.is_empty() {
@@ -264,23 +339,41 @@ impl Derivation {
             true => logged.clone(),
             false => read::instants(batch, &path(&[TIME]), &rows),
         };
-        let key: Vec<_> = input
+        // What is read from the records themselves, each record read once.
+        let of_records: Vec<&str> = input
             .key
             .iter()
-            .map(|path| read::texts(batch, path, &rows))
+            .chain(&input.measures)
+            .filter_map(|spot| match spot {
+                Spot::Record(path) => Some(path.as_str()),
+                _ => None,
+            })
             .collect();
+        let mut from_records =
+            read::of_records(batch, &input.raw_column, &of_records, &rows).into_iter();
+        let mut texts = |spot: &Spot| match spot {
+            Spot::Column(path) => read::texts(batch, path, &rows),
+            Spot::Record(_) => from_records.next().unwrap_or_default(),
+            Spot::Rules => Vec::new(),
+        };
+        let key: Vec<_> = input.key.iter().map(&mut texts).collect();
         enum Column {
             Texts(Vec<Option<String>>),
             Numbers(Vec<Option<f64>>),
+            /// The rules each row fired.
+            Rules,
         }
         let measures: Vec<Column> = self
             .definition
             .measures
             .values()
             .zip(&input.measures)
-            .map(|(measure, path)| match measure {
-                Measure::Distinct(_) => Column::Texts(read::texts(batch, path, &rows)),
-                Measure::Sum(_) => Column::Numbers(read::numbers(batch, path, &rows)),
+            .map(|(measure, spot)| match (measure, spot) {
+                (_, Spot::Rules) => Column::Rules,
+                (Measure::Sum(_), Spot::Column(path)) => {
+                    Column::Numbers(read::numbers(batch, path, &rows))
+                }
+                (_, spot) => Column::Texts(texts(spot)),
             })
             .collect();
         let carry: Vec<_> = input
@@ -311,6 +404,9 @@ impl Derivation {
                     }
                     Column::Numbers(numbers) => {
                         numbers[at].map_or(Measured::Nothing, Measured::Number)
+                    }
+                    Column::Rules => {
+                        Measured::Several(fired.get(&rows[at]).cloned().unwrap_or_default())
                     }
                 })
                 .collect();
@@ -400,6 +496,9 @@ impl Derivation {
                 .into()
         };
         let mut record = serde_json::Map::new();
+        record.insert("id".into(), json!(self.id(&group.key, group.window)));
+        record.insert("name".into(), json!(self.name));
+        record.insert("title".into(), json!(self.definition.title));
         record.insert("key".into(), key.into());
         record.insert("count".into(), json!(group.count));
         record.insert("measures".into(), measures.into());

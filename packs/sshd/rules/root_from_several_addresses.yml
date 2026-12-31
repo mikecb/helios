@@ -1,0 +1,25 @@
+title: Root logged in to one host from several addresses
+id: 2d0f9b7e-41a3-4f0e-b0a6-5c8e7b1d9f32
+status: test
+description: >
+  Root logins to one host were accepted from three addresses or more within
+  an hour. One administrator comes from one place, and a job from one host.
+  Three places in an hour is a password or a key that more than one party
+  holds. This is a Sigma correlation: it counts what the rule
+  root_login_accepted fires on, and Helios keeps the count as an event.
+tags:
+  - attack.initial_access
+  - attack.t1078.003
+correlation:
+  type: value_count
+  rules:
+    - root_login_accepted
+  group-by:
+    - dst_endpoint.hostname
+  timespan: 1h
+  condition:
+    field: src_endpoint.ip
+    gte: 3
+falsepositives:
+  - Administrators on a rota who all log in as root within the hour
+level: high

@@ -103,6 +103,8 @@ fuzz_target!(|data: &[u8]| {
     let Ok(rule) = std::str::from_utf8(rule) else {
         return;
     };
+    // As a pack reads a file: a rule, or a correlation of rules.
+    let _ = helios_detect::sigma::read(rule, "fuzz.counted");
     let Ok(rules) = helios_detect::parse(rule) else {
         return;
     };

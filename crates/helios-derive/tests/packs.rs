@@ -102,6 +102,7 @@ fn accounts_guessed(wait: &str) -> Source {
     Source {
         name: "test/accounts_guessed".to_string(),
         ocsf: "1.9.0".to_string(),
+        definition: None,
         text: format!(
             "title: One address guessed at several accounts\nkind: aggregate\n\
              dataset: sshd.accounts_guessed\nreads: sshd.password_guessed\n\
@@ -183,6 +184,7 @@ fn what_cannot_run_is_refused_and_says_why() {
             name: name.to_string(),
             text: other.replace(old, new),
             ocsf: guessed.ocsf.clone(),
+            definition: None,
         }
     };
 
@@ -243,6 +245,7 @@ fn what_cannot_run_is_refused_and_says_why() {
             )
             .replace("reads: sshd.password_guessed", &format!("reads: {reads}")),
         ocsf: "1.9.0".to_string(),
+        definition: None,
     };
     let (compiled, refused) = compile(
         &[

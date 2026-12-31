@@ -275,8 +275,11 @@ fn test(args: Test) -> Result<()> {
                 rules_failed += 1;
             }
         }
-        if !derived.is_empty() {
-            println!("  derivations: {}", derived.len());
+        // A correlation among the rules is a derivation too, and is tried
+        // by its rule's cases above.
+        let written = derived.iter().filter(|one| one.of_rule.is_none()).count();
+        if written > 0 {
+            println!("  derivations: {written}");
         }
         for result in helios_derive::pack::test(&pack, &derived) {
             derivations += 1;

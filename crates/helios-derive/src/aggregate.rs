@@ -36,6 +36,8 @@ pub enum Measured {
     Nothing,
     Text(String),
     Number(f64),
+    /// Several values at once: the rules one event fired.
+    Several(Vec<String>),
 }
 
 /// The value of a carried column in the earliest and the latest event that
@@ -95,15 +97,17 @@ impl Group {
         self.first = self.first.min(time);
         self.last = self.last.max(time);
         for (at, measured) in measured.iter().enumerate() {
+            let mut one = |value: &String| {
+                if self.distinct[at].len() < MOST_DISTINCT {
+                    self.distinct[at].insert(value.clone());
+                } else if !self.distinct[at].contains(value) {
+                    self.full[at] = true;
+                }
+            };
             match measured {
                 Measured::Nothing => {}
-                Measured::Text(value) => {
-                    if self.distinct[at].len() < MOST_DISTINCT {
-                        self.distinct[at].insert(value.clone());
-                    } else if !self.distinct[at].contains(value) {
-                        self.full[at] = true;
-                    }
-                }
+                Measured::Text(value) => one(value),
+                Measured::Several(values) => values.iter().for_each(one),
                 Measured::Number(value) => self.sums[at] += value,
             }
         }

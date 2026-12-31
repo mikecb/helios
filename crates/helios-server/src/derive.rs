@@ -130,11 +130,7 @@ impl Derivations {
             .collect();
         let sources: Vec<Source> = kept
             .iter()
-            .map(|kept| Source {
-                name: kept.derivation.name(&kept.pack),
-                text: kept.derivation.source.clone(),
-                ocsf: kept.ocsf.clone(),
-            })
+            .map(|kept| kept.derivation.source(&kept.pack, &kept.ocsf))
             .collect();
         let (compiled, mut refused) = helios_derive::compile(&sources, &mapped);
 

@@ -173,6 +173,7 @@ fn engine(input: &Input) -> Engine {
         name: "fuzz/failures".to_string(),
         text,
         ocsf: helios_ocsf::CURRENT.to_string(),
+        definition: None,
     }];
     let (compiled, refused) =
         helios_derive::compile(&sources, &BTreeMap::from([("fuzz".to_string(), dataset)]));

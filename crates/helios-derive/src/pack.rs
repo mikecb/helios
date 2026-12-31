@@ -20,6 +20,7 @@ use helios_types::TimeBounds;
 use serde::Deserialize;
 use serde_json::Value as Json;
 
+use crate::define::Definition;
 use crate::engine::{Engine, Source, compile};
 
 /// The directory of a pack its derivations are in.
@@ -68,9 +69,23 @@ pub struct PackDerivation {
     pub file: String,
     pub source: String,
     pub cases: Vec<Case>,
+    /// What it says, where that is not read from its text: so for a Sigma
+    /// correlation among the pack's rules, which is tested by its rule's
+    /// cases and not by cases of its own.
+    pub of_rule: Option<Definition>,
 }
 
 impl PackDerivation {
+    /// It, as something to compile.
+    pub fn source(&self, pack: &str, ocsf: &str) -> Source {
+        Source {
+            name: self.name(pack),
+            text: self.source.clone(),
+            ocsf: ocsf.to_string(),
+            definition: self.of_rule.clone(),
+        }
+    }
+
     /// The name it is known by: its pack's, and its file's without the
     /// ending.
     pub fn name(&self, pack: &str) -> String {
@@ -104,6 +119,55 @@ impl DerivationResult {
 /// `derivations` directory, in the order of their names, each with the
 /// cases beside it.
 pub fn load(pack: &Pack) -> Result<Vec<PackDerivation>, String> {
+    let mut all = load_dir(pack)?;
+    all.extend(of_correlations(pack)?);
+    Ok(all)
+}
+
+/// The Sigma correlations among a pack's rules, each as the derivation
+/// that makes its count an event.
+fn of_correlations(pack: &Pack) -> Result<Vec<PackDerivation>, String> {
+    let datasets = mapped(pack);
+    let mut all = Vec::new();
+    for kept in helios_detect::pack::load(pack)? {
+        let Some(counted) = &kept.counted else {
+            continue;
+        };
+        let here = |why: String| format!("the correlation {}: {why}", kept.file);
+        let reads: Vec<String> = datasets
+            .iter()
+            .filter(|(_, described)| {
+                counted
+                    .rules
+                    .iter()
+                    .any(|(_, _, rule)| helios_detect::is_for(rule, described))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        if reads.is_empty() {
+            return Err(here(
+                "the rules it counts are for none of this pack's datasets".to_string(),
+            ));
+        }
+        let definition = Definition::of_correlation(counted, &reads).map_err(here)?;
+        // Its text is the correlation's and its rules': it is another
+        // derivation when any of them changes.
+        let mut source = kept.source.clone();
+        for (_, text, _) in &counted.rules {
+            source.push_str("\n---\n");
+            source.push_str(text);
+        }
+        all.push(PackDerivation {
+            file: kept.file.clone(),
+            source,
+            cases: Vec::new(),
+            of_rule: Some(definition),
+        });
+    }
+    Ok(all)
+}
+
+fn load_dir(pack: &Pack) -> Result<Vec<PackDerivation>, String> {
     let dir = pack.dir.join(DIR);
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
@@ -144,6 +208,7 @@ pub fn load(pack: &Pack) -> Result<Vec<PackDerivation>, String> {
             file,
             source,
             cases,
+            of_rule: None,
         });
     }
     Ok(derivations)
@@ -153,11 +218,7 @@ pub fn load(pack: &Pack) -> Result<Vec<PackDerivation>, String> {
 pub fn sources(pack: &Pack, derivations: &[PackDerivation]) -> Vec<Source> {
     derivations
         .iter()
-        .map(|kept| Source {
-            name: kept.name(&pack.name),
-            text: kept.source.clone(),
-            ocsf: pack.ocsf.clone(),
-        })
+        .map(|kept| kept.source(&pack.name, &pack.ocsf))
         .collect()
 }
 
@@ -177,6 +238,8 @@ pub fn test(pack: &Pack, derivations: &[PackDerivation]) -> Vec<DerivationResult
     derivations
         .iter()
         .zip(&sources)
+        // A correlation is tried by its rule's cases.
+        .filter(|(kept, _)| kept.of_rule.is_none())
         .map(|(kept, source)| {
             let mut result = DerivationResult {
                 file: kept.file.clone(),

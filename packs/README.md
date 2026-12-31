@@ -462,12 +462,70 @@ Every field of such a rule must be a column of the dataset's table.
 | Values | Text without regard to case, with `*` and `?`; numbers; `true` and `false`; `null` for a field that is absent. A list is any of its values |
 | Modifiers | `contains`, `startswith`, `endswith`, `all`, `cased`, `re` (with `i`, `m`, `s`), `cidr`, `exists`, `fieldref`, `lt`, `lte`, `gt`, `gte`, `windash`, `base64`, `base64offset`, `utf16le`, `utf16be`, `utf16`, `wide` |
 
-Not read, and refused with the reason: correlations (a count or a sequence over
-several events, which wait for derived events), the old `| count()` conditions
-and `timeframe`, `expand` (placeholders filled from lists kept elsewhere), the
+Not read, and refused with the reason: the old `| count()` conditions and
+`timeframe`, `expand` (placeholders filled from lists kept elsewhere), the
 modifiers that take part of a time, and rule collections (`action:`). A modifier
 Helios does not know is an error, never ignored: a rule that silently means
 something else is worse than one that does not load.
+
+### Correlations
+
+A Sigma correlation counts what other rules fire on. It is a file among the
+pack's rules, and names the rules it counts by Sigma's `name`, by `id`, or by
+the name of their files:
+
+```yaml
+title: Root logged in to one host from several addresses
+correlation:
+  type: value_count
+  rules:
+    - root_login_accepted
+  group-by:
+    - dst_endpoint.hostname
+  timespan: 1h
+  condition:
+    field: src_endpoint.ip
+    gte: 3
+level: high
+```
+
+Helios reads it as what it is here: a [derivation](#derivations) that makes the
+count an event, and a rule on that event. So the burst is an event whether or
+not anyone is alerted to it, in a dataset named for the pack and the file
+(`sshd.root_from_several_addresses`), and the rule is the correlation's own
+title, level and tags, firing once when the count is first met. Its cases give
+`records`, as any rule's on a derived dataset do.
+
+| `type` | Counts |
+|---|---|
+| `event_count` | The events its rules fire on |
+| `value_count` | The different values of the condition's `field` among them |
+| `temporal` | How many of its rules fired: all of them, unless the condition says |
+
+A field in `group-by`, and a `value_count`'s field, is found as a rule's fields
+are: the column the dataset's `[dataset.sigma.fields]` says it is; a column,
+where the rules counted are written in OCSF's names; or the record itself,
+where records are JSON. From a record it is the one value at that path, by
+keys alone: text, a number, or true or false.
+
+The event is an OCSF Detection Finding (class 2004), with what it is a count
+for in `helios.key`. The correlation's title reaches it as data: nothing the
+correlation says is written into the program that makes the event.
+
+What differs from Sigma, and what is not read:
+
+- **Windows are fixed.** The `timespan` is a window that begins on a multiple
+  of its length, as an aggregate's does. Three events inside five minutes that
+  fall either side of where one window ends and the next begins are two counts
+  and not one. It may be `1d` at most.
+- **A correlation with no `group-by` is refused.** Helios counts for each of
+  something.
+- **`temporal_ordered` is refused** until there are sequences, and so are
+  `aliases`, a correlation of correlations (write a derivation that reads the
+  other's dataset), `neq`, and the sums, averages and percentiles of Sigma 2.1.
+- **The rules it counts are rules of the pack like any other,** with cases of
+  their own, on or off as a person decides. The correlation counts what they
+  would fire on either way.
 
 A regular expression is [Rust's](https://docs.rs/regex/latest/regex/#syntax):
 it has no lookaround and no backreferences, and takes time in proportion to what
@@ -573,7 +631,8 @@ emit: |
 | `most` | The most groups held at once, 100,000 unless said. An event that would begin one more is left out, and counted |
 | `emit` | A VRL program that writes the event, as a mapping does, with the group as `.record` |
 
-`.record` in `emit` holds `key` (each part by its name), `count`, `measures`,
+`.record` in `emit` holds `id` (the event's), `name` and `title` (the
+derivation's), `key` (each part by its name), `count`, `measures`,
 `first` and `last` (what `carry` named), `start` and `end` (the times of the
 first and last event), `window` (`from` and `to`, for an aggregate), `outcome`
 (for a span or a state change), `open`, and `full`: the measures that stopped
