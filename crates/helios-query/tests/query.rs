@@ -8,7 +8,7 @@ use helios_map::{Columns, Mapper, Mapping};
 use helios_parse::parse;
 use helios_query::{Limits, query};
 use helios_store::index::INDEX_PROPERTY;
-use helios_store::{Compaction, RECORDS, Store, TimeBounds, build_batch, conform};
+use helios_store::{Compaction, RECORDS, Retention, Store, TimeBounds, build_batch, conform};
 use helios_types::{Format, Record};
 
 const NOON: i64 = 1_798_632_000_000_000;
@@ -690,4 +690,181 @@ async fn a_search_for_a_value_opens_only_the_files_that_could_hold_it() {
     // Eleven files with a row for the row buffered before, now flushed:
     // two with no filter, and the merged one, are opened.
     assert_eq!(asked_and_skipped(&store, seen), (12, 9));
+}
+
+fn words_asked_and_skipped(store: &Store, before: (u64, u64)) -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let counts = store.skipped();
+    (
+        counts.words_asked.load(Relaxed) - before.0,
+        counts.words_skipped.load(Relaxed) - before.1,
+    )
+}
+
+fn files_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(entry.path());
+            } else {
+                found.push(entry.path());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[tokio::test]
+async fn a_search_for_a_word_opens_only_the_files_whose_records_could_hold_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    let line = |n: u64| format!("Failed password for user{n} from 10.0.{n}.7 port 4242 ssh2");
+    // Eight files of records as they came, one line in each.
+    for n in 0..8 {
+        append(&store, &[record("auth", Format::Text, &line(n))], n + 1);
+        store.flush().await.unwrap();
+    }
+    // And one line not yet in a file.
+    append(&store, &[record("auth", Format::Text, &line(8))], 9);
+    let table = dir.path().join("warehouse/helios/records");
+    assert_eq!(files_in(&table.join("index")).len(), 8);
+
+    let search = |needle: &str| format!("SELECT raw FROM records WHERE has_word(raw, '{needle}')");
+    // A word in one file: the other seven are left shut.
+    let seen = words_asked_and_skipped(&store, (0, 0));
+    assert_eq!(texts(&store, &search("user5")).await, vec![line(5)]);
+    assert_eq!(words_asked_and_skipped(&store, seen), (8, 7));
+    // An address, which is words every file has, joined as one file has
+    // them. In either case, and with the words around it.
+    for needle in ["10.0.3.7", "USER3 from 10.0.3.7", "0.3.7 port"] {
+        let seen = words_asked_and_skipped(&store, (0, 0));
+        assert_eq!(
+            texts(&store, &search(needle)).await,
+            vec![line(3)],
+            "{needle}"
+        );
+        assert_eq!(words_asked_and_skipped(&store, seen), (8, 7), "{needle}");
+    }
+    // A word every file has opens every file, and the buffered row is
+    // found with the rest.
+    let seen = words_asked_and_skipped(&store, (0, 0));
+    assert_eq!(
+        count(
+            &store,
+            &search("password").replace("raw FROM", "count(*) FROM")
+        )
+        .await,
+        9
+    );
+    assert_eq!(words_asked_and_skipped(&store, seen), (8, 0));
+    assert_eq!(texts(&store, &search("user8")).await, vec![line(8)]);
+    // Part of a word is not the word: nothing is found, where LIKE finds it
+    // by reading everything.
+    let seen = words_asked_and_skipped(&store, (0, 0));
+    assert_eq!(texts(&store, &search("user")).await, Vec::<String>::new());
+    assert_eq!(words_asked_and_skipped(&store, seen), (8, 8));
+    assert_eq!(
+        count(
+            &store,
+            "SELECT count(*) FROM records WHERE raw LIKE '%user%'"
+        )
+        .await,
+        9
+    );
+    // Two words: both must be there, and each rules out the files of the
+    // other.
+    let both =
+        "SELECT count(*) FROM records WHERE has_word(raw, 'user1') AND has_word(raw, 'user2')";
+    let seen = words_asked_and_skipped(&store, (0, 0));
+    assert_eq!(count(&store, both).await, 0);
+    assert_eq!(words_asked_and_skipped(&store, seen), (8, 8));
+
+    // A file whose filter is gone is read like any other.
+    let gone = files_in(&table.join("index")).remove(0);
+    std::fs::remove_file(gone).unwrap();
+    let seen = words_asked_and_skipped(&store, (0, 0));
+    assert_eq!(
+        count(
+            &store,
+            &search("nobody").replace("raw FROM", "count(*) FROM")
+        )
+        .await,
+        0
+    );
+    assert_eq!(words_asked_and_skipped(&store, seen), (8, 7));
+    for n in 0..9 {
+        assert_eq!(
+            texts(&store, &search(&format!("user{n}"))).await,
+            vec![line(n)]
+        );
+    }
+
+    // An event keeps its record too, and is searched the same way.
+    let door = table_for(&store, "door", DOOR).await;
+    for n in 0..3 {
+        let body = format!(
+            r#"{{"ts":{},"who":"guest{n}","door":"north"}}"#,
+            NOON / 1_000_000
+        );
+        map(&store, "door", &door, &[&body], 10 + n);
+        store.flush().await.unwrap();
+    }
+    let seen = words_asked_and_skipped(&store, (0, 0));
+    let found = texts(
+        &store,
+        "SELECT \"user\".name FROM door WHERE has_word(raw_data, 'guest1')",
+    )
+    .await;
+    assert_eq!(found, vec!["guest1"]);
+    assert_eq!(words_asked_and_skipped(&store, seen), (3, 2));
+
+    // Compaction makes the filter of the file it writes, and the filters
+    // of the files it replaced go when those do.
+    let now = std::time::UNIX_EPOCH
+        + std::time::Duration::from_micros((NOON + 30 * 3_600_000_000) as u64);
+    let policy = Compaction {
+        min_files: 3,
+        ..Compaction::default()
+    };
+    let done = store.compact(&policy, now).await.unwrap();
+    // The three of the door, and the nine of the records beside them.
+    assert_eq!((done.files_in, done.files_out), (12, 2));
+    assert_eq!(texts(&store, &search("user0")).await, vec![line(0)]);
+    let seen = words_asked_and_skipped(&store, (0, 0));
+    let sql = "SELECT count(*) FROM door WHERE has_word(raw_data, 'guest2')";
+    assert_eq!(count(&store, sql).await, 1);
+    assert_eq!(words_asked_and_skipped(&store, seen), (1, 0));
+    let seen = words_asked_and_skipped(&store, (0, 0));
+    let sql = "SELECT count(*) FROM door WHERE has_word(raw_data, 'guest9')";
+    assert_eq!(count(&store, sql).await, 0);
+    assert_eq!(words_asked_and_skipped(&store, seen), (1, 1));
+
+    let door_dir = dir.path().join("warehouse/helios/door");
+    assert_eq!(files_in(&door_dir.join("index")).len(), 4);
+    let retention = Retention {
+        snapshots: std::time::Duration::ZERO,
+        keep_snapshots: 1,
+        unreferenced: std::time::Duration::ZERO,
+    };
+    store
+        .tidy(
+            &retention,
+            std::time::SystemTime::now() + std::time::Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    assert_eq!(files_in(&door_dir.join("data")).len(), 1);
+    assert_eq!(files_in(&door_dir.join("index")).len(), 1);
+    assert_eq!(
+        count(
+            &store,
+            "SELECT count(*) FROM door WHERE has_word(raw_data, 'north')"
+        )
+        .await,
+        3
+    );
 }

@@ -25,6 +25,7 @@ use iceberg::transaction::{ApplyTransactionAction, Transaction};
 
 use crate::manifests::Manifests;
 use crate::table::local_path;
+use crate::words;
 
 /// What is kept that a table no longer needs to answer a query.
 #[derive(Clone, Debug)]
@@ -180,6 +181,7 @@ pub fn remove_unreferred(
     for (sub, kinds) in [
         ("data", &[".parquet"][..]),
         ("metadata", &[".avro", ".metadata.json"][..]),
+        ("index", &[words::SUFFIX][..]),
     ] {
         let mut dirs = vec![table_dir.join(sub)];
         while let Some(dir) = dirs.pop() {
@@ -202,6 +204,13 @@ pub fn remove_unreferred(
                     .to_str()
                     .is_some_and(|name| kinds.iter().any(|kind| name.ends_with(kind)));
                 if !kind.is_file() || !ours || referred.contains(&path) {
+                    continue;
+                }
+                // A word filter is needed for as long as the data file it
+                // is of, which lies under `data` as this does under `index`.
+                if sub == "index"
+                    && data_file_of(table_dir, &path).is_some_and(|d| referred.contains(&d))
+                {
                     continue;
                 }
                 let about = entry.metadata()?;
@@ -228,4 +237,11 @@ pub fn remove_unreferred(
 pub fn millis(time: SystemTime) -> i64 {
     time.duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
+}
+
+/// The data file a word filter is of.
+fn data_file_of(table_dir: &Path, filter: &Path) -> Option<PathBuf> {
+    let rest = filter.strip_prefix(table_dir.join("index")).ok()?;
+    let rest = rest.to_str()?.strip_suffix(words::SUFFIX)?;
+    Some(table_dir.join("data").join(rest))
 }

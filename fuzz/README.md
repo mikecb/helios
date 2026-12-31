@@ -18,6 +18,7 @@ for a panic, a hang, or a broken promise.
 | `otlp_logs` | An OTLP logs request, as protobuf or as JSON | Each log record in it becomes one record: a JSON object, filed under a dataset's name, whose time reads back as the time the sender gave |
 | `events` | Records of any format, received at any time | Each becomes one row. The row holds the bytes that arrived. Its time is near the time received |
 | `map_records` | Records, run through the `sshd` mapping or through one that hands whatever a record holds to columns of every type | Each becomes one row that fits its table, in a class OCSF has, with a time near the time received and the record kept beside it, exactly. The rows can be arranged for a table that keeps its columns in another order and has one more. The same records are the same rows |
+| `word_filter` | The records of a data file, and something to search them for | If any record holds it, as `has_word` reads "holds", the file's filter of words says the file could |
 
 Not fuzzed: SQL, which is DataFusion's parser and planner and has its own.
 

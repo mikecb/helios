@@ -1879,9 +1879,12 @@ dependencies = [
  "helios-types",
  "iceberg",
  "iceberg-catalog-sql",
+ "memchr",
  "parquet",
+ "serde_json",
  "sqlx",
  "tokio",
+ "twox-hash",
  "uuid",
 ]
 

@@ -29,14 +29,14 @@ use datafusion::datasource::listing::{
 use datafusion::logical_expr::{Expr, TableProviderFilterPushDown, TableType};
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::empty::EmptyExec;
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt};
 use helios_store::index::{Needle, Skipped, indexed, may_hold};
 use iceberg::scan::FileScanTask;
 use iceberg::table::Table;
 use iceberg_datafusion::physical_plan::convert_filters_to_predicate;
 use url::Url;
 
-use crate::needles::needles;
+use crate::needles::{needles, words};
 
 #[derive(Debug)]
 pub struct Committed {
@@ -155,6 +155,33 @@ impl TableProvider for Committed {
         needles.retain(|needle| indexed.contains(&needle.column));
         if !needles.is_empty() && !files.is_empty() {
             files = could_hold(files, needles, self.skipped.clone()).await?;
+        }
+        // And where one says its record must hold a word, the file's filter
+        // of words is.
+        let words: Vec<String> = match helios_store::words::column(&self.table) {
+            Some(of) => words(filters)
+                .into_iter()
+                .filter_map(|(column, needle)| (column == of).then_some(needle))
+                .collect(),
+            None => Vec::new(),
+        };
+        let words = helios_store::words::hashes(&words);
+        if !words.is_empty() && !files.is_empty() {
+            let asked = futures::stream::iter(files)
+                .map(|file| async {
+                    let could = helios_store::words::may_hold(
+                        &self.table,
+                        file.data_file_path(),
+                        &words,
+                        &self.skipped,
+                    )
+                    .await;
+                    could.then_some(file)
+                })
+                .buffered(16)
+                .collect::<Vec<_>>()
+                .await;
+            files = asked.into_iter().flatten().collect();
         }
         if files.is_empty() {
             let schema = match projection {

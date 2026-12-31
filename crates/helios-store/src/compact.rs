@@ -18,12 +18,12 @@
 //! instead of growing by one with each flush.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use arrow::array::RecordBatch;
+use arrow::array::{AsArray, RecordBatch};
 use arrow::datatypes::SchemaRef;
 use iceberg::MetadataLocation;
 use iceberg::spec::{
@@ -46,6 +46,7 @@ use crate::batch::conform;
 use crate::manifests::{Live, Manifests};
 use crate::recover::CatalogRow;
 use crate::table::{self, local_path};
+use crate::words::{self, Words};
 
 /// When an hour's files are merged.
 #[derive(Clone, Debug)]
@@ -177,7 +178,7 @@ pub async fn merge(
     schema: &SchemaRef,
     hour: i32,
     inputs: &[Live],
-) -> Result<Vec<DataFile>> {
+) -> Result<(Vec<DataFile>, Vec<PathBuf>)> {
     let metadata = table.metadata();
     let iceberg_schema = metadata.current_schema().clone();
     let rolling = RollingFileWriterBuilder::new_with_default_file_size(
@@ -196,16 +197,40 @@ pub async fn merge(
         Struct::from_iter([Some(Literal::int(hour))]),
     );
     let mut writer = DataFileWriterBuilder::new(rolling).build(Some(key)).await?;
+    // The words of the rows as they pass, for the filter kept beside the
+    // new file. Text is some four times its size on disk.
+    let column = words::column(table);
+    let on_disk: u64 = inputs.iter().map(|f| f.bytes).sum();
+    let mut found = Words::for_text_of(on_disk.saturating_mul(4));
     for input in inputs {
         let path = local_path(&input.location);
         let schema = schema.clone();
         // One small file at a time is all that is held.
         let batches = tokio::task::spawn_blocking(move || read(&path, &schema)).await??;
         for batch in batches {
+            if let Some(text) = column.and_then(|c| batch.column_by_name(c)) {
+                let text = text
+                    .as_string_opt::<i32>()
+                    .context("the record is not text")?;
+                text.iter().flatten().for_each(|t| found.add(t.as_bytes()));
+            }
             writer.write(batch).await?;
         }
     }
-    Ok(writer.close().await?)
+    let files = writer.close().await?;
+    let filters = match column {
+        Some(_) => HashMap::from([(Some(hour), found.filter())]),
+        None => HashMap::new(),
+    };
+    let beside = words::write(table, &files, &filters).await?;
+    Ok((files, beside))
+}
+
+/// What a compaction wrote: the data files, and the word filters kept
+/// beside them.
+pub struct New {
+    pub files: Vec<DataFile>,
+    pub beside: Vec<PathBuf>,
 }
 
 /// An entry of a manifest with what it inherits from the manifest filled in.
@@ -248,9 +273,13 @@ pub async fn replace(
     table: &Table,
     table_dir: &Path,
     inputs: &[Live],
-    outputs: Vec<DataFile>,
+    new: New,
     manifests: &mut Manifests,
 ) -> Result<()> {
+    let New {
+        files: outputs,
+        beside,
+    } = new;
     let metadata = table.metadata();
     if metadata.format_version() != FormatVersion::V2 {
         bail!(
@@ -342,7 +371,8 @@ pub async fn replace(
     // this snapshot.
     let bytes_out: u64 = outputs.iter().map(DataFile::file_size_in_bytes).sum();
     let files_out = outputs.len();
-    let new_files: Vec<_> = outputs.iter().map(|f| local_path(f.file_path())).collect();
+    let mut new_files: Vec<_> = outputs.iter().map(|f| local_path(f.file_path())).collect();
+    new_files.extend(beside);
     let mut changes = new_manifest()?;
     for file in outputs {
         changes.add_file(file, sequence_number)?;

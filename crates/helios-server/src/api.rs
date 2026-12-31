@@ -250,6 +250,8 @@ async fn stats(State(api): State<Api>) -> Response {
         "compaction_failures": load(&s.compaction_failures),
         "index_files_asked": load(&searched.asked),
         "index_files_skipped": load(&searched.skipped),
+        "word_files_asked": load(&searched.words_asked),
+        "word_files_skipped": load(&searched.words_skipped),
         "receipt_to_queryable_micros": load(&s.receipt_to_queryable_micros),
         "max_receipt_to_queryable_micros": load(&s.max_receipt_to_queryable_micros),
         "sum_receipt_to_queryable_micros": load(&s.sum_receipt_to_queryable_micros),
