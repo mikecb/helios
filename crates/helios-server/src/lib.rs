@@ -12,6 +12,7 @@ mod api;
 pub mod coverage;
 pub mod derive;
 pub mod detect;
+pub mod feeds;
 mod mcp;
 mod process;
 pub mod proposals;
@@ -249,6 +250,7 @@ pub async fn start(config: Config) -> Result<Running> {
         coverage: Coverage::open(&config.data_dir, helios_types::now_micros()),
         detections,
         derivations,
+        feeds: Arc::new(feeds::Feeds::open(&config.data_dir).await?),
         stats,
         time_bounds: config.time_bounds,
         flush_bytes: config.flush_bytes,
@@ -258,6 +260,7 @@ pub async fn start(config: Config) -> Result<Running> {
         .recover()
         .await
         .context("replaying the write-ahead log")?;
+    core.derivations.resume(helios_types::now_micros());
     // Then what the packs now ask for, if that differs, once nothing in the
     // log was sent by the old routes. If the log cannot be emptied (a table
     // that cannot be written to), Helios runs as it did, by the routes the

@@ -60,6 +60,33 @@ pub struct Rate {
     pub settled: bool,
 }
 
+/// What a key's rate was over one stretch of time: for the `series` feed.
+/// A stretch is a bucket, where buckets are an hour or longer, and
+/// otherwise the hour that the buckets summed began in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Point {
+    pub key: Vec<String>,
+    pub start: i64,
+    pub end: i64,
+    pub events: u64,
+    /// What was expected, and the spread about it: nothing where any of
+    /// it was still being learnt.
+    pub usual: Option<f64>,
+    pub spread: Option<f64>,
+}
+
+/// An hour's buckets, summed as they are judged.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Hour {
+    start: i64,
+    events: u64,
+    usual: f64,
+    /// The sum of the squares of the buckets' spreads.
+    squares: f64,
+    /// Whether every bucket of it so far was judged, and none learnt.
+    judged: bool,
+}
+
 /// A mean and a spread that follow what they are given, weighted towards
 /// the last `most` of it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -128,6 +155,10 @@ struct Series {
     /// what was usual before them, and not by each other.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     waiting: BTreeMap<usize, (f64, u32)>,
+    /// The hour being summed for the `series` feed, where the derivation
+    /// is published and its buckets are shorter than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hour: Option<Hour>,
 }
 
 #[derive(Default)]
@@ -135,6 +166,13 @@ pub struct Rates {
     series: HashMap<Vec<String>, Series>,
     /// Every bucket before this one has been judged, for every key.
     judged: Option<i64>,
+    /// What has been judged since it was last asked for, where the
+    /// derivation is published.
+    points: Vec<Point>,
+    /// The latest bucket Helios was not listening for the whole of. It and
+    /// every one before it is not judged: nothing heard is not nothing
+    /// sent.
+    unheard: Option<i64>,
 }
 
 /// The same, as it is kept across a restart.
@@ -142,11 +180,22 @@ pub struct Rates {
 pub struct Kept {
     series: Vec<Series>,
     judged: Option<i64>,
+    #[serde(default)]
+    unheard: Option<i64>,
 }
 
 impl Rates {
     pub fn held(&self) -> usize {
         self.series.len()
+    }
+
+    /// Says that Helios has only now begun to listen again, having been
+    /// stopped. The buckets it was not listening for, and the one it began
+    /// again in, are not judged and not learnt from: a key is not told of
+    /// as gone quiet because Helios was.
+    pub fn resume(&mut self, definition: &Definition, now: i64) {
+        let bucket = now.div_euclid(definition.within.0);
+        self.unheard = self.unheard.max(Some(bucket));
     }
 
     /// Counts one event.
@@ -189,6 +238,7 @@ impl Rates {
                     run: None,
                     open: None,
                     waiting: BTreeMap::new(),
+                    hour: None,
                 })
             }
         };
@@ -216,6 +266,7 @@ impl Rates {
             return Vec::new();
         }
         self.judged = Some(through);
+        let unheard = self.unheard;
         let mut out = Vec::new();
         let mut gone = Vec::new();
         for series in self.series.values_mut() {
@@ -224,7 +275,18 @@ impl Rates {
             let quiet_from = series.latest.saturating_add(FORGOTTEN_AFTER / within + 1);
             let until = through.min(quiet_from);
             while series.next < until {
-                series.judge(definition, counts, &mut out);
+                let bucket = series.next;
+                if unheard.is_some_and(|unheard| bucket <= unheard) {
+                    series.next += 1;
+                    series.counted.remove(&bucket);
+                    series.run = None;
+                    series.hour = None;
+                    continue;
+                }
+                let (events, expected) = series.judge(definition, counts, &mut out);
+                if definition.publish {
+                    series.point(definition, bucket, events, expected, &mut self.points);
+                }
             }
             if through >= quiet_from {
                 if let Some(mut open) = series.open.take() {
@@ -245,17 +307,27 @@ impl Rates {
         out
     }
 
+    /// The rates judged since this was last asked, for the `series` feed.
+    /// Nothing, for a derivation that is not published.
+    pub fn points(&mut self) -> Vec<Point> {
+        let mut points = std::mem::take(&mut self.points);
+        points.sort_by(|a, b| (a.start, &a.key).cmp(&(b.start, &b.key)));
+        points
+    }
+
     pub fn keep(&self) -> Kept {
         let mut series: Vec<Series> = self.series.values().cloned().collect();
         series.sort_by(|a, b| a.key.cmp(&b.key));
         Kept {
             series,
             judged: self.judged,
+            unheard: self.unheard,
         }
     }
 
     pub fn restore(&mut self, kept: Kept) {
         self.judged = kept.judged;
+        self.unheard = kept.unheard;
         self.series = kept
             .series
             .into_iter()
@@ -273,8 +345,66 @@ fn end(bucket: i64, definition: &Definition) -> i64 {
 }
 
 impl Series {
-    /// Judges the next bucket, and makes it part of what is usual.
-    fn judge(&mut self, definition: &Definition, counts: &mut Counts, out: &mut Vec<Telling>) {
+    /// Adds a judged bucket to what the `series` feed is told.
+    fn point(
+        &mut self,
+        definition: &Definition,
+        bucket: i64,
+        events: u64,
+        expected: Option<(f64, f64)>,
+        points: &mut Vec<Point>,
+    ) {
+        let within = definition.within.0;
+        let start = bucket.saturating_mul(within);
+        if within >= HOUR {
+            points.push(Point {
+                key: self.key.clone(),
+                start,
+                end: start.saturating_add(within),
+                events,
+                usual: expected.map(|(usual, _)| usual),
+                spread: expected.map(|(_, spread)| spread),
+            });
+            return;
+        }
+        // A bucket is counted in the hour it began in.
+        let hour = start.div_euclid(HOUR) * HOUR;
+        if let Some(before) = self.hour.take_if(|before| before.start != hour) {
+            points.push(Point {
+                key: self.key.clone(),
+                start: before.start,
+                end: before.start + HOUR,
+                events: before.events,
+                usual: before.judged.then_some(before.usual),
+                spread: before.judged.then_some(before.squares.sqrt()),
+            });
+        }
+        let sum = self.hour.get_or_insert(Hour {
+            start: hour,
+            events: 0,
+            usual: 0.0,
+            squares: 0.0,
+            judged: true,
+        });
+        sum.events += events;
+        match expected {
+            Some((usual, spread)) => {
+                sum.usual += usual;
+                sum.squares += spread * spread;
+            }
+            None => sum.judged = false,
+        }
+    }
+
+    /// Judges the next bucket, and makes it part of what is usual. Returns
+    /// how many events it had, and what was expected of it and the spread
+    /// it was judged by, where it was judged.
+    fn judge(
+        &mut self,
+        definition: &Definition,
+        counts: &mut Counts,
+        out: &mut Vec<Telling>,
+    ) -> (u64, Option<(f64, f64)>) {
         let within = definition.within.0;
         let bucket = self.next;
         self.next += 1;
@@ -302,7 +432,7 @@ impl Series {
             counts.learned += events;
             self.slots[slot].take(seen, of_slot);
             self.all.take(seen, of_all);
-            return;
+            return (events, None);
         }
         let expected = match self.slots[slot] {
             usual if usual.n >= enough => usual,
@@ -354,7 +484,7 @@ impl Series {
                     self.slots = vec![Usual::default(); SLOTS];
                     self.waiting.clear();
                     self.run = None;
-                    return;
+                    return (events, Some((usual, spread)));
                 }
             }
             Some(open) => {
@@ -450,6 +580,7 @@ impl Series {
                 }
             }
         }
+        (events, Some((usual, spread)))
     }
 }
 
@@ -729,6 +860,114 @@ mod tests {
         assert_eq!(counts.late, before + 1);
         feed(&mut whole, &d, &mut counts, "db", DAY + 8, &[1]);
         assert_eq!(counts.over, 1);
+    }
+
+    #[test]
+    fn a_key_is_not_told_of_as_quiet_because_helios_was_stopped() {
+        let d = rate("");
+        let mut counts = Counts::default();
+        let busy = vec![40; DAY as usize];
+        let stopped_for = 18;
+
+        // Stopped for three hours and not said so: every key went quiet.
+        let mut state = Rates::default();
+        feed(&mut state, &d, &mut counts, "web", 0, &busy);
+        let now = (DAY + stopped_for) * BUCKET + 5 * MINUTE;
+        assert_eq!(told(&state.close(&d, &mut counts, now)).len(), 1);
+
+        // Said so, as a start says it: nothing is told of, the bucket it
+        // began again in is not judged by the little it holds, and what
+        // comes after is judged as before.
+        let mut state = Rates::default();
+        feed(&mut state, &d, &mut counts, "web", 0, &busy);
+        let kept = serde_json::to_vec(&state.keep()).unwrap();
+        let mut state = Rates::default();
+        state.restore(serde_json::from_slice(&kept).unwrap());
+        state.resume(&d, now);
+        assert!(state.close(&d, &mut counts, now).is_empty());
+        let after = DAY + stopped_for;
+        assert!(feed(&mut state, &d, &mut counts, "web", after, &[3, 40, 40, 40]).is_empty());
+        // A key that then does stop is told of.
+        let stops = state.close(&d, &mut counts, (after + 4 + 3) * BUCKET + MINUTE);
+        assert_eq!(told(&stops).len(), 1);
+        assert_eq!(stops[0].group.outcome.as_deref(), Some("below"));
+        assert_eq!(stops[0].group.first / BUCKET, after + 4);
+    }
+
+    #[test]
+    fn a_published_rate_says_what_each_hour_was() {
+        let mut counts = Counts::default();
+        // Not published: nothing is kept to say.
+        let quiet = rate("");
+        let mut state = Rates::default();
+        feed(&mut state, &quiet, &mut counts, "web", 0, &[2; 30]);
+        assert!(state.points().is_empty());
+
+        // Ten-minute buckets are summed to the hour they began in, and an
+        // hour is told of once a bucket of the next has been judged.
+        let d = rate("publish: true\nlearn: 2h\n");
+        let mut state = Rates::default();
+        feed(&mut state, &d, &mut counts, "web", 0, &[2; 6 * 3 + 1]);
+        let points = state.points();
+        let said: Vec<_> = points
+            .iter()
+            .map(|p| {
+                (
+                    p.start / HOUR,
+                    p.end / HOUR,
+                    p.events,
+                    p.usual.map(|u| u.round()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [(0, 1, 12, None), (1, 2, 12, None), (2, 3, 12, Some(12.0))]
+        );
+        assert_eq!(points[2].key, ["web"]);
+        let spread = points[2].spread.unwrap();
+        assert!((spread - (6.0f64 * 2.0).sqrt()).abs() < 0.01, "{spread}");
+        // Asked for once.
+        assert!(state.points().is_empty());
+        // The hour being summed is kept across a restart.
+        let kept = serde_json::to_vec(&state.keep()).unwrap();
+        let mut after = Rates::default();
+        after.restore(serde_json::from_slice(&kept).unwrap());
+        feed(&mut after, &d, &mut counts, "web", 19, &[2; 6]);
+        let points = after.points();
+        assert_eq!(points.len(), 1);
+        assert_eq!((points[0].start / HOUR, points[0].events), (3, 12));
+
+        // Buckets of an hour or more are each their own.
+        let hourly = Definition::read(
+            "title: t\nkind: state_change\nchange: departed\ndataset: made\nreads: read\n\
+             key:\n  host: host\nwithin: 2h\nwait: 1m\npublish: true\nemit: .class_uid = 0\n",
+        )
+        .unwrap();
+        let mut state = Rates::default();
+        for at in 0..3 {
+            let time = at * 2 * HOUR + MINUTE;
+            let seen = Seen {
+                key: vec!["web".to_string()],
+                time,
+                logged: time,
+                measured: &[],
+                carried: &[],
+                source: 0,
+            };
+            state.add(&hourly, &mut counts, seen);
+        }
+        state.close(&hourly, &mut counts, 6 * HOUR + MINUTE);
+        let points = state.points();
+        assert_eq!(points.len(), 3);
+        assert_eq!(
+            (
+                points[1].start / HOUR,
+                points[1].end / HOUR,
+                points[1].events
+            ),
+            (2, 4, 1)
+        );
     }
 
     #[test]

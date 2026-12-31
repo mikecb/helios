@@ -287,6 +287,29 @@ impl Engine {
         made
     }
 
+    /// Says that Helios has only now begun to listen again (see
+    /// [`crate::rate::Rates::resume`]).
+    pub fn resume(&mut self, now: i64) {
+        for running in &mut self.running {
+            let definition = &running.derivation.definition;
+            if definition.is_rate() {
+                running.state.rates.resume(definition, now);
+            }
+        }
+    }
+
+    /// What the published rates were, since this was last asked: each with
+    /// the derivation it is of. For the `series` feed.
+    pub fn points(&mut self) -> Vec<(Arc<Derivation>, crate::rate::Point)> {
+        let mut points = Vec::new();
+        for running in &mut self.running {
+            for point in running.state.rates.points() {
+                points.push((running.derivation.clone(), point));
+            }
+        }
+        points
+    }
+
     fn run(&mut self, queue: &mut Queue, bounds: TimeBounds, made: &mut Vec<Made>) {
         while let Some((dataset, batch, told)) = queue.pop_front() {
             let Some(readers) = self.readers.get(&dataset).cloned() else {

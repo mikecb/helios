@@ -1594,6 +1594,20 @@ the feed where there is one.
 Horae keeps its own syslog ingest for a site with no Helios. Where both run, sources
 send to Helios and Horae reads Helios.
 
+**As built** ([FEEDS.md](FEEDS.md)). `events` and `series` are served, in the family's
+convention: lines only ever added to, one sequence of cursors through both, a
+snapshot and the changes after it. The lines are kept in SQLite beside the tables
+and written as events are made, before the state that made them can be checkpointed,
+so a crash tells of them again and never loses one; and a line that repeats its
+key's newest, or is an earlier telling than it, is not written, so a reader sees
+each telling once. Which events are published is the derivation's to say
+(`publish: true`), since what is worth another system's knowing is a judgement
+about the event and not about the deployment. `series` is per dataset, where the
+table above says per source: a line an hour for each of fifty thousand senders is
+more than its reader wants, and the senders are in `coverage`. It is by time of
+receipt, and has no line for an hour Helios was not running. The other six feeds
+wait for what they would publish. Horae does not read these yet.
+
 ### 13.3 Cases and Horae's groups
 
 Helios and Horae each gather small things into one large thing, by different rules,
@@ -1922,8 +1936,10 @@ Licence: MIT, as the siblings.
    runs derivations on the way in and at any depth, their state kept across a
    restart, and their events in tables of their own; rules on what derivations
    make (6.6); Sigma's correlations (9.1); sequences and fusion; a rate that
-   left what is usual for it (9.3). Next: the feeds; deriving again over what
-   is stored.*
+   left what is usual for it (9.3); the `events` and `series` feeds (13.2).
+   Not built: `detections`, which waits for alerts and cases (step 5); Horae
+   reading the feeds, which is a change to Horae; deriving again over what is
+   stored.*
 5. **Entities and the graph.** Bindings, Nomos's `catalog` and `structure`,
    interactions, edge summaries, first-seen and neighbourhood queries. Counting
    baselines. Alerts and cases. The triage and tuning agents. Referrals to Horae.
@@ -2034,6 +2050,9 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Which telling a reader of derived events takes | One of them, so an event is counted once: the final unless it asks for the first. A telling's time is by the events' times, not the clock (6.6) | 2026-12-31 |
 | How a sequence is found | Wherever its steps happened in order within its time, by keeping for each key the latest beginning of each length. Checked against trying every way (6.6) | 2026-12-31 |
 | What a deviation is judged by | Its own key's hour of the week, by Horae's rule: three buckets beyond four spreads, the spread no less than chance. Learnt from only as far as the edge, a burst only once over, and a shift settled after a week (6.6) | 2026-12-31 |
+| What is published in `events` | What a derivation says to, with `publish: true`. Lines are written as events are made and a repeated or earlier telling is not written, so at-least-once tellings are published once (13.2) | 2026-12-31 |
+| What `series` is of | Each dataset by the hour, by time of receipt, and each key of a published rate. Not each sender: those are too many (13.2) | 2026-12-31 |
+| Helios's own outage and a rate | The buckets Helios was stopped for are not judged or learnt from (6.6) | 2026-12-31 |
 | How long a fusion takes accounts | For `within` after the first, and no longer. Keys are columns; fusing by entity waits for bindings (6.6) | 2026-12-31 |
 | Rules on derived events | Asked of every telling, with no memory of having fired: a rule that should fire once names the telling (6.6) | 2026-12-31 |
 | A derivation's conditions | Sigma's, in the events' column names, compiled into the matcher rules use. Its `emit` is VRL. One language for both was the plan; asking a condition of every event a column at a time, and reading Sigma's correlations, were worth two (6.6) | 2026-12-31 |

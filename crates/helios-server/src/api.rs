@@ -72,6 +72,8 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/detections", get(detections))
         .route("/v1/attacks", get(attacks))
         .route("/v1/derivations", get(derivations))
+        .route("/feeds/v1/{feed}/snapshot", get(feed_snapshot))
+        .route("/feeds/v1/{feed}/changes", get(feed_changes))
         .route("/v1/detections/{pack}/{rule}/enable", post(enable))
         .route("/v1/detections/{pack}/{rule}/disable", post(disable))
         .route("/v1/detections/{pack}/{rule}/replay", post(replay_one))
@@ -126,6 +128,117 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 #[derive(Deserialize)]
 struct QueryRequest {
     sql: String,
+}
+
+/// What a feed's endpoints are asked with: nothing but these.
+type Asked = axum::extract::Query<Vec<(String, String)>>;
+
+/// The one value of the one parameter a request may have, or why not.
+fn asked<'a>(given: &'a [(String, String)], may: &[&str]) -> Result<Vec<Option<&'a str>>, String> {
+    if let Some((name, _)) = given.iter().find(|(name, _)| !may.contains(&name.as_str())) {
+        return Err(format!("{name} is not a parameter of this"));
+    }
+    may.iter()
+        .map(|name| {
+            let mut values = given.iter().filter(|(given, _)| given == name);
+            let first = values.next().map(|(_, value)| value.as_str());
+            match values.next() {
+                Some(_) => Err(format!("{name} is given twice")),
+                None => Ok(first),
+            }
+        })
+        .collect()
+}
+
+fn feed_named(feed: &str) -> Result<&'static str, Response> {
+    crate::feeds::FEEDS
+        .into_iter()
+        .find(|known| *known == feed)
+        .ok_or_else(|| {
+            error(
+                StatusCode::NOT_FOUND,
+                &format!(
+                    "there is no feed {feed:?}: the feeds are {}",
+                    crate::feeds::FEEDS.join(", ")
+                ),
+            )
+        })
+}
+
+fn page(page: anyhow::Result<crate::feeds::Page>) -> Response {
+    match page {
+        Ok(page) => (
+            [(header::CONTENT_TYPE, "application/x-ndjson")],
+            page.body(),
+        )
+            .into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
+/// `GET /feeds/v1/{feed}/snapshot[?as_of=TIME]`: the newest line of every
+/// record, then a trailer naming the cursor to follow changes from.
+async fn feed_snapshot(
+    State(api): State<Api>,
+    Path(feed): Path<String>,
+    axum::extract::Query(given): Asked,
+) -> Response {
+    let feed = match feed_named(&feed) {
+        Ok(feed) => feed,
+        Err(refused) => return refused,
+    };
+    let as_of = match asked(&given, &["as_of"]) {
+        Ok(values) => values[0],
+        Err(why) => return error(StatusCode::BAD_REQUEST, &why),
+    };
+    let as_of = match as_of.map(crate::feeds::parse_time) {
+        Some(None) => return error(StatusCode::BAD_REQUEST, "as_of is a date or a time"),
+        Some(Some(time)) => Some(time),
+        None => None,
+    };
+    let now = helios_types::now_micros();
+    page(api.core.feeds.snapshot(feed, as_of, now).await)
+}
+
+/// `GET /feeds/v1/{feed}/changes?after=CURSOR[&limit=N]`: the lines after
+/// a cursor, in order, then a trailer saying whether there are more.
+async fn feed_changes(
+    State(api): State<Api>,
+    Path(feed): Path<String>,
+    axum::extract::Query(given): Asked,
+) -> Response {
+    let feed = match feed_named(&feed) {
+        Ok(feed) => feed,
+        Err(refused) => return refused,
+    };
+    let (after, limit) = match asked(&given, &["after", "limit"]) {
+        Ok(values) => (values[0], values[1]),
+        Err(why) => return error(StatusCode::BAD_REQUEST, &why),
+    };
+    let most = crate::feeds::MOST_LINES;
+    let Some(after) = after else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "after: a cursor, or 0 for everything",
+        );
+    };
+    let Some(after) = after.parse::<i64>().ok().filter(|after| *after >= 0) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "after is a cursor a trailer gave, or 0",
+        );
+    };
+    let limit = match limit.map(|limit| limit.parse::<usize>()) {
+        None => most,
+        Some(Ok(limit)) if (1..=most).contains(&limit) => limit,
+        Some(_) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                &format!("limit is from 1 to {most}"),
+            );
+        }
+    };
+    page(api.core.feeds.changes(feed, after, limit).await)
 }
 
 /// `POST /v1/query`: one SQL statement, as `{"sql": "..."}` or as the body
@@ -749,7 +862,7 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
             .ok()
             .and_then(Result::ok)
     };
-    json!({
+    let mut stats = json!({
         "ingest": api.ingest.stats().snapshot(),
         "processed_records": load(&s.processed_records),
         "parse_errors": load(&s.parse_errors),
@@ -791,7 +904,12 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
         "sum_receipt_to_queryable_micros": load(&s.sum_receipt_to_queryable_micros),
         "processed_segments": load(&s.processed_segments),
         "process_cpu_seconds": process_cpu_seconds(),
-    })
+    });
+    // More than the macro will take in one object.
+    stats["derived_events"] = load(&s.derived_events).into();
+    stats["feed_lines"] = load(&s.feed_lines).into();
+    stats["feed_failures"] = load(&s.feed_failures).into();
+    stats
 }
 
 fn error(status: StatusCode, message: &str) -> Response {

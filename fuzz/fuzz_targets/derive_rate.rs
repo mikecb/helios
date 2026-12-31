@@ -1,8 +1,8 @@
 //! A rate against its own past: whatever a key's buckets held and however
 //! the clock went forward, a departure is told of once as open and ended
 //! once, under one id; what is told does not depend on Helios having
-//! stopped and started; and at the end of time nothing is left open or
-//! held.
+//! stopped and started, with or without saying it was not listening; and
+//! at the end of time nothing is left open or held.
 //!
 //! The operator is fed directly, without a table in front of it: the
 //! reading of events is `derive_aggregate`'s to try.
@@ -31,6 +31,8 @@ struct Step {
     far: bool,
     /// Whether Helios stops and starts after it.
     stop: bool,
+    /// Whether it had been stopped until now, and says so.
+    resumed: bool,
 }
 
 #[derive(Arbitrary, Debug)]
@@ -82,6 +84,9 @@ fn run(definition: &Definition, input: &Input, stops: bool) -> (Vec<Telling>, Co
             );
         }
         clock += step.forward as i64 * MINUTE * if step.far { 60 * 24 } else { 1 };
+        if step.resumed {
+            state.resume(definition, clock);
+        }
         all.extend(state.close(definition, &mut counts, clock));
         if stops && step.stop {
             let kept = serde_json::to_vec(&state.keep()).expect("it is plain data");

@@ -290,6 +290,9 @@ struct Inner {
 pub struct Coverage {
     path: PathBuf,
     inner: Mutex<Inner>,
+    /// When this was opened: since when Helios has been listening, this
+    /// time.
+    opened: i64,
 }
 
 impl Source {
@@ -414,6 +417,7 @@ impl Coverage {
         Self {
             path,
             inner: Mutex::new(inner),
+            opened: now,
         }
     }
 
@@ -469,6 +473,30 @@ impl Coverage {
         checked.went_silent.sort();
         inner.changed |= changed;
         checked
+    }
+
+    /// How many records each dataset received in each whole hour of the
+    /// last day that is over by `now`: the dataset, the hour's beginning,
+    /// and the count, every source of the dataset together. An hour that
+    /// was over before Helios was started this time is not given: it was
+    /// given then if Helios was running, and if it was not, nothing
+    /// received is not what is known of it. For the `series` feed.
+    pub fn hourly(&self, now: i64) -> Vec<(String, i64, u64)> {
+        let inner = self.inner.lock().unwrap();
+        let hour = now.div_euclid(HOUR);
+        let first = (hour - HOURS as i64 + 1)
+            .max(inner.since.div_euclid(HOUR) + 1)
+            .max(self.opened.div_euclid(HOUR));
+        let mut sums: std::collections::BTreeMap<(String, i64), u64> = Default::default();
+        for ((dataset, _), known) in &inner.sources {
+            for period in first..hour {
+                *sums.entry((dataset.clone(), period)).or_default() +=
+                    known.by_hour.get(period, hour) as u64;
+            }
+        }
+        sums.into_iter()
+            .map(|((dataset, period), records)| (dataset, period * HOUR, records))
+            .collect()
     }
 
     /// When Helios began keeping this, and what it knows as of `now`: a row
@@ -816,6 +844,78 @@ mod tests {
         );
         let now = later + 2 * HOUR + 15 * DAY;
         assert_eq!(row(&coverage, "office", now).longest_quiet_seconds, 0);
+    }
+
+    #[test]
+    fn what_each_dataset_received_in_each_hour_that_is_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let coverage = coverage(dir.path());
+        let mut seq = 0;
+        // Two sources of one dataset in the hour after noon, one of them
+        // again two hours on, and another dataset once.
+        hear_at(
+            &coverage,
+            &mut seq,
+            "web-1",
+            (0..5).map(|n| NOON + HOUR + n * MINUTE),
+        );
+        hear_at(
+            &coverage,
+            &mut seq,
+            "web-2",
+            (0..3).map(|n| NOON + HOUR + n * MINUTE),
+        );
+        hear_at(
+            &coverage,
+            &mut seq,
+            "web-1",
+            (0..2).map(|n| NOON + 3 * HOUR + n * MINUTE),
+        );
+        coverage.hear(
+            seq + 1,
+            HashMap::from([(
+                From {
+                    dataset: "dns".into(),
+                    source: "ns-1".into(),
+                    class: None,
+                },
+                heard(7, NOON + 3 * HOUR, NOON + 3 * HOUR),
+            )]),
+        );
+        // Twenty minutes into the hour after: the hour now is not over,
+        // and the one Helios began in is not whole.
+        let now = NOON + 4 * HOUR + 20 * MINUTE;
+        let hours = |dataset: &str| -> Vec<(i64, u64)> {
+            coverage
+                .hourly(now)
+                .into_iter()
+                .filter(|(of, _, _)| of == dataset)
+                .map(|(_, start, records)| ((start - NOON) / HOUR, records))
+                .collect()
+        };
+        assert_eq!(hours("sshd"), [(1, 8), (2, 0), (3, 2)]);
+        assert_eq!(hours("dns"), [(1, 0), (2, 0), (3, 7)]);
+        // Two days on with nothing heard, every hour of the last day had
+        // nothing in it.
+        let later = coverage.hourly(now + 2 * DAY);
+        assert!(
+            later.iter().all(|(_, _, records)| *records == 0),
+            "{later:?}"
+        );
+        assert_eq!(later.len(), 2 * (HOURS - 1));
+
+        // Stopped, and started half way through the fourth hour: the
+        // hours over by then are not this start's to tell of, and the one
+        // it started in has what the last one heard in it.
+        coverage.save().unwrap();
+        let again = Coverage::open(dir.path(), NOON + 3 * HOUR + 30 * MINUTE);
+        let hours: Vec<(i64, u64)> = again
+            .hourly(now)
+            .into_iter()
+            .filter(|(of, _, _)| of == "sshd")
+            .map(|(_, start, records)| ((start - NOON) / HOUR, records))
+            .collect();
+        assert_eq!(hours, [(3, 2)]);
     }
 
     #[test]

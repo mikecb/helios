@@ -258,6 +258,51 @@ impl Derivations {
         conformed(&inner.tables, made)
     }
 
+    /// Says that Helios has only now begun to listen again, once the log
+    /// has been given: what was not heard while it was stopped is not
+    /// taken for what was not sent.
+    pub fn resume(&self, now: i64) {
+        self.inner.lock().unwrap().engine.resume(now);
+    }
+
+    /// The datasets whose events are published in the `events` feed: for
+    /// each, the derivation that makes it.
+    pub fn published(&self) -> HashMap<String, crate::feeds::Publisher> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .engine
+            .running()
+            .iter()
+            .filter(|running| running.derivation.definition.publish)
+            .map(|running| {
+                let derivation = &running.derivation;
+                (
+                    derivation.definition.dataset.clone(),
+                    crate::feeds::Publisher {
+                        name: derivation.name.clone(),
+                        title: derivation.definition.title.clone(),
+                        dataset: derivation.definition.dataset.clone(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// What the published rates were since this was last asked, as lines
+    /// of the `series` feed.
+    pub fn series(&self) -> Vec<crate::feeds::Line> {
+        let mut inner = self.inner.lock().unwrap();
+        inner
+            .engine
+            .points()
+            .into_iter()
+            .map(|(derivation, point)| {
+                let names = derivation.definition.key.keys();
+                crate::feeds::rate_line(&derivation.name, names, &point)
+            })
+            .collect()
+    }
+
     /// The datasets the derivations make, for rules to be written on. Each
     /// is described with its table's columns, which are those the
     /// derivation fills and any an older telling of it did.

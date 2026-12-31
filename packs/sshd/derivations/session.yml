@@ -32,6 +32,7 @@ within: 1d
 carry:
   host: dst_endpoint.hostname
   method: auth_protocol
+publish: true
 emit: |
   .class_uid = 3002
   .activity_id = 1

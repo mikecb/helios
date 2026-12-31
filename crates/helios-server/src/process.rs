@@ -71,6 +71,9 @@ pub struct ServerStats {
     pub signal_failures: AtomicU64,
     /// Events the derivations made.
     pub derived_events: AtomicU64,
+    /// Lines published in the feeds, and times publishing failed.
+    pub feed_lines: AtomicU64,
+    pub feed_failures: AtomicU64,
 }
 
 pub struct Core {
@@ -97,6 +100,8 @@ pub struct Core {
     pub detections: Detections,
     /// The derivations, and what each holds.
     pub derivations: Arc<Derivations>,
+    /// What is published for the systems beside Helios.
+    pub feeds: Arc<crate::feeds::Feeds>,
     pub stats: ServerStats,
     pub time_bounds: TimeBounds,
     pub flush_bytes: usize,
@@ -226,9 +231,12 @@ impl Core {
             tracing::error!("the table of signals is always there, and is not");
             return;
         };
+        let published = derive.published();
         let made = tokio::task::spawn_blocking(move || {
             let (mut batches, mut found) = (Vec::new(), Found::default());
+            let mut lines = Vec::new();
             for told in derive.close(now, bounds) {
+                publish_events(&published, &told, &mut lines);
                 if let Some(set) = running.set(&told.dataset) {
                     match set.signals(&told.batch, &signals_schema, now_micros()) {
                         Ok(Some(signals)) => {
@@ -248,14 +256,16 @@ impl Core {
                 found.derived += told.batch.num_rows() as u64;
                 batches.push((told.table, told.batch));
             }
-            (batches, found)
+            lines.extend(derive.series());
+            (batches, found, lines)
         })
         .await;
         match made {
-            Ok((made, found)) => {
+            Ok((made, found, lines)) => {
                 if let Err(e) = self.store.append(None, made) {
                     tracing::error!("derived events could not be kept: {e:#}");
                 } else {
+                    self.publish(&lines).await;
                     self.stats
                         .derived_events
                         .fetch_add(found.derived, Ordering::Relaxed);
@@ -310,6 +320,7 @@ impl Core {
             .map(|(table, _)| table.clone())
             .collect();
         let newest = records.iter().map(|r| r.received_at).max();
+        let published = derive.published();
         let running = self.detections.running();
         let signals_schema = self
             .store
@@ -324,7 +335,7 @@ impl Core {
         let oldest = records.iter().map(|r| r.received_at).min();
         let count = records.len() as u64;
 
-        let (batches, errors, heard, found) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (batches, errors, heard, found, lines) = tokio::task::spawn_blocking(move || -> Result<_> {
             let parsed = parse_all(&routes, records);
             let errors = parsed.iter().filter(|(_, p, _)| p.error.is_some()).count() as u64;
 
@@ -358,6 +369,7 @@ impl Core {
                 batches.push((RECORDS.to_string(), batch));
             }
             let mut found = Found::default();
+            let mut lines = Vec::new();
             let mut taken: Vec<(String, Vec<RecordBatch>)> = Vec::new();
             for (at, (target, rows)) in routes.targets.iter().zip(mapped).enumerate() {
                 if rows.is_empty() {
@@ -400,6 +412,7 @@ impl Core {
                     .map(|(dataset, batches)| (dataset.as_str(), batches.as_slice()))
                     .collect();
                 for told in derive.segment(seq, &events, newest, bounds) {
+                    publish_events(&published, &told, &mut lines);
                     // A rule on what a derivation makes is asked of each
                     // telling of it, as it is made.
                     if !skip_signals && let Some(set) = running.set(&told.dataset) {
@@ -423,13 +436,18 @@ impl Core {
                         batches.push((told.table, told.batch));
                     }
                 }
+                lines.extend(derive.series());
             }
-            Ok((batches, errors, heard, found))
+            Ok((batches, errors, heard, found, lines))
         })
         .await?
         .with_context(|| format!("building rows from log segment {seq}"))?;
         let rows = batches.iter().map(|(_, b)| b.num_rows()).sum();
         self.store.append(Some(seq), batches)?;
+        // While the gate is held, so before what the derivations hold can
+        // be written down: what is lost here by a crash is told of again
+        // from the log, and what is told of twice is published once.
+        self.publish(&lines).await;
         // A segment replayed after a crash may have been counted before it.
         if committed.is_none() || self.coverage.through() < Some(seq) {
             self.coverage.hear(seq, heard);
@@ -529,9 +547,35 @@ impl Core {
         }
     }
 
+    /// Publishes lines in the feeds. A failure is said and counted, and
+    /// stops nothing: the events the lines are of are kept all the same.
+    async fn publish(&self, lines: &[crate::feeds::Line]) {
+        match self.feeds.publish(lines, now_micros()).await {
+            Ok(written) => {
+                self.stats.feed_lines.fetch_add(written, Ordering::Relaxed);
+            }
+            Err(e) => {
+                self.stats.feed_failures.fetch_add(1, Ordering::Relaxed);
+                tracing::error!(
+                    lines = lines.len(),
+                    "lines could not be published in the feeds: {e:#}"
+                );
+            }
+        }
+    }
+
     /// One look, as of `now`.
     pub async fn check_sources(self: &Arc<Self>, now: i64) -> coverage::Checked {
         let found = self.coverage.check(now);
+        // What each dataset received in each hour that is over. An hour
+        // published before and counted the same since is not a line.
+        let hours: Vec<_> = self
+            .coverage
+            .hourly(now)
+            .iter()
+            .map(|(dataset, start, records)| crate::feeds::dataset_line(dataset, *start, *records))
+            .collect();
+        self.publish(&hours).await;
         self.stats
             .coverage_sources
             .store(found.sources, Ordering::Relaxed);
@@ -782,6 +826,25 @@ const IDLE_SLACK: Duration = Duration::from_secs(2);
 
 /// How many records are worth a thread of their own.
 const WORTH_A_THREAD: usize = 1024;
+
+/// Adds the lines of the `events` feed that a batch of derived events is,
+/// where its derivation is published.
+fn publish_events(
+    published: &HashMap<String, crate::feeds::Publisher>,
+    told: &crate::derive::Told,
+    lines: &mut Vec<crate::feeds::Line>,
+) {
+    let Some(by) = published.get(&told.dataset) else {
+        return;
+    };
+    match crate::feeds::event_lines(&told.batch, by) {
+        Ok(made) => lines.extend(made),
+        Err(e) => tracing::error!(
+            dataset = told.dataset,
+            "derived events could not be made lines of the events feed: {e:#}"
+        ),
+    }
+}
 
 fn threads_for(records: usize) -> usize {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
