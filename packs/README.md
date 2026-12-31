@@ -43,6 +43,7 @@ name = "sshd"
 format = "syslog"
 mapping = "sshd.vrl"
 personal = ["user.name", "src_endpoint.ip"]
+index = ["user.name", "src_endpoint.ip"]
 syslog_app = ["sshd", "sshd-session"]
 ```
 
@@ -54,6 +55,7 @@ syslog_app = ["sshd", "sshd-session"]
 | `dataset.mapping` | The mapping, a file in the pack |
 | `dataset.columns` | Columns the mapping fills that Helios cannot see it fill. Needed for one thing: a list of objects built from a list in the record, as `map_values` does. `columns = ["resources.uid", "resources.type"]`. Each must be an attribute in OCSF |
 | `dataset.personal` | The columns that identify a person (DESIGN 14). Each must be one the mapping fills |
+| `dataset.index` | The columns searched for one value among very many: an address, a user, a request id. Every data file then keeps a filter of the values it holds in each, and a search for a value opens only the files that could hold it. Each must be a column of text the mapping fills, outside any list. Name the columns people look things up by, not every column: a filter costs about ten bits for each distinct value in a file, and a column of few values gains nothing |
 | `dataset.syslog_app` | Programs whose syslog messages are this dataset's, by the name each gives itself. A syslog listener hears every program on one port, and this is how a message finds its mapping. No two datasets may claim one program |
 
 ## Records that come by OTLP

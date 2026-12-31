@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use bytes::Bytes;
 use datafusion::arrow::array::{AsArray, RecordBatch};
 use datafusion::arrow::datatypes::{Fields, Int64Type};
@@ -5,7 +7,8 @@ use futures::TryStreamExt;
 use helios_map::{Columns, Mapper, Mapping};
 use helios_parse::parse;
 use helios_query::{Limits, query};
-use helios_store::{RECORDS, Store, TimeBounds, build_batch, conform};
+use helios_store::index::INDEX_PROPERTY;
+use helios_store::{Compaction, RECORDS, Store, TimeBounds, build_batch, conform};
 use helios_types::{Format, Record};
 
 const NOON: i64 = 1_798_632_000_000_000;
@@ -542,4 +545,149 @@ async fn a_query_reads_only_the_hours_it_asks_for_and_old_files_after_a_column_i
         4
     );
     assert_eq!(count(&store, "SELECT count(*) FROM events").await, 6);
+}
+
+/// How many files searches have asked the filters of, and how many those
+/// let them leave unopened, since `before`.
+fn asked_and_skipped(store: &Store, before: (u64, u64)) -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let counts = store.skipped();
+    (
+        counts.asked.load(Relaxed) - before.0,
+        counts.skipped.load(Relaxed) - before.1,
+    )
+}
+
+#[tokio::test]
+async fn a_search_for_a_value_opens_only_the_files_that_could_hold_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    const NET: &str = "
+        .class_uid = 4001
+        .src_endpoint.ip = del(.record.from)
+        .dst_endpoint.ip = del(.record.to)
+        .actor.user.name = del(.record.who)
+    ";
+    let at = |hour: i64, rest: &str| {
+        let seconds = (NOON + hour * 3_600_000_000) / 1_000_000;
+        format!(r#"{{"ts":{seconds},{rest}}}"#)
+    };
+    let row = |n: i64| {
+        at(
+            n,
+            &format!(r#""from":"10.0.0.{n}","to":"192.0.2.{n}","who":"user{n}""#),
+        )
+    };
+
+    // The first two files are written before the dataset names any column,
+    // and so carry no filters.
+    let net = table_for(&store, "net", NET).await;
+    for n in 0..2 {
+        map(&store, "net", &net, &[&row(n)], n as u64 + 1);
+        store.flush().await.unwrap();
+    }
+    // Then it names two, one of them two objects down.
+    let index = HashMap::from([(
+        INDEX_PROPERTY.to_string(),
+        "src_endpoint.ip,actor.user.name".to_string(),
+    )]);
+    store
+        .ensure_table("net", "net", &net.1.fields(), index)
+        .await
+        .unwrap();
+    for n in 2..10 {
+        map(&store, "net", &net, &[&row(n)], n as u64 + 1);
+        store.flush().await.unwrap();
+    }
+    // And one row not yet in any file.
+    map(&store, "net", &net, &[&row(10)], 11);
+
+    // One address: ten files could hold a row of any hour, and the filters
+    // of the eight that have them rule out seven.
+    let seen = asked_and_skipped(&store, (0, 0));
+    assert_eq!(seen, (0, 0));
+    let found = texts(
+        &store,
+        "SELECT actor.\"user\".name FROM net WHERE src_endpoint.ip = '10.0.0.7'",
+    )
+    .await;
+    assert_eq!(found, vec!["user7"]);
+    assert_eq!(asked_and_skipped(&store, seen), (10, 7));
+
+    // A column two objects down, and one of several values.
+    let seen = asked_and_skipped(&store, (0, 0));
+    let found = texts(
+        &store,
+        "SELECT src_endpoint.ip FROM net \
+         WHERE actor.\"user\".name IN ('user3', 'user8', 'nobody') ORDER BY 1",
+    )
+    .await;
+    assert_eq!(found, vec!["10.0.0.3", "10.0.0.8"]);
+    assert_eq!(asked_and_skipped(&store, seen), (10, 6));
+
+    // A value in no file is still found where it is: in a file with no
+    // filter, and among the rows still buffered.
+    for (ip, who) in [("10.0.0.1", "user1"), ("10.0.0.10", "user10")] {
+        let sql = format!("SELECT actor.\"user\".name FROM net WHERE src_endpoint.ip = '{ip}'");
+        assert_eq!(texts(&store, &sql).await, vec![who]);
+    }
+    // And a value nowhere opens only the files that cannot say.
+    let seen = asked_and_skipped(&store, (0, 0));
+    assert_eq!(
+        count(
+            &store,
+            "SELECT count(*) FROM net WHERE src_endpoint.ip = '10.9.9.9'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(asked_and_skipped(&store, seen), (10, 8));
+
+    // Both conditions must hold, so either can rule a file out.
+    let seen = asked_and_skipped(&store, (0, 0));
+    let sql = "SELECT count(*) FROM net \
+               WHERE src_endpoint.ip = '10.0.0.4' AND actor.\"user\".name = 'user5'";
+    assert_eq!(count(&store, sql).await, 0);
+    assert_eq!(asked_and_skipped(&store, seen), (10, 8));
+
+    // A column the dataset has not named is searched as before, with no
+    // file asked anything; nor is any where no value is required.
+    let seen = asked_and_skipped(&store, (0, 0));
+    assert_eq!(
+        count(
+            &store,
+            "SELECT count(*) FROM net WHERE dst_endpoint.ip = '192.0.2.4'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(asked_and_skipped(&store, seen), (0, 0));
+    let seen = asked_and_skipped(&store, (0, 0));
+    assert_eq!(
+        count(
+            &store,
+            "SELECT count(*) FROM net WHERE src_endpoint.ip <> '10.0.0.4'"
+        )
+        .await,
+        10
+    );
+    assert_eq!(asked_and_skipped(&store, seen), (0, 0));
+
+    // Compaction writes the filters of the file it makes: the hours here
+    // are single files, so make one hour of several and merge it.
+    for n in 0..4 {
+        let body = at(20, &format!(r#""from":"10.1.0.{n}","who":"late{n}""#));
+        map(&store, "net", &net, &[&body], 12 + n as u64);
+        store.flush().await.unwrap();
+    }
+    let now = std::time::UNIX_EPOCH
+        + std::time::Duration::from_micros((NOON + 30 * 3_600_000_000) as u64);
+    let done = store.compact(&Compaction::default(), now).await.unwrap();
+    assert_eq!((done.files_in, done.files_out), (4, 1));
+    let seen = asked_and_skipped(&store, (0, 0));
+    let sql = "SELECT actor.\"user\".name FROM net WHERE src_endpoint.ip = '10.1.0.2'";
+    assert_eq!(texts(&store, sql).await, vec!["late2"]);
+    // Eleven files with a row for the row buffered before, now flushed:
+    // two with no filter, and the merged one, are opened.
+    assert_eq!(asked_and_skipped(&store, seen), (12, 9));
 }

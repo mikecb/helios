@@ -8,3 +8,5 @@ name = "home_assistant"
 format = "json"
 mapping = "events.vrl"
 personal = ["actor.user.uid", "user.uid"]
+# Searched for one value: each data file keeps a filter of what it holds.
+index = ["actor.user.uid", "device.uid"]

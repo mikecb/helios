@@ -8,5 +8,7 @@ name = "sshd"
 format = "syslog"
 mapping = "sshd.vrl"
 personal = ["user.name", "src_endpoint.ip"]
+# Searched for one value: each data file keeps a filter of what it holds.
+index = ["user.name", "src_endpoint.ip"]
 # OpenSSH 9.8 and later log a session from a process of its own.
 syslog_app = ["sshd", "sshd-session"]

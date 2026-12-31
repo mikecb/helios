@@ -23,7 +23,8 @@ record whose dataset has a mapping becomes an [OCSF](https://schema.ocsf.io) eve
 in a table of that dataset's own; the rest are kept as they came. About once a
 minute everything is committed to Apache Iceberg tables of Parquet files on local
 disk, with a SQLite catalog beside them, and the small files of each hour are
-merged once the hour has settled. There is no index yet, no rules and no graph.
+merged once the hour has settled. A search for one value in a column a pack has
+named opens only the files that could hold it. There are no rules yet and no graph.
 
 ```bash
 cargo build --release
@@ -119,6 +120,26 @@ it is written in quotes wherever it comes: `"user".name`, `actor."user".uid`.
 each mapped dataset how many records its mapping made events of and how many it
 could not.
 
+### Finding one value
+
+A log store is mostly asked for needles: one address, one user, one request id,
+among months of rows. A pack names the columns such searches are made on
+(`index = ["user.name", "src_endpoint.ip"]`), and every data file written for that
+dataset then carries Parquet's own bloom filter for each: about ten bits for every
+distinct value, which answer "certainly not in this file" or "perhaps".
+
+```sql
+SELECT time, src_endpoint.ip FROM sshd WHERE "user".name = 'mallory'
+```
+
+For `=` and `IN` on such a column, Helios asks each file's filters before it opens
+the file, and reads only those that say perhaps. Rows are still checked one by one
+afterwards, so a filter can cost time and never an answer. Files written before a
+column was named have no filter for it and are read as before; compaction writes
+the filters of the files it makes. `index_files_asked` and `index_files_skipped` in
+`/v1/stats` say how much is being saved. The filters are part of the Parquet file,
+so any engine that reads Parquet can use them too.
+
 ### Keeping it small
 
 Every flush writes a file for each hour of event time it holds, so an hour of a
@@ -197,7 +218,8 @@ syslog in. A pack that does not load stops Helios starting, and says why.
 
 - Compaction merges files and does not sort across them. Rows stay in the order
   they were committed, which is nearly the order of their times.
-- A search for a string reads every row in the time range. Indexes are step 2.
+- A search for a word somewhere in a record's text (`raw LIKE '%…%'`) still reads
+  every row in the time range. Only a column's whole value is indexed so far.
 - Records that arrived before their dataset had a pack are not made events
   afterwards.
 - `events` has only the columns every event has. Asking every source at once for
@@ -286,6 +308,14 @@ builder or the flush; not yet profiled), not by the machine.
   the same search, reading the table as a single stream; step 2 reads it on every
   core (DESIGN 8.1). That is still time in proportion to the data, so the indexes
   of step 2 are needed all the same.
+- **Finding one value.** 4 million `sshd` events in 37 files, one of which holds
+  the user asked for: `WHERE "user".name = '…'` takes 30 to 49 ms with the pack's
+  index and 167 to 193 ms without, over three runs each. What is left is reading
+  the one file. The filters add 3% to what is stored (8 KB a file for a column
+  of 5,000 users), and no difference in the rate of ingest that I could tell from
+  the difference between one run and the next. With one file in 37 to open, this
+  is the least it will ever save: the gain is in proportion to the files left
+  shut.
 - **Reaching into JSON.** A filter on two `json_get` calls takes 3.5 s over 5 million
   records, six times the cost of the string search, since each call parses the
   record. This is what a schema is for: the same question of 2 million mapped

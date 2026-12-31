@@ -22,6 +22,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use arrow::datatypes::{Fields, SchemaRef};
 use helios_map::{Columns, Mapping, Pack, STACK_BYTES};
 use helios_parse::Parsed;
+use helios_store::index::INDEX_PROPERTY;
 use helios_store::{RESERVED, Store, TableInfo};
 use helios_types::{Format, Record};
 use serde::Serialize;
@@ -44,6 +45,8 @@ pub struct Target {
     /// The table's columns, as the table knows them.
     pub schema: SchemaRef,
     pub apps: Vec<String>,
+    /// The columns its data files keep filters for.
+    pub index: Vec<String>,
     pub counts: Arc<Counts>,
 }
 
@@ -133,6 +136,10 @@ pub struct Wanted {
     pub format: Option<Format>,
     pub mapping: Arc<Mapping>,
     pub apps: Vec<String>,
+    /// The columns searched for one value, which data files keep filters
+    /// for. Unlike `apps` this changes nothing about where a record goes, so
+    /// a pack's word is taken at once.
+    pub index: Vec<String>,
 }
 
 impl Wanted {
@@ -196,6 +203,7 @@ pub fn load_packs(dir: &Path) -> Result<Vec<Wanted>> {
                 format: dataset.format,
                 mapping: Arc::new(dataset.mapping),
                 apps: dataset.syslog_app,
+                index: dataset.index,
             });
         }
     }
@@ -219,7 +227,12 @@ pub fn changes(store: &Store, wanted: &[Wanted]) -> bool {
 }
 
 fn apps_of(table: &TableInfo) -> Vec<String> {
-    match table.properties.get(SYSLOG_APP_PROPERTY) {
+    list_of(table, SYSLOG_APP_PROPERTY)
+}
+
+/// A table property that is a list, separated by commas.
+fn list_of(table: &TableInfo, property: &str) -> Vec<String> {
+    match table.properties.get(property) {
         Some(list) if !list.is_empty() => list.split(',').map(str::to_string).collect(),
         _ => Vec::new(),
     }
@@ -263,6 +276,8 @@ pub async fn of_tables(store: &Store, wanted: &[Wanted]) -> Result<Routes> {
                     format: None,
                     mapping: Arc::new(Mapping::base_events(&ocsf).map_err(|e| anyhow!(e))?),
                     apps: Vec::new(),
+                    // The files go on being written as they were.
+                    index: list_of(&table, INDEX_PROPERTY),
                 }
             }
         };
@@ -287,6 +302,10 @@ pub async fn of_packs(store: &Store, before: &Routes, wanted: &[Wanted]) -> Resu
             apps: match wanted.iter().find(|w| w.dataset == was.dataset) {
                 Some(w) => w.apps.clone(),
                 None => was.apps.clone(),
+            },
+            index: match wanted.iter().find(|w| w.dataset == was.dataset) {
+                Some(w) => w.index.clone(),
+                None => was.index.clone(),
             },
         };
         let counts = was.counts.clone();
@@ -319,6 +338,7 @@ async fn target(
     let properties = HashMap::from([
         (OCSF_PROPERTY.to_string(), wanted.ocsf().to_string()),
         (SYSLOG_APP_PROPERTY.to_string(), wanted.apps.join(",")),
+        (INDEX_PROPERTY.to_string(), wanted.index.join(",")),
     ]);
     let schema = store
         .ensure_table(table, &wanted.dataset, &fields, properties)
@@ -332,6 +352,7 @@ async fn target(
         columns,
         schema,
         apps: wanted.apps,
+        index: wanted.index,
         counts,
     })
 }

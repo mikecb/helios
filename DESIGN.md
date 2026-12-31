@@ -696,7 +696,16 @@ data. In between:
 
 - Column statistics per file and row group, which Iceberg and Parquet keep already.
 - Parquet's own bloom filters on the columns a dataset names, which any engine can
-  use.
+  use. *Built in step 2.* A pack lists the columns (`index`), the list is kept as
+  a property of the table, and every data file written from then on, by a flush
+  or by compaction, carries a filter for each: one wrong "perhaps" in a hundred,
+  about ten bits a distinct value, sized to what the file holds. A filter that
+  requires a column to equal a piece of text, or to be one of several, is asked
+  of each file Iceberg's own statistics have not already ruled out, and the file
+  is opened only on "perhaps". This is done by Helios and not left to the Parquet
+  reader, which asks filters only of top-level columns, and most of what is
+  searched in OCSF lies inside an object (`src_endpoint.ip`). Only text is
+  indexed, and nothing inside a list.
 - A token filter per file over chosen text columns, kept as a Puffin file beside the
   table, so a search for a rare value opens only the files that can hold it. This is
   the LogScale and Scanner approach, and the default. At a year of 20 TB a day there
@@ -1443,8 +1452,10 @@ Licence: MIT, as the siblings.
    over HTTP and gRPC (5.1); expiring snapshots and removing what nothing refers
    to (8.1); stepping a table back from a commit that a power cut kept off the
    disk (16); compaction of an hour's small files, by a commit Helios writes
-   itself and PyIceberg checks (8.1, 16). Next: indexes; then coverage; and last
-   the MCP tools, proposals and the two agents, which need all of it to act on.*
+   itself and PyIceberg checks (8.1, 16); bloom filters on the columns a pack
+   names, asked before a file is opened (8.2). Next: the token filter for words
+   inside text; then coverage; and last the MCP tools, proposals and the two
+   agents, which need all of it to act on.*
 3. **Rules.** Sigma single-event rules, the combined matcher, signals, replay. The
    detection agent, and the corpus of planted attacks.
 4. **Derived events.** The operators; spans, aggregates and state changes first,
@@ -1523,6 +1534,7 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Reading committed files | Iceberg chooses the files and DataFusion's Parquet reader reads them, matching columns by name. Iceberg's Rust reader cannot read a file older than a column inside an object (8.1) | 2026-12-31 |
 | A commit that did not reach the disk | Found at start by checking each table's newest commit, and stepped back to the newest whole one for the log to replay. Only when the log holds what the dropped commit covered; otherwise the table is left as found, said to be damaged, and Helios starts all the same, since a SIEM that will not take records is worse than one with a table it cannot read (16) | 2026-12-31 |
 | Compaction | An hour at a time, once it has settled: its small files read in commit order and written as one, by a `replace` commit Helios writes itself, since the Rust library has none. Manifests are merged in the same commit. Checked in CI by PyIceberg reading every snapshot (8.1, 16) | 2026-12-31 |
+| Value index | Parquet bloom filters on the columns a pack names, text only and outside lists; asked by Helios itself for `=` and `IN`, since the Parquet reader does not ask them of columns inside objects (8.2) | 2026-12-31 |
 | Snapshots | Kept six hours after being replaced, and the newest two always. A reader has that long; a table's metadata stops growing (8.1) | 2026-12-31 |
 | Removing files | Only on certain knowledge: of a kind Helios writes, in the table's directory, over an hour old, named by nothing kept; and not at all unless every manifest was read and every file named is present (8.1) | 2026-12-31 |
 | An OTLP log record | One JSON record, with its resource and scope written into it, filed by the resource's `helios.dataset`. It costs a second parse and repeats the resource in every record, which columnar storage mostly takes back; in exchange a mapping, a query and a replay see OTLP as they see everything else. A path that skips the JSON waits for a measurement that says it is needed (5.1) | 2026-12-31 |

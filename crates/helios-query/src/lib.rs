@@ -9,6 +9,7 @@
 
 mod committed;
 mod functions;
+mod needles;
 
 use std::sync::Arc;
 
@@ -76,7 +77,7 @@ async fn context(store: &Store, events: &Fields, limits: &Limits) -> Result<Sess
     for table in view.tables {
         let name = table.name;
         let schema = plain(&table.schema);
-        let committed = committed::Committed::new(table.table, schema.clone());
+        let committed = committed::Committed::new(table.table, schema.clone(), store.skipped());
         parts.register_table(format!("{name}_committed"), Arc::new(committed))?;
         let buffered = table
             .buffered
