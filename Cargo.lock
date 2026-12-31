@@ -2341,7 +2341,6 @@ dependencies = [
  "helios-store",
  "helios-types",
  "iceberg-datafusion",
- "serde_json",
  "tempfile",
  "tokio",
 ]

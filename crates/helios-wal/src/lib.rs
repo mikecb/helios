@@ -129,7 +129,9 @@ fn put_bytes(buf: &mut Vec<u8>, b: &[u8]) {
     buf.extend_from_slice(b);
 }
 
-fn encode(records: &[Record]) -> Vec<u8> {
+/// The bytes of one segment holding `records`: a header, the records, and a
+/// checksum over all of it.
+pub fn encode(records: &[Record]) -> Vec<u8> {
     let size: usize = records.iter().map(|r| r.size() + 8).sum();
     let mut buf = Vec::with_capacity(size + 16);
     buf.extend_from_slice(MAGIC);
@@ -173,7 +175,9 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn decode(buf: &[u8]) -> Result<Vec<Record>, &'static str> {
+/// Reads a segment's bytes back. Anything [`encode`] did not write is refused
+/// with the reason, so a damaged segment is never read as a shorter one.
+pub fn decode(buf: &[u8]) -> Result<Vec<Record>, &'static str> {
     if buf.len() < MAGIC.len() + 8 {
         return Err("too short");
     }

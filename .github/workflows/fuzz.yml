@@ -1,0 +1,67 @@
+name: Fuzz
+
+on:
+  # A short run on any change to what is fuzzed or to the fuzzing itself.
+  pull_request:
+    paths:
+      - crates/**
+      - fuzz/**
+      - Cargo.lock
+      - .github/workflows/fuzz.yml
+  # A longer one every night, which is where most of the searching happens.
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds to fuzz each target
+        default: "300"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_FUZZ_VERSION: 0.13.2
+  # Thirty seconds a target on a pull request, five minutes at night.
+  FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && '30' || inputs.seconds || '300' }}
+
+jobs:
+  fuzz:
+    name: Fuzz
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    defaults:
+      run:
+        working-directory: fuzz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Installs the nightly fuzz/rust-toolchain.toml names, and the stable the
+      # crates themselves are pinned to, which tools run from the root ask for.
+      - run: rustup toolchain install && (cd .. && rustup toolchain install)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz -> target
+      - run: cargo fuzz --version || cargo install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
+      - run: cargo fmt -- --check
+      # What earlier runs learned, so that each starts where the last stopped.
+      # A pull request reads the corpus of main and never writes to it.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - run: ./run.sh "$FUZZ_SECONDS"
+      # The inputs that failed, to replay with the command the log prints.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+          if-no-files-found: ignore

@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use arrow::array::{
-    ArrayRef, BinaryBuilder, RecordBatch, StringBuilder, TimestampMicrosecondArray,
+    ArrayRef, AsArray, BinaryBuilder, RecordBatch, StringBuilder, TimestampMicrosecondArray,
 };
 use arrow::compute::{SortColumn, cast, concat_batches, lexsort_to_indices, take_record_batch};
-use arrow::datatypes::SchemaRef;
+use arrow::datatypes::{DataType, SchemaRef, TimeUnit, TimestampMicrosecondType};
 use helios_parse::Parsed;
 use helios_types::Record;
 
@@ -58,8 +58,8 @@ pub fn build_batch(
         let mut why = p.error.clone();
         let event_time = match p.time {
             Some(t)
-                if t >= r.received_at - bounds.max_age_micros
-                    && t <= r.received_at + bounds.max_ahead_micros =>
+                if t >= r.received_at.saturating_sub(bounds.max_age_micros)
+                    && t <= r.received_at.saturating_add(bounds.max_ahead_micros) =>
             {
                 t
             }
@@ -108,7 +108,19 @@ pub fn build_batch(
     let columns = columns
         .into_iter()
         .zip(schema.fields())
-        .map(|(col, field)| cast(&col, field.data_type()))
+        .map(|(col, field)| match (col.data_type(), field.data_type()) {
+            // A zone is a label on the same numbers. Casting would go by way of
+            // the calendar and turn an instant outside it into a null, which
+            // these columns may not hold; found by fuzzing.
+            (
+                DataType::Timestamp(TimeUnit::Microsecond, None),
+                DataType::Timestamp(TimeUnit::Microsecond, Some(zone)),
+            ) => {
+                let times = col.as_primitive::<TimestampMicrosecondType>().clone();
+                Ok(Arc::new(times.with_timezone(zone.clone())) as ArrayRef)
+            }
+            _ => cast(&col, field.data_type()),
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(RecordBatch::try_new(schema.clone(), columns)?)
 }

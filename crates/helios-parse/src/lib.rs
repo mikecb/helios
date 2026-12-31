@@ -5,11 +5,13 @@
 //! with the reason; it is never dropped.
 
 mod json;
+mod path;
 mod syslog;
 mod time;
 
 use helios_types::Format;
 
+pub use path::json_path;
 pub use time::{parse_epoch, parse_rfc3339};
 
 /// What a parser made of one record.

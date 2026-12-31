@@ -113,6 +113,15 @@ cargo test --workspace --locked
 The compiler is pinned in `rust-toolchain.toml`, so a checkout and CI build with the
 same one; `rustup` fetches it on first use.
 
+Everything that reads bytes from outside (the parsers, the syslog and HTTP framing,
+the write-ahead log's reader, `json_get`) is also fuzzed, briefly on each pull
+request and for longer every night. [fuzz/README.md](fuzz/README.md) says what each
+target checks and how to run one:
+
+```bash
+fuzz/run.sh
+```
+
 ## Measured so far
 
 DESIGN 17 asks step 1 to measure four things. These are from one cloud machine with

@@ -24,6 +24,11 @@ use iceberg::table::Table;
 
 pub use batch::{TimeBounds, build_batch};
 
+/// The Arrow schema of the events table, without opening a store.
+pub fn events_schema() -> Result<SchemaRef> {
+    table::new_arrow_schema()
+}
+
 /// The snapshot property holding the last log segment a commit covers.
 pub const WAL_SEQ_PROPERTY: &str = "helios.wal-seq";
 

@@ -1,0 +1,98 @@
+[package]
+name = "helios-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not a member of the main workspace: see the root Cargo.toml.
+[workspace]
+
+[dependencies]
+helios-ingest = { path = "../crates/helios-ingest" }
+helios-parse = { path = "../crates/helios-parse" }
+helios-store = { path = "../crates/helios-store" }
+helios-types = { path = "../crates/helios-types" }
+helios-wal = { path = "../crates/helios-wal" }
+arbitrary = { version = "1", features = ["derive"] }
+arrow = "58"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+crc32fast = "1"
+libfuzzer-sys = "0.4"
+serde = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "io-util"] }
+
+[[bin]]
+name = "parse_syslog"
+path = "fuzz_targets/parse_syslog.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_json"
+path = "fuzz_targets/parse_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_time"
+path = "fuzz_targets/parse_time.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json_path"
+path = "fuzz_targets/json_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wal_decode"
+path = "fuzz_targets/wal_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wal_roundtrip"
+path = "fuzz_targets/wal_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "syslog_frames"
+path = "fuzz_targets/syslog_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_lines"
+path = "fuzz_targets/http_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_collector"
+path = "fuzz_targets/http_collector.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "events"
+path = "fuzz_targets/events.rs"
+test = false
+doc = false
+bench = false

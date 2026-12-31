@@ -13,7 +13,7 @@ use crate::pipeline::{Ingest, SubmitError};
 
 /// The longest message taken over TCP. A sender that exceeds it is cut off,
 /// since otherwise one connection could have Helios hold any amount.
-const MAX_MESSAGE: usize = 256 * 1024;
+pub const MAX_MESSAGE: usize = 256 * 1024;
 /// Messages gathered before they are handed in together.
 const BATCH: usize = 512;
 const BATCH_WAIT: Duration = Duration::from_millis(20);
@@ -116,7 +116,7 @@ async fn connection(
     let (tx, mut rx) = mpsc::channel::<Bytes>(BATCH);
     let mut reader = BufReader::with_capacity(64 * 1024, stream);
     let read = async move {
-        while let Some(body) = message(&mut reader).await? {
+        while let Some(body) = read_message(&mut reader).await? {
             if tx.send(body).await.is_err() {
                 break;
             }
@@ -182,7 +182,7 @@ async fn hand_in(ingest: &Ingest, batch: Vec<Record>) -> bool {
 /// decimal, a space, then that many bytes; or messages ended by a newline. A
 /// message starts with `<`, so a leading digit means a length. `None` at the
 /// end of the stream.
-async fn message<R>(reader: &mut BufReader<R>) -> std::io::Result<Option<Bytes>>
+pub async fn read_message<R>(reader: &mut BufReader<R>) -> std::io::Result<Option<Bytes>>
 where
     R: tokio::io::AsyncRead + Unpin,
 {
@@ -236,7 +236,7 @@ mod tests {
     async fn all(input: &[u8]) -> Vec<String> {
         let mut reader = BufReader::new(input);
         let mut out = Vec::new();
-        while let Some(m) = message(&mut reader).await.unwrap() {
+        while let Some(m) = read_message(&mut reader).await.unwrap() {
             out.push(String::from_utf8_lossy(&m).into_owned());
         }
         out
@@ -261,11 +261,11 @@ mod tests {
     #[tokio::test]
     async fn too_long_is_an_error_not_an_allocation() {
         let mut reader = BufReader::new(&b"99999999999 x"[..]);
-        assert!(message(&mut reader).await.is_err());
+        assert!(read_message(&mut reader).await.is_err());
         let long = vec![b'<'; MAX_MESSAGE + 10];
         let mut reader = BufReader::new(&long[..]);
-        assert!(message(&mut reader).await.is_err());
+        assert!(read_message(&mut reader).await.is_err());
         let mut reader = BufReader::new(&b"12x"[..]);
-        assert!(message(&mut reader).await.is_err());
+        assert!(read_message(&mut reader).await.is_err());
     }
 }

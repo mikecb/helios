@@ -1,0 +1,2 @@
+{"event":"a","index":"main"}{"event":"b","sourcetype":"Not A Name"}
+ {"event":{"k":"v"},"host":"h\u00e9"}
