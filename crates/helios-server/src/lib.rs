@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use helios_ingest::{Ingest, IngestConfig};
-pub use helios_store::{Retention, Tidied};
+pub use helios_store::{Compacted, Compaction, Retention, Tidied};
 use helios_store::{Store, TimeBounds};
 use helios_wal::Wal;
 use tokio::net::{TcpListener, UdpSocket};
@@ -48,8 +48,11 @@ pub struct Config {
     pub allow_unauthenticated: bool,
     /// The buffer is flushed to the table this often,
     pub flush_interval: Duration,
-    /// How often snapshots are expired and unreferenced files removed.
+    /// How often small files are merged, snapshots expired and unreferenced
+    /// files removed.
     pub tidy_interval: Duration,
+    /// When an hour's small files are merged.
+    pub compaction: Compaction,
     /// What is kept that the tables no longer need.
     pub retention: Retention,
     /// or as soon as it holds this much. At twice this, processing waits for
@@ -97,6 +100,7 @@ impl Config {
             allow_unauthenticated: false,
             flush_interval: Duration::from_secs(60),
             tidy_interval: Duration::from_secs(600),
+            compaction: Compaction::default(),
             retention: Retention::default(),
             flush_bytes: 128 << 20,
             ingest: IngestConfig::default(),
@@ -120,6 +124,7 @@ pub struct Running {
     processor: JoinHandle<()>,
     flusher: JoinHandle<()>,
     tidier: JoinHandle<()>,
+    compaction: Compaction,
     retention: Retention,
 }
 
@@ -239,6 +244,7 @@ pub async fn start(config: Config) -> Result<Running> {
     );
     let tidier = tokio::spawn(core.clone().tidy_periodically(
         config.tidy_interval,
+        config.compaction.clone(),
         config.retention.clone(),
         stopped.clone(),
     ));
@@ -302,6 +308,7 @@ pub async fn start(config: Config) -> Result<Running> {
         processor,
         flusher,
         tidier,
+        compaction: config.compaction,
         retention: config.retention,
     })
 }
@@ -343,6 +350,11 @@ impl Running {
         self.processor.abort();
         self.flusher.abort();
         self.tidier.abort();
+    }
+
+    /// Merges the small files of settled hours now.
+    pub async fn compact(&self) -> Result<Compacted> {
+        self.core.compact(&self.compaction).await
     }
 
     /// Expires old snapshots and removes unreferenced files now.

@@ -14,7 +14,9 @@ use arrow::array::RecordBatch;
 use helios_ingest::Segment;
 use helios_map::{Mapper, STACK_BYTES};
 use helios_parse::{Parsed, parse};
-use helios_store::{RECORDS, Retention, Store, Tidied, TimeBounds, build_batch, conform};
+use helios_store::{
+    Compacted, Compaction, RECORDS, Retention, Store, Tidied, TimeBounds, build_batch, conform,
+};
 use helios_types::{Format, Record, now_micros};
 use helios_wal::{Wal, WalError};
 use tokio::sync::{Notify, mpsc, watch};
@@ -41,6 +43,14 @@ pub struct ServerStats {
     pub removed_files: AtomicU64,
     pub removed_bytes: AtomicU64,
     pub tidy_failures: AtomicU64,
+    /// Hours of tables whose small files were merged, the files read and
+    /// written, and their sizes.
+    pub compacted_hours: AtomicU64,
+    pub compacted_files_in: AtomicU64,
+    pub compacted_files_out: AtomicU64,
+    pub compacted_bytes_in: AtomicU64,
+    pub compacted_bytes_out: AtomicU64,
+    pub compaction_failures: AtomicU64,
     /// From a record's receipt to its being visible to queries, for the oldest
     /// record of the last segment processed, and the most seen since start.
     pub receipt_to_queryable_micros: AtomicU64,
@@ -247,12 +257,13 @@ impl Core {
         }
     }
 
-    /// Expires old snapshots and removes the files nothing refers to, now
-    /// and then. The first time is soon after start, since a store may have
-    /// been left a long while.
+    /// Merges the small files of settled hours, expires old snapshots and
+    /// removes the files nothing refers to, now and then. The first time is
+    /// soon after start, since a store may have been left a long while.
     pub async fn tidy_periodically(
         self: Arc<Self>,
         every: Duration,
+        compaction: Compaction,
         retention: Retention,
         mut stop: watch::Receiver<bool>,
     ) {
@@ -264,9 +275,46 @@ impl Core {
                 _ = tick.tick() => {}
                 _ = stop.changed() => return,
             }
+            // Compaction may be cut off at any point: what it has written
+            // and not committed is removed later as files nothing refers to.
+            tokio::select! {
+                _ = self.compact(&compaction) => {}
+                _ = stop.changed() => return,
+            }
             // Finished once begun, even if Helios is told to stop meanwhile:
             // it is short, and half of it is not a state to leave.
             let _ = self.tidy(&retention).await;
+        }
+    }
+
+    pub async fn compact(&self, compaction: &Compaction) -> Result<Compacted> {
+        let stats = &self.stats;
+        match self.store.compact(compaction, SystemTime::now()).await {
+            Ok(done) => {
+                let add = |to: &AtomicU64, n: u64| to.fetch_add(n, Ordering::Relaxed);
+                add(&stats.compacted_hours, done.hours as u64);
+                add(&stats.compacted_files_in, done.files_in as u64);
+                add(&stats.compacted_files_out, done.files_out as u64);
+                add(&stats.compacted_bytes_in, done.bytes_in);
+                add(&stats.compacted_bytes_out, done.bytes_out);
+                if done.hours > 0 {
+                    tracing::info!(
+                        hours = done.hours,
+                        files_in = done.files_in,
+                        files_out = done.files_out,
+                        bytes_in = done.bytes_in,
+                        bytes_out = done.bytes_out,
+                        rows = done.rows,
+                        "merged the small files of settled hours"
+                    );
+                }
+                Ok(done)
+            }
+            Err(e) => {
+                stats.compaction_failures.fetch_add(1, Ordering::Relaxed);
+                tracing::error!(error = %format!("{e:#}"), "compaction failed; no row is changed by that, and it is tried again");
+                Err(e)
+            }
         }
     }
 

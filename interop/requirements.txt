@@ -1,0 +1,2 @@
+# The reader of interop/read.py. Raised by hand, with a look at what changed.
+pyiceberg[pyarrow]==0.12.0

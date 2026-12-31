@@ -14,17 +14,16 @@
 //! at all unless every manifest could be read and every file they name is
 //! where it is said to be.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use iceberg::Catalog;
-use iceberg::spec::Manifest;
 use iceberg::table::Table;
 use iceberg::transaction::{ApplyTransactionAction, Transaction};
 
+use crate::manifests::Manifests;
 use crate::table::local_path;
 
 /// What is kept that a table no longer needs to answer a query.
@@ -65,40 +64,6 @@ impl std::ops::AddAssign for Tidied {
         self.snapshots += other.snapshots;
         self.files += other.files;
         self.bytes += other.bytes;
-    }
-}
-
-/// The data files each manifest names as live. A manifest never changes once
-/// written, and a table has one for every commit until they are merged, so
-/// each is read once and remembered while anything still refers to it.
-#[derive(Default)]
-pub struct Manifests {
-    live: HashMap<String, Arc<Vec<PathBuf>>>,
-}
-
-impl Manifests {
-    async fn files(&mut self, table: &Table, path: &str) -> Result<Arc<Vec<PathBuf>>> {
-        if let Some(known) = self.live.get(path) {
-            return Ok(known.clone());
-        }
-        let bytes = table.file_io().new_input(path)?.read().await?;
-        let manifest = Manifest::parse_avro(&bytes)?;
-        let files: Vec<PathBuf> = manifest
-            .entries()
-            .iter()
-            .filter(|entry| entry.is_alive())
-            .map(|entry| local_path(entry.file_path()))
-            .collect();
-        let files = Arc::new(files);
-        self.live.insert(path.to_string(), files.clone());
-        Ok(files)
-    }
-
-    /// Forgets the manifests of the table in `table_dir` that nothing
-    /// refers to any longer.
-    pub(crate) fn keep_only(&mut self, table_dir: &Path, referred: &HashSet<String>) {
-        self.live
-            .retain(|path, _| referred.contains(path) || !local_path(path).starts_with(table_dir));
     }
 }
 
@@ -174,10 +139,10 @@ pub async fn referred(
             }
             files.insert(local_path(&manifest.manifest_path));
             let live = manifests
-                .files(table, &manifest.manifest_path)
+                .live(table, manifest)
                 .await
                 .with_context(|| format!("reading {}", manifest.manifest_path))?;
-            files.extend(live.iter().cloned());
+            files.extend(live.iter().map(|file| local_path(&file.location)));
         }
     }
     Ok((files, manifest_paths))

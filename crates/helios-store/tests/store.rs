@@ -11,7 +11,9 @@ use arrow::datatypes::{DataType, Field, Fields, TimeUnit, TimestampMicrosecondTy
 use bytes::Bytes;
 use futures::TryStreamExt;
 use helios_parse::parse;
-use helios_store::{Flushed, RECORDS, Retention, Store, Tidied, TimeBounds, build_batch, conform};
+use helios_store::{
+    Compaction, Flushed, RECORDS, Retention, Store, Tidied, TimeBounds, build_batch, conform,
+};
 use helios_types::{Format, Record};
 
 // 2026-12-30T12:00:00Z
@@ -973,4 +975,199 @@ async fn a_lost_commit_that_only_expired_snapshots_is_stepped_back_too() {
     drop(store);
     let store = Store::open(dir.path()).await.unwrap();
     assert_eq!(committed(&store).await.num_rows(), 3);
+}
+
+/// Rows put in order of their hour, and otherwise left as they were.
+fn by_hour(rows: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let mut rows = rows.to_vec();
+    rows.sort_by_key(|row| row["time"].as_str().unwrap()[..13].to_string());
+    rows
+}
+
+async fn rows_of_files_by_hour(store: &Store, table: &str) -> Vec<serde_json::Value> {
+    by_hour(&rows_of_files(store, table).await)
+}
+
+/// The time `hours` after noon, as a clock would give it.
+fn clock(hours_after_noon: i64) -> std::time::SystemTime {
+    std::time::UNIX_EPOCH
+        + std::time::Duration::from_micros((NOON + hours_after_noon * HOUR) as u64)
+}
+
+async fn manifests_of(store: &Store, table: &str) -> usize {
+    let view = store.view();
+    let view = view.tables.into_iter().find(|t| t.name == table).unwrap();
+    let metadata = view.table.metadata();
+    let snapshot = metadata.current_snapshot().unwrap();
+    view.table
+        .manifest_list_reader(snapshot)
+        .load()
+        .await
+        .unwrap()
+        .entries()
+        .len()
+}
+
+#[tokio::test]
+async fn the_small_files_of_a_settled_hour_become_one_and_no_row_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    // Twelve flushes, each with rows of the noon hour and of the hour
+    // after: twenty-four files and twelve manifests.
+    const FLUSHES: u64 = 12;
+    for seq in 1..=FLUSHES {
+        let at = NOON + seq as i64 * 1_000_000;
+        append(
+            &store,
+            &[
+                json("a", at, &format!(r#"{{"n":{seq},"hour":"noon"}}"#)),
+                json("a", at + 1, &format!(r#"{{"n":{seq},"again":true}}"#)),
+                json("b", at + HOUR, &format!(r#"{{"n":{seq},"hour":"one"}}"#)),
+            ],
+            Some(seq),
+        );
+        store.flush().await.unwrap().unwrap();
+    }
+    let before = rows_of_files(&store, RECORDS).await;
+    // What Iceberg's own reader gives, in no order it promises.
+    let sorted = |batch: RecordBatch| {
+        let mut rows: Vec<String> = json_rows(&batch).iter().map(|r| r.to_string()).collect();
+        rows.sort();
+        rows
+    };
+    let queried_before = sorted(committed(&store).await);
+    assert_eq!(before.len() as u64, 3 * FLUSHES);
+    assert_eq!(
+        files_under(dir.path(), ".parquet").0.len() as u64,
+        2 * FLUSHES
+    );
+    assert_eq!(manifests_of(&store, RECORDS).await as u64, FLUSHES);
+
+    // An hour is left alone until an hour after it ended.
+    let policy = Compaction::default();
+    let nothing = store.compact(&policy, clock(1)).await.unwrap();
+    assert_eq!((nothing.hours, nothing.files_in), (0, 0));
+
+    // At two, the noon hour has settled and the hour after has not.
+    let done = store.compact(&policy, clock(2)).await.unwrap();
+    assert_eq!(
+        (done.hours, done.files_in, done.files_out, done.rows),
+        (1, FLUSHES as usize, 1, 2 * FLUSHES)
+    );
+    assert!(done.bytes_out < done.bytes_in, "{done:?}");
+    // The same rows in the same order, in thirteen files where there were
+    // twenty-four, and the manifests of twelve commits made two.
+    assert_eq!(
+        rows_of_files_by_hour(&store, RECORDS).await,
+        by_hour(&before)
+    );
+    assert_eq!(sorted(committed(&store).await), queried_before);
+    assert_eq!(manifests_of(&store, RECORDS).await, 2);
+    assert_eq!(store.committed_wal_seq(RECORDS), Some(FLUSHES));
+    // The files that were replaced stay for the snapshots that name them.
+    assert_eq!(
+        files_under(dir.path(), ".parquet").0.len() as u64,
+        2 * FLUSHES + 1
+    );
+
+    // Nothing more to do for that hour; then the other settles.
+    let again = store.compact(&policy, clock(2)).await.unwrap();
+    assert_eq!(again.hours, 0);
+    let done = store.compact(&policy, clock(3)).await.unwrap();
+    assert_eq!((done.hours, done.files_in, done.files_out), (1, 12, 1));
+    assert_eq!(
+        rows_of_files_by_hour(&store, RECORDS).await,
+        by_hour(&before)
+    );
+    assert_eq!(manifests_of(&store, RECORDS).await, 2);
+
+    // Rows go on arriving, for the hour compacted too, and a flush commits
+    // on top of what compaction left.
+    append(
+        &store,
+        &[json("a", NOON + 5, r#"{"n":99,"late":true}"#)],
+        Some(FLUSHES + 1),
+    );
+    store.flush().await.unwrap().unwrap();
+    assert_eq!(committed(&store).await.num_rows() as u64, 3 * FLUSHES + 1);
+    assert_eq!(store.committed_wal_seq(RECORDS), Some(FLUSHES + 1));
+
+    // Once the snapshots from before have had their time, the files they
+    // alone needed go: two for the compacted hours and one for the late row.
+    let later = std::time::SystemTime::now() + hours(7);
+    for path in files_under(dir.path(), "").0 {
+        age(&path, hours(2));
+    }
+    let tidied = store.tidy(&Retention::default(), later).await.unwrap();
+    assert!(tidied.files as u64 >= 2 * FLUSHES, "{tidied:?}");
+    assert_eq!(files_under(dir.path(), ".parquet").0.len(), 3);
+    assert_eq!(committed(&store).await.num_rows() as u64, 3 * FLUSHES + 1);
+
+    // And it is all there for a store opened on it afresh.
+    drop(store);
+    let store = Store::open(dir.path()).await.unwrap();
+    assert!(store.damaged().is_empty() && store.stepped_back().is_empty());
+    assert_eq!(committed(&store).await.num_rows() as u64, 3 * FLUSHES + 1);
+    assert_eq!(store.committed_wal_seq(RECORDS), Some(FLUSHES + 1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn compaction_and_flushes_go_on_together_and_every_row_is_there_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(dir.path()).await.unwrap());
+    const FIRST: u64 = 20;
+    const MORE: u64 = 40;
+    let row = |seq: u64| json("a", NOON + seq as i64, &format!(r#"{{"n":{seq}}}"#));
+    for seq in 1..=FIRST {
+        append(&store, &[row(seq)], Some(seq));
+        store.flush().await.unwrap().unwrap();
+    }
+
+    // Flushes for the same hour while it is compacted, over and over. A
+    // commit of either kind is made on the table as the other left it.
+    let flushing = {
+        let store = store.clone();
+        tokio::spawn(async move {
+            for seq in FIRST + 1..=FIRST + MORE {
+                append(&store, &[row(seq)], Some(seq));
+                store.flush().await.unwrap().unwrap();
+            }
+        })
+    };
+    let policy = Compaction::default();
+    let mut compactions = 0;
+    while !flushing.is_finished() {
+        compactions += store.compact(&policy, clock(2)).await.unwrap().hours;
+        tokio::task::yield_now().await;
+    }
+    flushing.await.unwrap();
+    assert!(
+        compactions > 1,
+        "{compactions} compactions ran beside the flushes"
+    );
+    store.compact(&policy, clock(2)).await.unwrap();
+
+    let all = committed(&store).await;
+    let mut raw: Vec<_> = strings(&all, "raw").into_iter().flatten().collect();
+    raw.sort();
+    let mut expected: Vec<_> = (1..=FIRST + MORE)
+        .map(|n| format!(r#"{{"n":{n}}}"#))
+        .collect();
+    expected.sort();
+    assert_eq!(raw, expected);
+    assert_eq!(store.committed_wal_seq(RECORDS), Some(FIRST + MORE));
+    // In order of time still, since the files were merged in the order
+    // they were committed.
+    let in_files = rows_of_files(&store, RECORDS).await;
+    let live: Vec<_> = in_files
+        .iter()
+        .map(|r| r["raw"].as_str().unwrap())
+        .collect();
+    assert_eq!(live.len() as u64, FIRST + MORE);
+    assert!(manifests_of(&store, RECORDS).await <= 2);
+
+    drop(store);
+    let store = Store::open(dir.path()).await.unwrap();
+    assert!(store.damaged().is_empty() && store.stepped_back().is_empty());
+    assert_eq!(committed(&store).await.num_rows() as u64, FIRST + MORE);
 }

@@ -15,6 +15,8 @@
 //! what it held.
 
 mod batch;
+mod compact;
+mod manifests;
 mod recover;
 mod table;
 mod tidy;
@@ -31,6 +33,7 @@ use iceberg::Catalog;
 use iceberg::table::Table;
 
 pub use batch::{build_batch, conform};
+pub use compact::{Compacted, Compaction};
 pub use helios_types::TimeBounds;
 pub use recover::{Damaged, SteppedBack};
 pub use tidy::{Retention, Tidied};
@@ -54,11 +57,17 @@ pub fn records_schema() -> Result<SchemaRef> {
 
 pub struct Store {
     catalog: Arc<dyn Catalog>,
+    /// The catalog's database and the name its rows are kept under, for the
+    /// commits Helios writes itself.
+    db: PathBuf,
+    catalog_name: &'static str,
+    /// One piece of upkeep at a time: tidying or compaction.
+    maintaining: tokio::sync::Mutex<()>,
     state: RwLock<State>,
     /// One flush, and one change to the tables, at a time.
     flushing: tokio::sync::Mutex<()>,
-    /// What tidying has read of the tables' manifests.
-    manifests: tokio::sync::Mutex<tidy::Manifests>,
+    /// What upkeep has read of the tables' manifests.
+    manifests: tokio::sync::Mutex<manifests::Manifests>,
     /// The tables that were stepped back when the store was opened, and
     /// those found damaged and left.
     stepped_back: Vec<SteppedBack>,
@@ -192,6 +201,8 @@ impl Store {
         let dir = dir.canonicalize()?;
         let table::Opened {
             catalog,
+            db,
+            catalog_name,
             tables: loaded,
             stepped_back,
             damaged,
@@ -202,6 +213,9 @@ impl Store {
         }
         Ok(Self {
             catalog,
+            db,
+            catalog_name,
+            maintaining: tokio::sync::Mutex::new(()),
             state: RwLock::new(State {
                 tables,
                 ..State::default()
@@ -537,6 +551,8 @@ impl Store {
         retention: &Retention,
         now: SystemTime,
     ) -> Result<Tidied> {
+        // Nor a compaction, whose new files are in the same case.
+        let _maintaining = self.maintaining.lock().await;
         // No flush runs meanwhile. A flush's files are referred to by nothing
         // until it commits, and must not be taken for ones left behind.
         let _one = self.flushing.lock().await;
@@ -600,6 +616,114 @@ impl Store {
         tidied.files = files;
         tidied.bytes = bytes;
         Ok(tidied)
+    }
+}
+
+impl Store {
+    /// Merges the small files of hours that have settled, a table at a
+    /// time, oldest hour first. `now` is the time an hour's age is reckoned
+    /// from.
+    ///
+    /// The rows are read and written again with flushes going on as before;
+    /// only the commit, which is quick, makes a flush wait. A table that
+    /// cannot be compacted does not stop the others; the first failure is
+    /// returned once all have been tried.
+    pub async fn compact(&self, policy: &Compaction, now: SystemTime) -> Result<Compacted> {
+        let names: Vec<String> = self.state.read().unwrap().tables.keys().cloned().collect();
+        let mut total = Compacted::default();
+        let mut failed = None;
+        let mut budget = policy.max_bytes;
+        for name in names {
+            match self.compact_table(&name, policy, now, &mut budget).await {
+                Ok(compacted) => total += compacted,
+                Err(e) => {
+                    failed.get_or_insert(e.context(format!("compacting the table {name}")));
+                }
+            }
+        }
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(total),
+        }
+    }
+
+    async fn compact_table(
+        &self,
+        name: &str,
+        policy: &Compaction,
+        now: SystemTime,
+        budget: &mut u64,
+    ) -> Result<Compacted> {
+        // One piece of upkeep at a time: tidying removes files nothing
+        // refers to, which the files written here are until the commit.
+        let _maintaining = self.maintaining.lock().await;
+        let mut done = Compacted {
+            tables: 1,
+            ..Compacted::default()
+        };
+        let mut skip = HashSet::new();
+        while *budget > 0 {
+            let (table, schema, dir) = {
+                let st = self.state.read().unwrap();
+                let held = st.tables.get(name).expect("tables are not removed");
+                (held.table.clone(), held.schema.clone(), held.dir.clone())
+            };
+            let live = {
+                let mut manifests = self.manifests.lock().await;
+                compact::live(&table, &mut manifests).await?
+            };
+            let policy = Compaction {
+                max_bytes: *budget,
+                ..policy.clone()
+            };
+            let Some((hour, inputs)) = compact::choose(&live, &policy, now, &skip) else {
+                break;
+            };
+            // Whatever comes of it, this hour is not looked at again in
+            // this run: what is left of it is too little or too much.
+            skip.insert(hour);
+            let bytes_in: u64 = inputs.iter().map(|f| f.bytes).sum();
+            *budget = budget.saturating_sub(bytes_in);
+            let outputs = compact::merge(&table, &schema, hour, &inputs).await?;
+
+            // Flushes have gone on meanwhile, so the commit is made on the
+            // table as it is now. Only compaction takes files out of a
+            // table, so the files read are still in it.
+            let _one = self.flushing.lock().await;
+            let current = {
+                let st = self.state.read().unwrap();
+                st.tables
+                    .get(name)
+                    .expect("tables are not removed")
+                    .table
+                    .clone()
+            };
+            done.hours += 1;
+            done.files_in += inputs.len();
+            done.files_out += outputs.len();
+            done.bytes_in += bytes_in;
+            done.bytes_out += outputs.iter().map(|f| f.file_size_in_bytes()).sum::<u64>();
+            done.rows += inputs.iter().map(|f| f.rows).sum::<u64>();
+            let row = recover::CatalogRow::new(&self.db, self.catalog_name, current.identifier());
+            let replaced = {
+                let mut manifests = self.manifests.lock().await;
+                compact::replace(&row, &current, &dir, &inputs, outputs, now, &mut manifests)
+                    .await
+                    .with_context(|| format!("replacing the files of hour {hour}"))
+            };
+            // Whether or not that worked, the table is what the catalog now
+            // says it is.
+            let after = table::reload(self.catalog.as_ref(), &current).await;
+            if let Ok(after) = after {
+                let mut st = self.state.write().unwrap();
+                st.tables
+                    .get_mut(name)
+                    .expect("tables are not removed")
+                    .table = after;
+            }
+            replaced?;
+        }
+        Ok(done)
     }
 }
 

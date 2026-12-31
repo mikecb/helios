@@ -102,6 +102,9 @@ fn in_a_url(path: &Path) -> Result<String> {
 /// The catalog and the tables in it, as they were found.
 pub struct Opened {
     pub catalog: Arc<dyn Catalog>,
+    /// The catalog's database, and the name its rows are kept under.
+    pub db: PathBuf,
+    pub catalog_name: &'static str,
     pub tables: Vec<Table>,
     pub stepped_back: Vec<SteppedBack>,
     pub damaged: Vec<Damaged>,
@@ -165,6 +168,8 @@ pub async fn open(dir: &Path, log: Option<&[u64]>) -> Result<Opened> {
         stepped_back: Vec::new(),
         damaged: Vec::new(),
         catalog: Arc::new(catalog),
+        db: db.clone(),
+        catalog_name: CATALOG,
     };
     for ident in opened.catalog.list_tables(&namespace).await? {
         let loaded = recover::load(opened.catalog.as_ref(), CATALOG, &db, &ident, log)
@@ -315,16 +320,20 @@ pub fn wal_seq(table: &Table) -> Option<u64> {
         .ok()
 }
 
+/// How every data file is written.
+pub fn writer_properties() -> WriterProperties {
+    WriterProperties::builder()
+        .set_compression(Compression::ZSTD(ZstdLevel::default()))
+        .build()
+}
+
 /// Writes batches as Parquet data files, one or more for each hour of event
 /// time they hold. Nothing is visible to readers until [`commit`].
 pub async fn write_files(table: &Table, batches: Vec<RecordBatch>) -> Result<Vec<DataFile>> {
     let metadata = table.metadata();
     let schema = metadata.current_schema().clone();
-    let props = WriterProperties::builder()
-        .set_compression(Compression::ZSTD(ZstdLevel::default()))
-        .build();
     let rolling = RollingFileWriterBuilder::new_with_default_file_size(
-        ParquetWriterBuilder::new(props, schema.clone()),
+        ParquetWriterBuilder::new(writer_properties(), schema.clone()),
         table.file_io().clone(),
         DefaultLocationGenerator::new(metadata)?,
         DefaultFileNameGenerator::new(
