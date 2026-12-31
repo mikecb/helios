@@ -149,7 +149,7 @@ pub fn signals(
         .as_any()
         .downcast_ref::<TimestampMicrosecondArray>()
         .ok_or("the time of an event is not a time")?;
-    let sources = source(&found)?;
+    let sources = sources(&found)?;
 
     let mut time = Vec::with_capacity(count);
     let mut detection = StringBuilder::new();
@@ -208,7 +208,7 @@ pub fn signals(
 }
 
 /// Who sent each event: `metadata.log_source`, where events have it.
-fn source(events: &RecordBatch) -> Result<Option<StringArray>, String> {
+pub fn sources(events: &RecordBatch) -> Result<Option<StringArray>, String> {
     let Some(metadata) = events.column_by_name("metadata") else {
         return Ok(None);
     };

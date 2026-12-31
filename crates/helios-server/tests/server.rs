@@ -2069,6 +2069,25 @@ impl Client {
         request.send().await.unwrap().json().await.unwrap()
     }
 
+    /// Replays a detection over every time there could be, and says what
+    /// came back.
+    async fn replay(&self, id: &str) -> (reqwest::StatusCode, Value) {
+        let body = r#"{"from":"2000-01-01T00:00:00Z","to":"2100-01-01T00:00:00Z","by":"ada"}"#;
+        let response = self
+            .post(&format!("/v1/detections/{id}/replay"), body)
+            .send()
+            .await
+            .unwrap();
+        (response.status(), response.json().await.unwrap())
+    }
+
+    /// Replays a detection, as turning it on asks, and turns it on.
+    async fn turn_on(&self, id: &str) -> (reqwest::StatusCode, Value) {
+        let (status, said) = self.replay(id).await;
+        assert_eq!(status, 200, "{said}");
+        self.switch(id, true).await
+    }
+
     /// Turns a detection on or off, and says what came back.
     async fn switch(&self, id: &str, on: bool) -> (reqwest::StatusCode, Value) {
         let path = format!(
@@ -2097,6 +2116,10 @@ impl Client {
     }
 }
 
+fn json(n: u64) -> Value {
+    Value::from(n)
+}
+
 const ROOT_IN: &str = "<38>Dec 31 03:00:09 web-1 sshd[815]: Accepted password for root from 203.0.113.9 port 4243 ssh2";
 
 #[tokio::test]
@@ -2121,9 +2144,38 @@ async fn a_detection_that_is_on_makes_signals_of_events_as_they_arrive() {
     client.wait_for_counts(1, 0).await;
     assert_eq!(client.count_in("signals").await, 0);
 
+    // Turning one on asks first what it would have found. It has not been
+    // asked, so it is refused; and asking finds the login already stored.
+    let (status, said) = client.switch("sshd/root_login_accepted", true).await;
+    assert_eq!(status, 409, "{said}");
+    assert!(
+        said["error"]
+            .as_str()
+            .unwrap()
+            .contains("has not been replayed"),
+        "{said}"
+    );
+    let (status, report) = client.replay("sshd/root_login_accepted").await;
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(
+        (&report["events"], &report["signals"]),
+        (&json(1), &json(1))
+    );
+    assert_eq!(report["detection"], "sshd/root_login_accepted");
+    assert_eq!(report["samples"][0]["event"]["user"]["name"], "root");
+    assert_eq!(report["samples"][0]["dataset"], "sshd");
+    assert_eq!(report["sources_heard"], 1);
+    assert_eq!(report["sources"][0]["signals"], 1);
+    assert_eq!(
+        report["datasets"],
+        serde_json::json!([{"dataset":"sshd","events":1,"signals":1}])
+    );
+    // A replay is a question: nothing is written.
+    assert_eq!(client.count_in("signals").await, 0);
     let (status, said) = client.switch("sshd/root_login_accepted", true).await;
     assert_eq!(status, 200, "{said}");
     assert_eq!(said["enabled"], true);
+    assert_eq!(said["replayed"]["signals"], 1);
     assert_eq!(said["decided"]["by"], "ada");
     // What came before it was on is not looked at again: that is a replay.
     client
@@ -2205,7 +2257,7 @@ async fn a_crash_loses_no_signal_and_makes_none_twice() {
     let dir = tempfile::tempdir().unwrap();
     let server = start(with_packs(dir.path())).await.unwrap();
     let client = Client::new(&server);
-    let (status, _) = client.switch("sshd/root_login_accepted", true).await;
+    let (status, _) = client.turn_on("sshd/root_login_accepted").await;
     assert_eq!(status, 200);
 
     // Acknowledged, in the log, never flushed: an event and its signal.
@@ -2335,5 +2387,185 @@ async fn turning_a_detection_on_is_refused_where_it_could_not_be_meant() {
         .await;
     assert_eq!(rows[0]["n"], 0);
     assert!(rows[1]["n"].as_i64().unwrap() >= 5);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_replay_says_what_a_detection_would_have_found_and_what_it_could_see() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    let line = |day: u32, host: &str, what: &str, user: &str| {
+        format!(
+            "<38>1 2026-12-{day:02}T10:00:{day:02}Z {host} sshd 77 - - {what} password for {user} \
+             from 203.0.113.{day} port 4242 ssh2"
+        )
+    };
+    let lines = [
+        line(1, "web-1", "Accepted", "root"),
+        line(1, "web-1", "Accepted", "jo"),
+        line(1, "web-2", "Failed", "root"),
+        line(2, "web-2", "Accepted", "root"),
+        line(3, "web-3", "Accepted", "jo"),
+        line(4, "web-1", "Accepted", "root"),
+    ];
+    // Each from the sender its line names, as a shipper on that host would.
+    let send = |lines: &[String]| {
+        let requests: Vec<_> = lines
+            .iter()
+            .map(|line| {
+                let host = line.split(' ').nth(2).unwrap();
+                let path = format!("/v1/ingest/sshd?format=text&source={host}");
+                client.post(&path, format!("{line}\n"))
+            })
+            .collect();
+        async move {
+            for request in requests {
+                assert_eq!(request.send().await.unwrap().status(), 200);
+            }
+        }
+    };
+    // Some of it committed and some still buffered: a replay reads both.
+    send(&lines[..4]).await;
+    client.wait_for_counts(4, 0).await;
+    client.post("/v1/flush", "").send().await.unwrap();
+    send(&lines[4..]).await;
+    client.wait_for_counts(6, 0).await;
+
+    let ask = |from: &str, to: &str| {
+        let body = serde_json::json!({"from": from, "to": to, "by": "ada"}).to_string();
+        let request = client.post("/v1/detections/sshd/root_login_accepted/replay", body);
+        async move {
+            let response = request.send().await.unwrap();
+            (
+                response.status().as_u16(),
+                response.json::<Value>().await.unwrap(),
+            )
+        }
+    };
+    let (status, report) = ask("2026-12-01T00:00:00Z", "2026-12-05T00:00:00Z").await;
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(
+        (&report["events"], &report["signals"]),
+        (&json(6), &json(3))
+    );
+    assert_eq!(
+        report["days"],
+        serde_json::json!([
+            {"day": "2026-12-01", "events": 3, "signals": 1},
+            {"day": "2026-12-02", "events": 1, "signals": 1},
+            {"day": "2026-12-03", "events": 1, "signals": 0},
+            {"day": "2026-12-04", "events": 1, "signals": 1},
+        ])
+    );
+    assert_eq!(report["sources_heard"], 3);
+    assert_eq!(
+        report["sources"],
+        serde_json::json!([
+            {"source": "web-1", "events": 3, "signals": 2},
+            {"source": "web-2", "events": 2, "signals": 1},
+        ])
+    );
+    assert_eq!(report["samples"].as_array().unwrap().len(), 3);
+    assert!(report["version"].as_str().unwrap().len() == 16);
+
+    // The time asked for is the events' own, from one moment to before the
+    // next: the second day alone, and then a day with nothing in it.
+    let (_, report) = ask("2026-12-02T00:00:00Z", "2026-12-03T00:00:00Z").await;
+    assert_eq!(
+        (&report["events"], &report["signals"]),
+        (&json(1), &json(1))
+    );
+    assert_eq!(report["samples"][0]["time"], "2026-12-02T10:00:02Z");
+    assert_eq!(report["samples"][0]["source"], "web-2");
+    let (status, report) = ask("2026-12-10T00:00:00Z", "2026-12-11T00:00:00Z").await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        (&report["events"], &report["signals"]),
+        (&json(0), &json(0))
+    );
+    assert_eq!(report["datasets"][0]["events"], 0);
+    assert_eq!(report["days"], serde_json::json!([]));
+
+    // Each replay of a pack's detection is kept, and the newest is shown.
+    let rows = client
+        .query(
+            "SELECT replay_events, replay_signals, replayed_at IS NOT NULL AS replayed \
+             FROM detections WHERE detection = 'sshd/root_login_accepted'",
+        )
+        .await;
+    assert_eq!(rows[0]["replay_events"], 0);
+    assert_eq!(rows[0]["replayed"], true);
+
+    // What cannot be asked.
+    let (status, said) = ask("2026-12-05T00:00:00Z", "2026-12-01T00:00:00Z").await;
+    assert_eq!(status, 409, "{said}");
+    let (status, _) = ask("yesterday", "2026-12-01T00:00:00Z").await;
+    assert_eq!(status, 400);
+    let response = client
+        .post(
+            "/v1/detections/sshd/root_login_accepted/replay",
+            r#"{"from":"2026-12-01T00:00:00Z","to":"2026-12-05T00:00:00Z"}"#,
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400, "who asks must be said");
+    let response = client
+        .post(
+            "/v1/detections/sshd/nothing/replay",
+            r#"{"from":"2026-12-01T00:00:00Z","to":"2026-12-05T00:00:00Z","by":"ada"}"#,
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+
+    // A rule of one's own, in no pack: replayed the same, and not kept.
+    let rule = "title: Anyone failing\nlogsource:\n  product: helios\n  service: sshd\n\
+                detection:\n  selection:\n    status_id: 2\n  condition: selection\n";
+    let own = |rule: &str| {
+        let body = serde_json::json!({
+            "from": "2026-12-01T00:00:00Z", "to": "2026-12-05T00:00:00Z", "rule": rule
+        })
+        .to_string();
+        let request = client.post("/v1/replay", body);
+        async move {
+            let response = request.send().await.unwrap();
+            (
+                response.status().as_u16(),
+                response.json::<Value>().await.unwrap(),
+            )
+        }
+    };
+    let (status, report) = own(rule).await;
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(
+        (&report["events"], &report["signals"]),
+        (&json(6), &json(1))
+    );
+    assert_eq!(report["detection"], Value::Null);
+    assert_eq!(report["title"], "Anyone failing");
+    assert_eq!(
+        report["samples"][0]["event"]["src_endpoint"]["ip"],
+        "203.0.113.1"
+    );
+    // One that is for no log here, one that reads what is not there, and
+    // one that is not a rule.
+    let (status, said) = own(&rule.replace("service: sshd", "service: nginx")).await;
+    assert_eq!(status, 409, "{said}");
+    assert!(
+        said["error"].as_str().unwrap().contains("no dataset here"),
+        "{said}"
+    );
+    let (status, said) = own(&rule.replace("status_id: 2", "NoSuchField: 2")).await;
+    assert_eq!(status, 409, "{said}");
+    assert!(
+        said["error"].as_str().unwrap().contains("NoSuchField"),
+        "{said}"
+    );
+    let (status, said) = own("title: nothing").await;
+    assert_eq!(status, 400, "{said}");
+    assert_eq!(client.count_in("signals").await, 0);
     server.shutdown().await.unwrap();
 }

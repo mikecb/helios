@@ -45,9 +45,29 @@ pub struct Decided {
     pub at: i64,
 }
 
+/// A replay that was run: what was looked at and how much was found.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Replayed {
+    /// The version of the detection that was replayed.
+    pub version: String,
+    /// The event times it covered, in microseconds since 1970.
+    pub from: i64,
+    pub to: i64,
+    pub events: u64,
+    pub signals: u64,
+    pub by: String,
+    pub at: i64,
+}
+
+/// How many replays of one detection are remembered.
+const REPLAYS_KEPT: usize = 10;
+
 #[derive(Default, Serialize, Deserialize)]
 struct Kept {
     detections: BTreeMap<String, Decided>,
+    /// The newest replays of each detection, the newest last.
+    #[serde(default)]
+    replays: BTreeMap<String, Vec<Replayed>>,
 }
 
 /// A rule of a pack, and where it could run.
@@ -130,6 +150,8 @@ pub struct Listed {
     /// The last decision about it, if there was one. Where that turned on
     /// another version than it now is, it does not run.
     pub decided: Option<Decided>,
+    /// The newest replay of it as it now is, if there was one.
+    pub replayed: Option<Replayed>,
     pub runs_on: Vec<String>,
     pub cannot_run_on: Vec<CannotRun>,
     /// Signals since Helios started.
@@ -156,6 +178,7 @@ pub enum Refused {
 #[derive(Default)]
 struct State {
     decided: BTreeMap<String, Decided>,
+    replays: BTreeMap<String, Vec<Replayed>>,
     known: Vec<Known>,
 }
 
@@ -184,6 +207,7 @@ impl Detections {
             path,
             state: Mutex::new(State {
                 decided: kept.detections,
+                replays: kept.replays,
                 known: Vec::new(),
             }),
             running: RwLock::default(),
@@ -263,6 +287,7 @@ impl Detections {
                     version: one.detection.version.clone(),
                     enabled: is_on(&decided, &one.detection),
                     decided,
+                    replayed: replayed(&state.replays, &one.detection).cloned(),
                     runs_on: one.runs_on.clone(),
                     cannot_run_on: one
                         .cannot
@@ -310,6 +335,14 @@ impl Detections {
                 };
                 return Err(Refused::Cannot(format!("{id} cannot run here: {why}")));
             }
+            // What it would have found is looked at before it is let find
+            // anything (DESIGN 9.6).
+            if enable && replayed(&state.replays, &one.detection).is_none() {
+                return Err(Refused::Cannot(format!(
+                    "{id} has not been replayed as it now is. `helios replay {id}` shows what \
+                     it would have found in what is stored, and it can be turned on after"
+                )));
+            }
             let mut next = state.decided.clone();
             next.insert(
                 id.to_string(),
@@ -320,7 +353,7 @@ impl Detections {
                     at: now,
                 },
             );
-            self.save(&next).map_err(Refused::Failed)?;
+            self.save(&next, &state.replays).map_err(Refused::Failed)?;
             state.decided = next;
             let running = compile(&state.known, &state.decided, routes);
             *self.running.write().unwrap() = Arc::new(running);
@@ -331,9 +364,35 @@ impl Detections {
             .ok_or(Refused::Unknown)
     }
 
-    fn save(&self, decided: &BTreeMap<String, Decided>) -> Result<()> {
+    /// A detection as it now is, with its rule, to be replayed.
+    pub fn rule(&self, id: &str) -> Option<(Arc<Detection>, helios_detect::Rule)> {
+        let state = self.state.lock().unwrap();
+        let one = state.known.iter().find(|one| one.detection.id == id)?;
+        Some((one.detection.clone(), one.rule.clone()))
+    }
+
+    /// Keeps the fact of a replay. It is on disk before this returns.
+    pub fn replayed(&self, id: &str, replay: Replayed) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.replays.clone();
+        let of = next.entry(id.to_string()).or_default();
+        of.push(replay);
+        if of.len() > REPLAYS_KEPT {
+            of.drain(..of.len() - REPLAYS_KEPT);
+        }
+        self.save(&state.decided, &next)?;
+        state.replays = next;
+        Ok(())
+    }
+
+    fn save(
+        &self,
+        decided: &BTreeMap<String, Decided>,
+        replays: &BTreeMap<String, Vec<Replayed>>,
+    ) -> Result<()> {
         let kept = Kept {
             detections: decided.clone(),
+            replays: replays.clone(),
         };
         let mut text = serde_json::to_vec_pretty(&kept)?;
         text.push(b'\n');
@@ -344,6 +403,18 @@ impl Detections {
             .with_context(|| format!("writing {}", self.path.display()))?;
         Ok(())
     }
+}
+
+/// The newest replay of a detection at the version it now is.
+fn replayed<'a>(
+    replays: &'a BTreeMap<String, Vec<Replayed>>,
+    detection: &Detection,
+) -> Option<&'a Replayed> {
+    replays
+        .get(&detection.id)?
+        .iter()
+        .rev()
+        .find(|replay| replay.version == detection.version)
 }
 
 fn is_on(decided: &Option<Decided>, detection: &Detection) -> bool {
@@ -414,6 +485,14 @@ pub fn schema() -> SchemaRef {
         text("note", true),
         list("runs_on"),
         Field::new("signals", DataType::UInt64, false),
+        // The newest replay of it as it now is.
+        Field::new(
+            "replayed_at",
+            DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+            true,
+        ),
+        Field::new("replay_events", DataType::UInt64, true),
+        Field::new("replay_signals", DataType::UInt64, true),
     ]))
 }
 
@@ -456,6 +535,22 @@ pub fn table(all: &[Listed]) -> Result<RecordBatch> {
         decided(&|decided| decided.note.clone()),
         lists(&|one| &one.runs_on),
         Arc::new(all.iter().map(|one| one.signals).collect::<UInt64Array>()),
+        Arc::new(
+            all.iter()
+                .map(|one| one.replayed.as_ref().map(|replay| replay.at))
+                .collect::<TimestampMicrosecondArray>()
+                .with_timezone("UTC"),
+        ),
+        Arc::new(
+            all.iter()
+                .map(|one| one.replayed.as_ref().map(|replay| replay.events))
+                .collect::<UInt64Array>(),
+        ),
+        Arc::new(
+            all.iter()
+                .map(|one| one.replayed.as_ref().map(|replay| replay.signals))
+                .collect::<UInt64Array>(),
+        ),
     ];
     Ok(RecordBatch::try_new(schema(), columns)?)
 }
