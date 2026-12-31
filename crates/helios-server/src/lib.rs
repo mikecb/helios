@@ -14,6 +14,7 @@ pub mod detect;
 mod mcp;
 mod process;
 pub mod proposals;
+pub mod replay;
 mod route;
 pub mod sources;
 pub mod tools;

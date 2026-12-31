@@ -453,4 +453,10 @@ A rule in a pack does nothing until someone turns it on, with
 `helios detection enable <pack>/<rule>`, where the rule's name is its file's
 without the ending. It then runs on the events of every dataset it is for, in
 any pack, and writes what it finds to the table `signals`. Changing the rule's
-file turns it off until it is turned on again. The README has the rest.
+file turns it off until it is turned on again.
+
+It is turned on only after `helios replay <pack>/<rule>` has run it, as it now
+is, over the events already stored. While writing one, `helios replay --rule
+<file>` does the same for a rule that is in no pack yet: `helios rule test` says
+whether it fires on the cases written for it, and a replay says how often it
+would have fired here. The README has the rest.

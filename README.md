@@ -514,15 +514,47 @@ them:
 
 A rule in a pack is a detection, named by both: `sshd/root_login_accepted` is
 `rules/root_login_accepted.yml` of the pack `sshd`. It does nothing until
-someone turns it on.
+someone turns it on, and it is turned on only after it has been replayed: run
+over the events already stored, to see what it would have found.
 
 ```bash
 ./target/release/helios detection list
 ```
 
 ```bash
+./target/release/helios replay sshd/root_login_accepted --from 7d
+```
+
+```
+sshd/root_login_accepted (A login as root over SSH was accepted), version 9f2c…
+over events from 2026-12-24T17:07:05Z to 2026-12-31T17:07:05Z
+  1,204,118 events read, 3 signals
+  sshd: 1,204,118 events, 3 signals
+by day:
+  2026-12-24       171,220 events           0 signals
+  2026-12-30       168,904 events           3 signals
+sources: 41 sent these events, 1 of them had signals
+  bastion-2                                 3 signals in 9,112 events
+for example:
+  2026-12-30T02:14:07Z bastion-2 <38>1 2026-12-30T02:14:07Z bastion-2 sshd 4121 - - Accepted publickey for root from 198.51.100.7 port 50112 ssh2
+it took 0.4 s
+The replay is kept. `helios detection enable sshd/root_login_accepted` turns it on.
+```
+
+(The shape of what it prints; the figures here are made up.)
+
+```bash
 ./target/release/helios detection enable sshd/root_login_accepted --note 'root logins are off here'
 ```
+
+`--from` takes a time or how long before `--to` (`90m`, `24h`, `7d`), and `--to`
+is now unless given. The times are the events' own. A replay writes nothing to
+`signals`. It says what it could see as well as what it found: the events it
+read in each dataset and on each day, and how many sources sent them. A day with
+no signals and no events was not a quiet day.
+
+`helios replay --rule my_rule.yml` does the same for a rule that is in no pack
+yet, and keeps nothing of it.
 
 From then on it is run on every event of the datasets it is for, as the event
 is made and before it can be queried, and each event it fires on is a row of
@@ -550,6 +582,12 @@ found after the event's hour has been removed.
   and why, in `detections.json` beside the data. If the rule's file changes, the
   detection stops and is listed as `changed` until someone turns it on again:
   what was agreed to is not what would now run.
+- **It is replayed first, as it now is.** Turning one on is refused until there
+  is a replay of that text on record, and a changed rule needs another. The
+  replay is kept with who ran it, the time it covered and what it found, and the
+  newest is shown beside the detection in `helios detection list` and the table
+  `detections`. Helios does not judge the replay: one over an hour with no events
+  in it counts, and says so.
 - **One that could never fire is not turned on.** A rule that is for no dataset
   here, or reads a field its datasets do not have, is refused with the reason.
 - **A signal tells nobody.** It is a row. Most are weak on their own, and
@@ -562,8 +600,9 @@ found after the event's hour has been removed.
 
 ### What it does not do yet
 
-- Turning a detection on asks for nothing first. The replay over what is stored
-  that DESIGN 9.6 requires, to show what it would have found, is next.
+- A replay is of one detection, takes ten minutes at most, and is not kept
+  beyond its counts. It cannot yet be run over a derivation (there are none).
+- Nothing weighs a replay. A person reads it and decides.
 - A signal names no entities, so signals do not accumulate on anything, and
   there are no alerts or cases (DESIGN 9.5).
 - A detection that fires on everything writes a signal for everything. Nothing
@@ -784,6 +823,13 @@ builder or the flush; not yet profiled), not by the machine.
   166,000 signals, 8 MB of Parquet beside the events' 100 MB: 48 bytes a
   signal, about what an event takes, since a signal is mostly its event. A
   signal was queryable 0.3 s after its event's time at the least.
+
+- **Replay.** Over those 2 million stored events (100 MB of Parquet in 15
+  files, on a warm disk), `helios replay` of each of three rules, twice: 0.5 to
+  0.9 s by the clock and 1.5 to 2.2 core-seconds, which is a million events a
+  core-second. One of the three would have fired 166,000 times and was no
+  slower. Nearly all of it is reading the events back, every column of them; a
+  replay reads the whole event because a rule may ask about any of it.
 
 Not measured: real logs, syslog at a rate, a run of hours (so nothing is known
 about many small files or a long history of snapshots), and reads from a cold disk.

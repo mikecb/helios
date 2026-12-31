@@ -3,6 +3,7 @@ mod bench;
 mod detection;
 mod pack;
 mod proposal;
+mod replay;
 mod rule;
 
 use std::net::SocketAddr;
@@ -41,6 +42,9 @@ enum Command {
     /// See the rules a running Helios's packs hold, and turn them on and
     /// off.
     Detection(detection::DetectionArgs),
+    /// Run a detection over what a running Helios has stored, and see what
+    /// it would have found.
+    Replay(replay::ReplayArgs),
     /// See what a running Helios's own agents are and have done, and ask
     /// one for a run.
     Agent(agent::AgentArgs),
@@ -160,6 +164,7 @@ fn main() -> Result<()> {
             Command::Bench(args) => bench::run(args).await,
             Command::Proposal(args) => proposal::run(args).await,
             Command::Detection(args) => detection::run(args).await,
+            Command::Replay(args) => replay::run(args).await,
             Command::Agent(args) => agent::run(args).await,
             Command::Pack(_) | Command::Rule(_) => unreachable!("run above"),
         }

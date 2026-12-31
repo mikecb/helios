@@ -2790,6 +2790,7 @@ dependencies = [
  "anthropic",
  "anyhow",
  "bytes",
+ "chrono",
  "clap",
  "helios-agents",
  "helios-detect",

@@ -75,6 +75,18 @@ fn line(one: &Value) -> String {
         one["signals"].as_u64().unwrap_or(0),
         plain(text(&one["title"])),
     );
+    match &one["replayed"] {
+        Value::Null if one["enabled"] != true => {
+            line.push_str("\n         not replayed as it now is");
+        }
+        Value::Null => {}
+        // What turning it on rested on, or would rest on.
+        replayed => line.push_str(&format!(
+            "\n         replayed over {} events: {} signals",
+            replayed["events"].as_u64().unwrap_or(0),
+            replayed["signals"].as_u64().unwrap_or(0),
+        )),
+    }
     let runs_on = list(&one["runs_on"]);
     if runs_on.is_empty() {
         line.push_str("\n         runs on nothing here");

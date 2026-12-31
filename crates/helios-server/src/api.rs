@@ -72,6 +72,8 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/detections", get(detections))
         .route("/v1/detections/{pack}/{rule}/enable", post(enable))
         .route("/v1/detections/{pack}/{rule}/disable", post(disable))
+        .route("/v1/detections/{pack}/{rule}/replay", post(replay_one))
+        .route("/v1/replay", post(replay_rule))
         .route("/v1/agents", get(agents))
         .route("/v1/agents/runs", get(list_runs).post(start_run))
         .route("/v1/agents/runs/{id}", get(one_run))
@@ -433,6 +435,143 @@ async fn switch(api: Api, id: String, body: Bytes, on: bool) -> Response {
         Err(crate::detect::Refused::Failed(e)) => {
             error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"))
         }
+    }
+}
+
+/// What a replay is asked for.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplayAsked {
+    /// The event times to cover, as RFC 3339: from this, to before that.
+    from: String,
+    to: String,
+    /// Who asks, for a detection of a pack, where the replay is kept.
+    #[serde(default)]
+    by: String,
+    /// The rule, where it is not one of a pack's.
+    #[serde(default)]
+    rule: Option<String>,
+}
+
+impl ReplayAsked {
+    fn read(body: &Bytes) -> Result<(Self, i64, i64), Response> {
+        let expected = || {
+            error(
+                StatusCode::BAD_REQUEST,
+                r#"expected {"from": "2026-12-30T00:00:00Z", "to": "2026-12-31T00:00:00Z", "by": "who asks"}"#,
+            )
+        };
+        let asked: ReplayAsked = serde_json::from_slice(body).map_err(|_| expected())?;
+        let micros = |text: &str| {
+            chrono::DateTime::parse_from_rfc3339(text)
+                .map(|time| time.timestamp_micros())
+                .map_err(|_| expected())
+        };
+        let (from, to) = (micros(&asked.from)?, micros(&asked.to)?);
+        Ok((asked, from, to))
+    }
+}
+
+fn not_replayed(why: crate::replay::NotReplayed) -> Response {
+    use crate::replay::NotReplayed;
+    match why {
+        NotReplayed::Cannot(why) => error(StatusCode::CONFLICT, &why),
+        NotReplayed::Busy => {
+            let mut response = error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "as many queries are running as may",
+            );
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, "1".parse().unwrap());
+            response
+        }
+        NotReplayed::OutOfTime(why) => error(StatusCode::GATEWAY_TIMEOUT, &why),
+        NotReplayed::Failed(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
+/// `POST /v1/detections/{pack}/{rule}/replay`: what a detection would have
+/// found in what is stored. The fact of it is kept: a detection is turned
+/// on only once it has been replayed as it now is.
+async fn replay_one(
+    State(api): State<Api>,
+    Path((pack, rule)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let (asked, from, to) = match ReplayAsked::read(&body) {
+        Ok(read) => read,
+        Err(response) => return response,
+    };
+    if asked.rule.is_some() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "a detection of a pack is replayed as the pack has it; a rule of your own goes to /v1/replay",
+        );
+    }
+    if asked.by.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, "who asks must be said");
+    }
+    let id = format!("{pack}/{rule}");
+    let Some((detection, rule)) = api.core.detections.rule(&id) else {
+        return error(
+            StatusCode::NOT_FOUND,
+            &format!("no pack has a detection {id}"),
+        );
+    };
+    let report = match crate::replay::replay(&api, detection.clone(), true, &rule, from, to).await {
+        Ok(report) => report,
+        Err(why) => return not_replayed(why),
+    };
+    let kept = api.core.detections.replayed(
+        &id,
+        crate::detect::Replayed {
+            version: detection.version.clone(),
+            from,
+            to,
+            events: report.events,
+            signals: report.signals,
+            by: asked.by,
+            at: helios_types::now_micros(),
+        },
+    );
+    match kept {
+        Ok(()) => Json(report).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
+/// `POST /v1/replay`: the same for a rule given as text, which is in no
+/// pack. Nothing of it is kept.
+async fn replay_rule(State(api): State<Api>, body: Bytes) -> Response {
+    let (asked, from, to) = match ReplayAsked::read(&body) {
+        Ok(read) => read,
+        Err(response) => return response,
+    };
+    let Some(text) = asked.rule else {
+        return error(StatusCode::BAD_REQUEST, "the rule to replay must be given");
+    };
+    let rule = match helios_detect::parse(&text) {
+        Ok(mut rules) if rules.len() == 1 => rules.remove(0),
+        Ok(rules) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                &format!(
+                    "one rule is replayed at a time, and this is {}",
+                    rules.len()
+                ),
+            );
+        }
+        Err(why) => return error(StatusCode::BAD_REQUEST, &why),
+    };
+    let detection = Arc::new(helios_detect::Detection::of(
+        "a rule in no pack".to_string(),
+        &text,
+        &rule,
+    ));
+    match crate::replay::replay(&api, detection, false, &rule, from, to).await {
+        Ok(report) => Json(report).into_response(),
+        Err(why) => not_replayed(why),
     }
 }
 

@@ -1045,7 +1045,21 @@ what is turned on is one text of it, known by a hash. A rule changed since is
 off until it is turned on again. The decision is kept with who made it, in a
 file beside the data. A rule that could not fire on any dataset here is not
 turned on, and says why: a detection that is on and cannot fire looks like
-cover. The replay that turning on requires is the next thing built.
+cover.
+
+*Built in step 3: replay of a detection.* `helios replay <pack>/<rule>` reads
+the events of each dataset the detection runs on, by their own times, and gives
+them to the matcher that would be given them on the way in. It reports the
+signals it would have made, by dataset, by day and by source, with a few of the
+events whole, and beside each the events it read: a replay that found nothing
+in a day says whether there was anything in that day to find. It writes no
+signal. The fact of it is kept with the decisions: the version, the time
+covered, the counts, who asked and when, the ten newest of each detection.
+Turning a detection on is refused until one of its present version is among
+them. Helios does not judge a replay, so one over a time with no events
+satisfies the rule and is shown as that. Judging is for the person, and later
+for the agent that proposes the detection (10). A rule in no pack is replayed
+the same way from its text, and nothing of that is kept.
 
 For each Nomos system, Helios knows which classes of event it is receiving, from
 which source, how recently, and at what rate against the usual. A source that stops
@@ -1684,7 +1698,8 @@ Licence: MIT, as the siblings.
    a dataset and run over batches of its events; rules kept in packs with the
    records that test them; all of a dataset's rules as one matcher, measured
    (9.1); detections turned on by a person, and their signals made on the way
-   in and kept in a table (9.5, 9.6).*
+   in and kept in a table (9.5, 9.6); replay of a detection over what is
+   stored, required before it is turned on (9.6).*
 4. **Derived events.** The operators; spans, aggregates and state changes first,
    then sequences and fusion. Sigma correlations. Deviations. The `events`,
    `detections` and `series` feeds, and Horae reading them.
@@ -1782,6 +1797,7 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | A key written twice in a record | Read both times by rules. Whoever writes a record cannot hide a value behind a second copy of its key (9.1) | 2026-12-31 |
 | What a signal carries | The event whole, as JSON, and not a pointer to it: a signal outlives its events, and an event has no identity yet (9.5) | 2026-12-31 |
 | A rule that changes | Is off until turned on again. Turning on is a decision about one text (9.6) | 2026-12-31 |
+| What a replay must show before a detection is turned on | Nothing: that there was one of this text is required, and what it found is for a person to read. A threshold would be a guess about every rule at once (9.6) | 2026-12-31 |
 | Regular expressions in rules | Rust's, which take time in proportion to what they read. Lookaround and backreferences are not offered; a rule using them is refused (9.1) | 2026-12-31 |
 
 ## 19. Prior art and what was taken from it

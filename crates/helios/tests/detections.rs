@@ -40,13 +40,23 @@ fn packs_with_sshd(dir: &Path) -> PathBuf {
     dir.join("sshd")
 }
 
-/// Runs `helios detection …` against a server, off the runtime's threads.
+/// Runs `helios detection …` against a server.
 async fn helios(server: &Running, args: &[&str]) -> (bool, String, String) {
+    run(server, "detection", args).await
+}
+
+/// Runs `helios replay …` against a server.
+async fn replay(server: &Running, args: &[&str]) -> (bool, String, String) {
+    run(server, "replay", args).await
+}
+
+/// Runs the program against a server, off the runtime's threads.
+async fn run(server: &Running, command: &'static str, args: &[&str]) -> (bool, String, String) {
     let url = format!("http://{}", server.http);
     let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
     tokio::task::spawn_blocking(move || {
         let output = Command::new(HELIOS)
-            .arg("detection")
+            .arg(command)
             .args(&args)
             .args(["--url", &url])
             .env("USER", "ada")
@@ -138,16 +148,85 @@ async fn a_detection_is_listed_turned_on_and_off_and_stops_when_its_rule_changes
     assert!(!ok);
     assert!(err.contains("404") && err.contains("sshd/nothing"), "{err}");
 
-    let (ok, out, err) = helios(
+    // It has not been replayed, so it is not turned on.
+    let on = [
+        "enable",
+        "sshd/root_login_accepted",
+        "--note",
+        "watching root",
+    ];
+    let (ok, _, err) = helios(&server, &on).await;
+    assert!(!ok);
+    assert!(err.contains("has not been replayed"), "{err}");
+    assert!(
+        err.contains("helios replay sshd/root_login_accepted"),
+        "{err}"
+    );
+    send(&server, &[ROOT_IN, &ROOT_IN.replace("for root", "for jo")]).await;
+    wait_for(&server, "sshd", 2).await;
+    let (ok, out, err) = replay(&server, &["sshd/root_login_accepted", "--from", "90d"]).await;
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.starts_with(
+            "sshd/root_login_accepted (A login as root over SSH was accepted), version "
+        ),
+        "{out}"
+    );
+    assert!(out.contains("  2 events read, 1 signals\n"), "{out}");
+    assert!(out.contains("  sshd: 2 events, 1 signals\n"), "{out}");
+    assert!(
+        out.contains("sources: 1 sent these events, 1 of them had signals"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Accepted password for root from 203.0.113.9"),
+        "{out}"
+    );
+    assert!(
+        out.contains("`helios detection enable sshd/root_login_accepted` turns it on."),
+        "{out}"
+    );
+    // Over a time with nothing in it, it says that nothing was seen.
+    let (ok, out, err) = replay(
         &server,
         &[
-            "enable",
             "sshd/root_login_accepted",
-            "--note",
-            "watching root",
+            "--from",
+            "2001-01-01T00:00:00Z",
+            "--to",
+            "2001-01-02T00:00:00Z",
         ],
     )
     .await;
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("  sshd: no events in this time, so nothing could be found"),
+        "{out}"
+    );
+    let (ok, _, err) = replay(&server, &["sshd/root_login_accepted", "--from", "soon"]).await;
+    assert!(!ok);
+    assert!(
+        err.contains("neither a time as RFC 3339 nor a length of time"),
+        "{err}"
+    );
+    // A rule of one's own, from a file.
+    let own = packs.path().join("own.yml");
+    std::fs::write(
+        &own,
+        "title: Anyone let in\nlogsource:\n  product: helios\n  service: sshd\n\
+         detection:\n  selection:\n    status_id: 1\n  condition: selection\n",
+    )
+    .unwrap();
+    let (ok, out, err) = replay(&server, &["--rule", own.to_str().unwrap(), "--from", "90d"]).await;
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.starts_with("a rule in no pack (Anyone let in), version "),
+        "{out}"
+    );
+    assert!(out.contains("  2 events read, 2 signals\n"), "{out}");
+    assert!(!out.contains("turns it on"), "{out}");
+
+    let (ok, out, err) = helios(&server, &on).await;
     assert!(ok, "{out}{err}");
     assert!(
         out.starts_with("on       sshd/root_login_accepted"),
@@ -188,11 +267,19 @@ async fn a_detection_is_listed_turned_on_and_off_and_stops_when_its_rule_changes
         out.contains("1 changed since they were turned on, and do not run until turned on again"),
         "{out}"
     );
+    assert!(out.contains("not replayed as it now is"), "{out}");
     send(&server, &[ROOT_IN]).await;
-    wait_for(&server, "sshd", 2).await;
+    wait_for(&server, "sshd", 4).await;
     assert_eq!(count(&server, "signals").await, 1);
 
-    // Turned on again, as it now is.
+    // Turned on again, as it now is: which asks for a replay of it as it
+    // now is. The one there was is of another text.
+    let (ok, _, err) = helios(&server, &["enable", "sshd/root_login_accepted"]).await;
+    assert!(!ok);
+    assert!(err.contains("has not been replayed as it now is"), "{err}");
+    let (ok, out, err) = replay(&server, &["sshd/root_login_accepted", "--from", "90d"]).await;
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  4 events read, 3 signals\n"), "{out}");
     let (ok, out, err) = helios(&server, &["enable", "sshd/root_login_accepted"]).await;
     assert!(ok, "{out}{err}");
     assert!(out.contains("High"), "{out}");
@@ -206,7 +293,7 @@ async fn a_detection_is_listed_turned_on_and_off_and_stops_when_its_rule_changes
         "{out}"
     );
     send(&server, &[ROOT_IN]).await;
-    wait_for(&server, "sshd", 4).await;
+    wait_for(&server, "sshd", 6).await;
     assert_eq!(count(&server, "signals").await, 2);
     server.shutdown().await.unwrap();
 
