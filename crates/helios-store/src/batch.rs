@@ -9,7 +9,7 @@ use arrow::array::{
 use arrow::compute::{SortColumn, cast, concat_batches, lexsort_to_indices, take_record_batch};
 use arrow::datatypes::{DataType, SchemaRef, TimeUnit, TimestampMicrosecondType};
 use helios_parse::Parsed;
-use helios_types::{Record, TIME_OUT_OF_RANGE, TimeBounds};
+use helios_types::{Format, Record, TIME_OUT_OF_RANGE, TimeBounds};
 
 /// Builds one batch in the events table's schema. `records` and `parsed` run in
 /// step.
@@ -57,7 +57,11 @@ pub fn build_batch(
                 raw_bytes.append_value(&r.body);
             }
         }
-        fields.append_option(p.fields.as_deref());
+        // A JSON record's fields are the record, which `raw` already holds.
+        match r.format {
+            Format::Json => fields.append_null(),
+            _ => fields.append_option(p.fields_json()),
+        }
         error.append_option(why.as_deref());
     }
 

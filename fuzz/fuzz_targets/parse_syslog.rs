@@ -10,13 +10,11 @@ fuzz_target!(|input: (i64, &[u8])| {
     let (received_at, body) = input;
     let parsed = helios_parse::parse(Format::Syslog, body, received_at);
 
-    // The fields are always given, and always one JSON object.
-    let fields = parsed
-        .fields
-        .as_deref()
-        .expect("syslog always yields fields");
-    let fields: Value = serde_json::from_str(fields).expect("fields are JSON");
-    let fields = fields.as_object().expect("fields are an object");
+    // The fields are always given, and can be written as one JSON object.
+    let fields = parsed.fields.as_ref().expect("syslog always yields fields");
+    let text = parsed.fields_json().expect("fields can be written");
+    let read: Value = serde_json::from_str(&text).expect("fields are JSON");
+    assert_eq!(read.as_object(), Some(fields));
 
     // A record the parser could not read says why and claims no time.
     if parsed.error.is_some() {
