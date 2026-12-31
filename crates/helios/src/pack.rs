@@ -108,9 +108,6 @@ fn test(args: Test) -> Result<()> {
                     for line in event.lines() {
                         println!("        {line}");
                     }
-                    if let Some(error) = &result.error {
-                        println!("        error: {error}");
-                    }
                 }
                 if !result.passed() {
                     failed += 1;

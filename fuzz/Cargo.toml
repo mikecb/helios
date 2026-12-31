@@ -20,6 +20,7 @@ helios-types = { path = "../crates/helios-types" }
 helios-wal = { path = "../crates/helios-wal" }
 arbitrary = { version = "1", features = ["derive"] }
 arrow = "58"
+base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 crc32fast = "1"

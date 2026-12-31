@@ -21,9 +21,11 @@ use crate::columns::{Column, Columns, Kind, data_type};
 pub struct Builder {
     fields: Fields,
     top: Vec<(String, Node)>,
-    /// Where `time` and `unmapped` are in `top`. Neither is filled from the
-    /// event as the others are.
+    /// Where `time`, `metadata` and `unmapped` are in `top`. `time` is the
+    /// caller's to give; the other two are filled last, since they hold what
+    /// is only known once the rest has been.
     time: usize,
+    metadata: usize,
     unmapped: usize,
     rows: usize,
 }
@@ -39,6 +41,10 @@ pub struct Row {
     /// [`helios_types::TimeBounds`]), and because not every instant an
     /// integer can name is one a calendar can.
     pub time: i64,
+    /// What went wrong before the event reached here, in the order it did.
+    /// These go in the event's `metadata.debug`, followed by a note of any
+    /// value that is the wrong type for its column.
+    pub notes: Vec<String>,
 }
 
 /// What became of one event.
@@ -75,6 +81,11 @@ impl Builder {
         Self {
             fields: columns.fields(),
             time: index("time", Kind::Timestamp),
+            metadata: columns
+                .top
+                .iter()
+                .position(|(n, c)| n == "metadata" && matches!(c.kind, Kind::Object(_)))
+                .expect("a table's columns include the base columns"),
             unmapped: index("unmapped", Kind::Json),
             top: columns
                 .top
@@ -108,6 +119,7 @@ impl Builder {
             mut event,
             rest,
             time,
+            mut notes,
         } = row;
         let mut wrong_type = Vec::new();
         let mut unmapped = rest;
@@ -126,7 +138,7 @@ impl Builder {
         event.remove("time");
 
         for (at, (name, node)) in self.top.iter_mut().enumerate() {
-            if at == self.time || at == self.unmapped {
+            if at == self.time || at == self.unmapped || at == self.metadata {
                 continue;
             }
             match event.remove(name.as_str()) {
@@ -138,6 +150,33 @@ impl Builder {
                 }
                 None => node.append_null(),
             }
+        }
+
+        // `metadata` after the rest, because it says how the rest went. A
+        // value of the wrong type inside `metadata` itself is kept as any
+        // other is, but comes too late to be named here.
+        if !wrong_type.is_empty() {
+            notes.push(format!("wrong type for {}", wrong_type.join(", ")));
+        }
+        let mut metadata = match event.remove("metadata") {
+            Some(Value::Object(metadata)) => metadata,
+            _ => ObjectMap::new(),
+        };
+        if !notes.is_empty() {
+            let mut debug = match metadata.remove("debug") {
+                Some(Value::Array(said)) => said,
+                _ => Vec::new(),
+            };
+            debug.extend(notes.into_iter().map(Value::from));
+            metadata.insert("debug".into(), Value::Array(debug));
+        }
+        let (name, node) = &mut self.top[self.metadata];
+        let here = Path { name, up: None };
+        if let Some(left) = node
+            .append(Value::Object(metadata), &here, &mut wrong_type)
+            .left
+        {
+            event.insert(name.as_str().into(), left);
         }
 
         let unplaced = !event.is_empty();
@@ -525,6 +564,7 @@ mod tests {
             event: object(event),
             rest: ObjectMap::new(),
             time: 0,
+            notes: Vec::new(),
         }
     }
 
@@ -589,6 +629,7 @@ mod tests {
             ),
             rest: object(r#"{"pid": 812, "app": "sshd"}"#),
             time: 1_767_150_000_123_456,
+            notes: Vec::new(),
         });
         assert_eq!(
             placed,
@@ -652,6 +693,8 @@ mod tests {
             rows(&mut b),
             [serde_json::json!({
                 "time": EPOCH,
+                // The row says of itself what did not fit.
+                "metadata": {"debug": ["wrong type for count, is_alert, src_endpoint.port, user"]},
                 "src_endpoint": {"ip": "10.0.0.5"},
                 // `duration` is 64 bits and holds it; `count` is 32 and does not.
                 "duration": 5000000000u64,
@@ -683,6 +726,7 @@ mod tests {
             event: object(r#"{"unmapped": {"note": "written", "pid": "from the mapping"}}"#),
             rest: object(r#"{"pid": 812, "tty": "pts/0"}"#),
             time: 0,
+            notes: Vec::new(),
         });
         // Not an object, so there is nothing to join.
         let placed = b.append(row(r#"{"unmapped": "text"}"#));
@@ -704,7 +748,11 @@ mod tests {
                 serde_json::json!({"time": EPOCH, "unmapped": {
                     "note": "written", "pid": "from the mapping", "tty": "pts/0"
                 }}),
-                serde_json::json!({"time": EPOCH, "unmapped": {"_unplaced": {"unmapped": "text"}}}),
+                serde_json::json!({
+                    "time": EPOCH,
+                    "metadata": {"debug": ["wrong type for unmapped"]},
+                    "unmapped": {"_unplaced": {"unmapped": "text"}}
+                }),
                 serde_json::json!({"time": EPOCH}),
             ]
         );
@@ -736,6 +784,7 @@ mod tests {
             event,
             rest: ObjectMap::new(),
             time: 0,
+            notes: Vec::new(),
         });
         assert_eq!(placed.wrong_type, ["observables.type_id"]);
         // A list where one value belongs, and one value where a list does.
@@ -748,6 +797,7 @@ mod tests {
             rows[0],
             serde_json::json!({
                 "time": EPOCH,
+                "metadata": {"debug": ["wrong type for observables.type_id"]},
                 // Milliseconds, as OCSF writes a time, and a timestamp.
                 "end_time": "2025-12-31T03:00:00.123Z",
                 "start_time": "2026-12-31T03:00:00.500Z",
@@ -766,7 +816,7 @@ mod tests {
         );
         assert_eq!(
             rows[1],
-            serde_json::json!({"time": EPOCH, "unmapped": {"_unplaced": {
+            serde_json::json!({"time": EPOCH, "metadata": {"debug": ["wrong type for end_time, observables"]}, "unmapped": {"_unplaced": {
                 "end_time": [1], "observables": {"name": "x"}
             }}})
         );

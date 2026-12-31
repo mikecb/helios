@@ -73,12 +73,10 @@ pub struct Sample {
     pub source: Option<String>,
     /// The event, as it is stored and read back: every column that is not
     /// null, with `unmapped` as the JSON it holds. `raw_data` is left out,
-    /// being the record again.
+    /// being the record again. What went wrong, where something should, is
+    /// in the event's own `metadata.debug`.
     #[serde(default)]
     pub event: Json,
-    /// What is recorded as having gone wrong, where something should.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -110,9 +108,8 @@ pub struct SampleResult {
     pub name: String,
     /// Each way the event differed from the one expected. Empty if it did not.
     pub differences: Vec<String>,
-    /// The event and error as they came out.
+    /// The event as it came out.
     pub event: Json,
-    pub error: Option<String>,
 }
 
 /// What mapping a number of records took on one core.
@@ -238,8 +235,7 @@ impl Pack {
         Ok(results)
     }
 
-    /// Rewrites each sample's event and error as what the mappings now make
-    /// of it. For writing samples, and for accepting a change once it has
+    /// Rewrites each sample's event as what the mappings now make of it. For writing samples, and for accepting a change once it has
     /// been read: the difference then shows in the file.
     pub fn bless(&self) -> Result<()> {
         for dataset in &self.datasets {
@@ -253,7 +249,6 @@ impl Pack {
                 .zip(results)
                 .map(|(sample, result)| Sample {
                     event: result.event,
-                    error: result.error,
                     ..sample.clone()
                 })
                 .collect();
@@ -271,33 +266,24 @@ impl Dataset {
     /// record takes when it arrives, and reads back what would be stored.
     pub fn test(&self) -> Result<Vec<SampleResult>> {
         let mut mapper = Mapper::new(&self.mapping, self.mapping.columns(), TimeBounds::default());
-        let mut errors = Vec::new();
         for sample in &self.samples {
             let record = self.record(sample)?;
             let parsed = helios_parse::parse(record.format, &record.body, record.received_at);
-            errors.push(mapper.map(&record, &parsed).error);
+            mapper.map(&record, &parsed);
         }
         let events = events_as_json(&mut mapper)?;
         Ok(self
             .samples
             .iter()
-            .zip(events.into_iter().zip(errors))
-            .map(|(sample, (event, error))| {
+            .zip(events)
+            .map(|(sample, event)| {
                 let mut differences = Vec::new();
                 differ("event", &sample.event, &event, &mut differences);
-                if sample.error != error {
-                    differences.push(format!(
-                        "error: expected {}, got {}",
-                        show(&sample.error),
-                        show(&error)
-                    ));
-                }
                 SampleResult {
                     dataset: self.name.clone(),
                     name: sample.name.clone(),
                     differences,
                     event,
-                    error,
                 }
             })
             .collect())
@@ -374,13 +360,6 @@ impl Dataset {
             format,
             body,
         })
-    }
-}
-
-fn show(error: &Option<String>) -> String {
-    match error {
-        Some(error) => format!("{error:?}"),
-        None => "none".to_string(),
     }
 }
 

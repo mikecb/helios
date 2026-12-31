@@ -17,6 +17,9 @@
       "is_remote": true,
       "message": "Accepted password for jo from 10.0.0.5 port 51234 ssh2",
       "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
         "product": {
           "name": "OpenSSH",
           "vendor_name": "OpenBSD"
@@ -64,6 +67,9 @@
       "is_remote": true,
       "message": "Accepted publickey for deploy from 10.0.0.9 port 40022 ssh2: ED25519 SHA256:Zx3kq0u1yXc0n5cB9mJfS2m0r1cQwE7tYh8uI6oP4aA",
       "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
         "product": {
           "name": "OpenSSH",
           "vendor_name": "OpenBSD"
@@ -112,6 +118,9 @@
       "is_remote": true,
       "message": "Failed password for root from 203.0.113.9 port 4242 ssh2",
       "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
         "product": {
           "name": "OpenSSH",
           "vendor_name": "OpenBSD"
@@ -159,6 +168,9 @@
       "is_remote": true,
       "message": "Failed password for invalid user admin from 203.0.113.9 port 4243 ssh2",
       "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
         "product": {
           "name": "OpenSSH",
           "vendor_name": "OpenBSD"
@@ -205,6 +217,9 @@
       "is_remote": true,
       "message": "Invalid user admin from 203.0.113.9 port 4243",
       "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
         "product": {
           "name": "OpenSSH",
           "vendor_name": "OpenBSD"
@@ -251,6 +266,9 @@
       "is_remote": true,
       "message": "error: maximum authentication attempts exceeded for invalid user admin from 203.0.113.9 port 4243 ssh2 [preauth]",
       "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
         "product": {
           "name": "OpenSSH",
           "vendor_name": "OpenBSD"
@@ -297,6 +315,9 @@
       "is_remote": true,
       "message": "Connection closed by authenticating user root 2001:db8::bad port 55010 [preauth]",
       "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
         "product": {
           "name": "OpenSSH",
           "vendor_name": "OpenBSD"
@@ -343,6 +364,9 @@
       "is_remote": true,
       "message": "Disconnected from user jo 10.0.0.5 port 51234",
       "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
         "product": {
           "name": "OpenSSH",
           "vendor_name": "OpenBSD"
@@ -388,6 +412,9 @@
       "is_remote": true,
       "message": "pam_unix(sshd:session): session opened for user jo(uid=1000) by (uid=0)",
       "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
         "product": {
           "name": "OpenSSH",
           "vendor_name": "OpenBSD"
@@ -430,6 +457,9 @@
       "is_remote": true,
       "message": "pam_unix(sshd:session): session closed for user jo",
       "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
         "product": {
           "name": "OpenSSH",
           "vendor_name": "OpenBSD"
@@ -473,6 +503,9 @@
       "is_remote": true,
       "message": "Accepted password for jo from 10.0.0.5 port 51300 ssh2",
       "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
         "product": {
           "name": "OpenSSH",
           "vendor_name": "OpenBSD"
@@ -517,6 +550,9 @@
       },
       "message": "Server listening on 0.0.0.0 port 22.",
       "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
         "product": {
           "name": "OpenSSH",
           "vendor_name": "OpenBSD"
@@ -554,6 +590,9 @@
       "is_remote": true,
       "message": "Invalid user root from 10.0.0.1 port 22 from 203.0.113.9 port 4250",
       "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
         "product": {
           "name": "OpenSSH",
           "vendor_name": "OpenBSD"
@@ -599,6 +638,12 @@
       "is_remote": true,
       "message": "Accepted password for jo from 10.0.0.5 port 51234 ssh2",
       "metadata": {
+        "debug": [
+          "syslog message has no priority"
+        ],
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
         "product": {
           "name": "OpenSSH",
           "vendor_name": "OpenBSD"
@@ -618,8 +663,7 @@
       "user": {
         "name": "jo"
       }
-    },
-    "error": "syslog message has no priority"
+    }
   },
   {
     "name": "the same trick against a password attempt",
@@ -639,6 +683,9 @@
       "is_remote": true,
       "message": "Failed password for invalid user admin from 10.0.0.1 port 22 ssh2 from 203.0.113.9 port 4251 ssh2",
       "metadata": {
+        "log_format": "syslog",
+        "log_source": "sample",
+        "logged_time": "2026-01-01T00:00:00Z",
         "product": {
           "name": "OpenSSH",
           "vendor_name": "OpenBSD"

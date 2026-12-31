@@ -1767,6 +1767,7 @@ version = "0.0.0"
 dependencies = [
  "arbitrary",
  "arrow",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "crc32fast",
@@ -1802,6 +1803,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arrow",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "helios-ocsf",

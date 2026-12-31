@@ -52,7 +52,10 @@ pub enum NoColumn {
 impl Columns {
     /// The columns every dataset has, whatever its mapping writes: what says
     /// which kind of event this is, when it happened, the record it came
-    /// from, and what was left over.
+    /// from, and what was left over. And in OCSF's `metadata`, what Helios
+    /// knows of the record that the record does not say: when it was received
+    /// (`logged_time`), from whom (`log_source`), how it was read
+    /// (`log_format`), and anything that went wrong on the way (`debug`).
     pub fn base(schema: &Schema) -> Columns {
         let mut columns = Columns::default();
         for path in [
@@ -62,6 +65,10 @@ impl Columns {
             &["category_uid"],
             &["class_name"],
             &["class_uid"],
+            &["metadata", "debug"],
+            &["metadata", "log_format"],
+            &["metadata", "log_source"],
+            &["metadata", "logged_time"],
             &["metadata", "version"],
             &["raw_data"],
             &["severity"],
@@ -292,7 +299,18 @@ mod tests {
         let DataType::Struct(metadata) = field("metadata").data_type() else {
             panic!("metadata is an object")
         };
-        assert_eq!(metadata[0].name(), "version");
+        let names: Vec<&str> = metadata.iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "debug",
+                "log_format",
+                "log_source",
+                "logged_time",
+                "version"
+            ]
+        );
+        assert!(matches!(metadata[0].data_type(), DataType::List(_)));
 
         let mut with_list = base.clone();
         with_list.add(s, &["observables", "name"]).unwrap();

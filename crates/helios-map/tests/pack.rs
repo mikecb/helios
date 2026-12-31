@@ -95,7 +95,7 @@ fn a_change_to_the_mapping_shows_as_a_change_to_events() {
         ]
     );
 
-    // And one that now fails on the sample says so in `error`.
+    // And one that now fails on the sample says so in the event.
     let fails = ".class_uid = 3002\n.count = to_int!(.record.door)\n.user.name = del(.record.who)";
     std::fs::write(dir.path().join("door.vrl"), fails).unwrap();
     let results = Pack::load(dir.path()).unwrap().test().unwrap();
@@ -103,7 +103,7 @@ fn a_change_to_the_mapping_shows_as_a_change_to_events() {
         results[0]
             .differences
             .iter()
-            .any(|d| d.starts_with("error: expected none, got"))
+            .any(|d| d.starts_with("event.metadata.debug: not expected, got [\"mapping: "))
     );
 }
 

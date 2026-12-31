@@ -34,6 +34,9 @@ use vrl::diagnostic::Formatter;
 use vrl::value::kind::Collection;
 use vrl::value::{Kind, ObjectMap, Secrets, Value};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+
 use crate::build::{Builder, Placed, Row};
 use crate::columns::{Columns, NoColumn};
 
@@ -79,6 +82,10 @@ const NOT_ALLOWED: [&str; 22] = [
     // A mapping writes events, not the server's log.
     "log",
 ];
+
+/// Where in `unmapped` a record that is not text is kept exactly, in base64.
+/// `raw_data` is text, and holds such a record with the bad bytes replaced.
+pub const RAW_BASE64: &str = "_raw_base64";
 
 /// How many steps a program may take on one record. A mapping has no loop
 /// that is not over its record, so this is reached only by a record made to
@@ -322,7 +329,7 @@ impl<'m> Mapper<'m> {
     pub fn map(&mut self, record: &Record, parsed: &Parsed) -> Mapped {
         let mut notes: Vec<String> = parsed.error.iter().cloned().collect();
 
-        let (mut event, rest, mapped) = match self.run(record, parsed) {
+        let (mut event, mut rest, mapped) = match self.run(record, parsed) {
             Ok(mut event) => {
                 let rest = match event.remove("record") {
                     Some(Value::Object(rest)) => rest,
@@ -337,7 +344,7 @@ impl<'m> Mapper<'m> {
             }
         };
 
-        let class = self.classify(&mut event, &mut notes);
+        let class = self.classify(record, &mut event, &mut notes);
         let mapped = mapped && class.uid != 0;
 
         let claimed = match event.get("time") {
@@ -360,13 +367,22 @@ impl<'m> Mapper<'m> {
             notes.push(TIME_OUT_OF_RANGE.to_string());
         }
 
-        // The record itself, in OCSF's own attribute for it.
+        // The record itself, in OCSF's own attribute for it. That is text, so
+        // bytes that are not text are replaced there and kept exactly here.
         event.insert("raw_data".into(), Value::Bytes(record.body.clone()));
+        if std::str::from_utf8(&record.body).is_err() {
+            rest.insert(RAW_BASE64.into(), BASE64.encode(&record.body).into());
+        }
 
         let Placed {
             unplaced,
             wrong_type,
-        } = self.builder.append(Row { event, rest, time });
+        } = self.builder.append(Row {
+            event,
+            rest,
+            time,
+            notes: notes.clone(),
+        });
         if !wrong_type.is_empty() {
             notes.push(format!("wrong type for {}", wrong_type.join(", ")));
         }
@@ -478,7 +494,12 @@ impl<'m> Mapper<'m> {
 
     /// Sees that the event says what kind of event it is, in the way OCSF
     /// says it, and fills in what follows from that.
-    fn classify(&self, event: &mut ObjectMap, notes: &mut Vec<String>) -> &'static Class {
+    fn classify(
+        &self,
+        record: &Record,
+        event: &mut ObjectMap,
+        notes: &mut Vec<String>,
+    ) -> &'static Class {
         let schema = self.mapping.schema;
         let base = schema.class(0).expect("OCSF has a base event");
         let class = match event.get("class_uid") {
@@ -560,20 +581,25 @@ impl<'m> Mapper<'m> {
                 .cloned(),
         );
 
-        let version: Value = schema.version.as_str().into();
-        match event.get_mut("metadata") {
-            Some(Value::Object(metadata)) => {
-                metadata.insert("version".into(), version);
+        // What Helios knows of the record and the record does not say. These
+        // are Helios's to give, whatever the mapping wrote there.
+        let mut metadata = match event.remove("metadata") {
+            Some(Value::Object(metadata)) => metadata,
+            Some(Value::Null) | None => ObjectMap::new(),
+            Some(_) => {
+                notes.push("metadata is not an object".to_string());
+                ObjectMap::new()
             }
-            other => {
-                if matches!(other, Some(v) if *v != Value::Null) {
-                    notes.push("metadata is not an object".to_string());
-                }
-                let mut metadata = ObjectMap::new();
-                metadata.insert("version".into(), version);
-                event.insert("metadata".into(), Value::Object(metadata));
-            }
-        }
+        };
+        metadata.insert("version".into(), schema.version.as_str().into());
+        metadata.insert("log_source".into(), record.source.as_str().into());
+        metadata.insert("log_format".into(), record.format.as_str().into());
+        metadata.insert(
+            "logged_time".into(),
+            chrono::DateTime::from_timestamp_micros(record.received_at)
+                .map_or(Value::Null, Value::Timestamp),
+        );
+        event.insert("metadata".into(), Value::Object(metadata));
         class
     }
 }

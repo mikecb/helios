@@ -256,11 +256,20 @@ parser found are beside the event to be read and cannot be written.
 
 **What Helios does, so that mappings need not.** The program must say which class
 the event is. Helios fills in what follows from that (the names of the class and
-category, the type, the OCSF version, the raw record), sets activity and severity to
-unknown where the program was silent, and decides the time: the program's if it gave
-one, else the parser's, else the time received, and in every case subject to the
-bound in 5.1. Each of these was a line every mapping would otherwise repeat and
-some would get wrong.
+category, and the type), sets activity and severity to unknown where the program
+was silent, and decides the time: the program's if it gave one, else the parser's,
+else the time received, and in every case not more than 400 days before the record
+was received or a day after. Each of these was a line every mapping would otherwise
+repeat and some would get wrong.
+
+**What Helios knows of a record goes where OCSF has a place for it.** The record
+itself is `raw_data`. When it was received, from whom, and how it was read are
+`logged_time`, `log_source` and `log_format` in OCSF's `metadata`, with the OCSF
+version. Whatever went wrong on the way, from the parser's complaint to a value of
+the wrong type, is a list of notes in `metadata.debug`, which OCSF has for exactly
+this. So a table of events has no columns of Helios's own: an outside engine reads
+plain OCSF, and one question, whether `metadata.debug` is null, finds every event
+in any dataset that did not come through cleanly.
 
 **A dataset's columns are read from its mapping.** VRL knows, when it compiles a
 program, every path the program can assign. Each one that is an OCSF attribute
@@ -311,7 +320,7 @@ line between two kinds of trust:
 
 **When a mapping fails**, on a record or by design with `abort`, the record is
 stored as an OCSF Base Event with everything the parser found in `unmapped` and the
-reason beside it. Nothing the program did before it failed is kept, since half a
+reason in `metadata.debug`. Nothing the program did before it failed is kept, since half a
 mapping is worse than none.
 
 **Packs.** A mapping lives in a pack (4) with sample records and, for each, the
@@ -587,8 +596,8 @@ object, a list for an array, and for the scalar types a string, a 32-bit or 64-b
 integer, a double, a boolean, or a timestamp in microseconds. OCSF's own times are
 milliseconds; Helios keeps microseconds because sources have them and Iceberg's
 timestamp is that. Every such table has the columns that any event has: the class,
-category, activity, type and severity with their names, the time, the OCSF version,
-`raw_data` and `unmapped`. Columns are only ever added: a new version of a mapping
+category, activity, type and severity with their names, the time, `raw_data`,
+`unmapped`, and in `metadata` what Helios knows of the record (5.2). Columns are only ever added: a new version of a mapping
 that stops filling one leaves it there, empty from then on, so nothing written
 before becomes unreadable.
 
@@ -1393,6 +1402,7 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | What a mapping may call | Nothing that reaches outside the process, reads a clock, backtracks, decompresses, or recurses as deep as its input. Bounded in steps, time and nesting (5.2) | 2026-12-31 |
 | Trust in a mapping | A record is hostile. A mapping's text is untrusted until approved, and until then is compiled and run only in a process of its own (5.2) | 2026-12-31 |
 | `unmapped` | JSON text until the variant type can be written and queried by the versions Helios is on (8.1) | 2026-12-31 |
+| Helios's own facts about a record | In OCSF's `metadata`: `logged_time`, `log_source`, `log_format`, and what went wrong in `debug`. A table of events has no columns that are not OCSF (5.2) | 2026-12-31 |
 | A dataset with no mapping | Stays in the shared table of records, as phase 1 | 2026-12-31 |
 
 ## 19. Prior art and what was taken from it

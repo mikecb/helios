@@ -58,7 +58,13 @@ fn a_record_becomes_an_event_and_helios_fills_in_what_follows() {
             "activity_id": 1, "activity_name": "Logon",
             "type_uid": 300201, "type_name": "Authentication: Logon",
             "severity_id": 0, "severity": "Unknown",
-            "metadata": {"version": "1.9.0"},
+            // What Helios knows of the record that the record does not say.
+            "metadata": {
+                "version": "1.9.0",
+                "logged_time": "2026-01-01T00:00:00Z",
+                "log_source": "s",
+                "log_format": "json"
+            },
             // No time in the record or from the mapping: when it was received.
             "time": "2026-01-01T00:00:00Z",
             "user": {"name": "jo"},
@@ -160,6 +166,11 @@ fn what_has_no_column_is_kept_and_said_to_be() {
     assert_eq!(
         mapped.error.as_deref(),
         Some("wrong type for src_endpoint.port")
+    );
+    // And the event says so itself, where a query can find it.
+    assert_eq!(
+        event["metadata"]["debug"],
+        json!(["wrong type for src_endpoint.port"])
     );
 }
 
@@ -264,6 +275,38 @@ fn a_class_helios_cannot_use_makes_a_base_event_and_says_why() {
 }
 
 #[test]
+fn what_helios_knows_of_a_record_is_helioss_to_say() {
+    // A mapping may add to `metadata`, and may leave notes of its own. It
+    // cannot say when or from whom Helios received the record.
+    let (event, mapped) = one(
+        r#"
+        .class_uid = 3002
+        .metadata.product.name = "door"
+        .metadata.logged_time = 0
+        .metadata.log_source = "someone else"
+        .metadata.debug = ["the badge reader's clock is wrong"]
+        .src_endpoint.port = "22"
+        "#,
+        "{}",
+    );
+    assert_eq!(
+        event["metadata"],
+        json!({
+            "version": "1.9.0",
+            "product": {"name": "door"},
+            "logged_time": "2026-01-01T00:00:00Z",
+            "log_source": "s",
+            "log_format": "json",
+            "debug": ["the badge reader's clock is wrong", "wrong type for src_endpoint.port"]
+        })
+    );
+    assert_eq!(
+        mapped.error.as_deref(),
+        Some("wrong type for src_endpoint.port")
+    );
+}
+
+#[test]
 fn names_the_mapping_gives_are_kept() {
     let (event, _) = one(
         r#"
@@ -357,6 +400,8 @@ fn a_record_the_parser_could_not_read_is_still_mapped() {
     let (event, mapped) = one(source, "not json at all");
     assert_eq!(event["message"], "not json at all");
     assert!(mapped.error.unwrap().starts_with("not json: "));
+    let said = event["metadata"]["debug"][0].as_str().unwrap();
+    assert!(said.starts_with("not json: "), "{said}");
     // Bytes that are not text reach the event with the bad ones replaced.
     let bytes = Record {
         body: Bytes::from_static(b"caf\xc3\xa9 \xff\xfe"),
@@ -365,6 +410,11 @@ fn a_record_the_parser_could_not_read_is_still_mapped() {
     };
     let (events, _) = run(source, &[bytes]);
     assert_eq!(events[0]["message"], "café \u{fffd}\u{fffd}");
+    // `raw_data` is text too, so the bytes as they were are kept beside it.
+    assert_eq!(
+        events[0]["unmapped"],
+        json!({"_raw_base64": "Y2Fmw6kg//4="})
+    );
 }
 
 #[test]

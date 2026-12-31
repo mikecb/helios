@@ -69,17 +69,30 @@ Beside the event, to read:
 ### What Helios fills in
 
 The program must set `class_uid`. Helios then sets what follows from it:
-`class_name`, `category_uid`, `category_name`, `type_uid`, the OCSF version in
-`metadata.version`, and `raw_data`, the record itself. It sets `activity_id` and
-`severity_id` to 0, unknown, where the program did not, and gives
+`class_name`, `category_uid`, `category_name` and `type_uid`. It sets `activity_id`
+and `severity_id` to 0, unknown, where the program did not, and gives
 `activity_name`, `type_name` and `severity` their names from the numbers unless
 the program gave its own, as it must for 99, "Other".
 
 `time` is the program's `.time` if it set one, as a timestamp or as OCSF's
 milliseconds since the epoch; else the time the parser found; else the time
 received. A time more than 400 days before the record was received or a day
-after it is not believed: the time received is used and the event's error says
-so.
+after it is not believed: the time received is used and the event says so.
+
+What Helios knows of a record that the record does not say goes where OCSF has a
+place for it, and is Helios's to say whatever the program wrote there:
+
+| | |
+|---|---|
+| `raw_data` | The record as received, as text |
+| `metadata.logged_time` | When Helios received it |
+| `metadata.log_source` | Who sent it |
+| `metadata.log_format` | How it was read: `json`, `syslog` or `text` |
+| `metadata.version` | The version of OCSF the event is in |
+| `metadata.debug` | Anything that went wrong on the way, in order: the parser's complaint, the mapping's failure, a time not believed, a value of the wrong type. A program's own notes there are kept, ahead of these |
+
+So `WHERE metadata.debug IS NOT NULL` finds every event that did not come through
+cleanly, in any dataset.
 
 ### Columns
 
@@ -91,9 +104,12 @@ attributes will be there, and it says so.
 
 Written to an attribute that is not in OCSF, or that has no column, a value is
 kept in `unmapped` under `_unplaced`. So is a value of the wrong type, and that
-one is also an error on the event: `wrong type for src_endpoint.port`. Text is
-not turned into a number for you; a number is written as text where OCSF has
+one is also noted in `metadata.debug`: `wrong type for src_endpoint.port`. Text
+is not turned into a number for you; a number is written as text where OCSF has
 text.
+
+A record that is not valid UTF-8 has its bad bytes replaced in `raw_data`, which
+is text, and is kept exactly, in base64, in `unmapped` under `_raw_base64`.
 
 ### When it goes wrong
 
@@ -101,7 +117,7 @@ Nothing a mapping does can lose a record.
 
 | What happens | What is stored |
 |---|---|
-| The program fails, or calls `abort` | A Base Event holding the record as parsed in `unmapped`, with the reason in its error |
+| The program fails, or calls `abort` | A Base Event holding the record as parsed in `unmapped`, with the reason in `metadata.debug` |
 | No `class_uid`, or one that is not a class | A Base Event with what the program wrote, and the reason |
 | The record could not be parsed | Whatever the program makes of `%raw`, with the parser's reason |
 
@@ -176,8 +192,7 @@ the whole event it must become:
 |---|---|
 | `name` | What the sample is there to show |
 | `record` | Text, or for a JSON record the JSON itself |
-| `event` | The event as stored and read back: every column that is not null, `unmapped` as the JSON it holds, and no `raw_data` |
-| `error` | The event's error, where there should be one |
+| `event` | The event as stored and read back: every column that is not null, `unmapped` as the JSON it holds, and no `raw_data`. What should go wrong for this record is in its `metadata.debug` |
 | `format`, `source`, `received_at` | Where they matter. A sample is taken as received at 2026-01-01T00:00:00Z unless it says |
 
 The event is compared whole. That is the point: a change to a mapping then shows

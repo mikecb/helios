@@ -12,6 +12,8 @@ use std::sync::{Arc, OnceLock};
 
 use arrow::array::{Array, AsArray, RecordBatch};
 use arrow::datatypes::{Int32Type, Int64Type, Schema, TimestampMicrosecondType};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use helios_map::{Columns, Mapper, Mapping};
 use helios_types::{Format, Record, TimeBounds};
@@ -152,10 +154,22 @@ fuzz_target!(|data: &[u8]| {
         // The record itself is kept beside what was made of it.
         assert_eq!(raw.value(row), String::from_utf8_lossy(&record.body));
         // What had no column is kept as JSON that can be read back.
-        if !unmapped.is_null(row) {
-            let held: serde_json::Value =
-                serde_json::from_str(unmapped.value(row)).expect("unmapped is JSON");
-            assert!(held.is_object());
+        let held: serde_json::Value = if unmapped.is_null(row) {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_str(unmapped.value(row)).expect("unmapped is JSON")
+        };
+        assert!(held.is_null() || held.is_object());
+        // `raw_data` is text. A record that is not is kept exactly as well.
+        let exact = held.get(helios_map::RAW_BASE64).and_then(|v| v.as_str());
+        match std::str::from_utf8(&record.body) {
+            Ok(_) => assert_eq!(exact, None),
+            Err(_) => assert_eq!(
+                BASE64
+                    .decode(exact.expect("the bytes as they were"))
+                    .unwrap(),
+                record.body
+            ),
         }
     }
 
