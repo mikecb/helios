@@ -122,7 +122,9 @@ impl StrTest {
             [Part::Star, Part::Lit(s)] => Shape::Ends(fold(s)),
             [Part::Star, Part::Lit(s), Part::Star] => Shape::Contains(fold(s)),
             _ => {
-                let mut pattern = String::from("^");
+                // The flags are written into the pattern, so that the
+                // pattern alone says what it matches.
+                let mut pattern = String::from(if cased { "(?s)^" } else { "(?si)^" });
                 for part in parts {
                     match part {
                         Part::Lit(s) => pattern.push_str(&regex::escape(s)),
@@ -132,8 +134,6 @@ impl StrTest {
                 }
                 pattern.push('$');
                 let regex = RegexBuilder::new(&pattern)
-                    .case_insensitive(!cased)
-                    .dot_matches_new_line(true)
                     .size_limit(REGEX_BYTES)
                     .build()
                     .map_err(|e| format!("the pattern is too large or malformed: {e}"))?;
@@ -177,11 +177,22 @@ impl StrTest {
 }
 
 /// A regular expression of a rule's own (`|re`), found anywhere in a value.
+/// Its flags are written into it, so that two tests with one expression and
+/// different flags are two tests.
 pub fn regex(pattern: &str, flags: &[char]) -> Result<Regex, String> {
-    RegexBuilder::new(pattern)
-        .case_insensitive(flags.contains(&'i'))
-        .multi_line(flags.contains(&'m'))
-        .dot_matches_new_line(flags.contains(&'s'))
+    let mut letters: Vec<char> = flags
+        .iter()
+        .copied()
+        .filter(|flag| matches!(flag, 'i' | 'm' | 's'))
+        .collect();
+    letters.sort_unstable();
+    letters.dedup();
+    let letters: String = letters.into_iter().collect();
+    let whole = match letters.is_empty() {
+        true => pattern.to_string(),
+        false => format!("(?{letters}){pattern}"),
+    };
+    RegexBuilder::new(&whole)
         .size_limit(REGEX_BYTES)
         .build()
         .map_err(|e| format!("the regular expression {pattern:?} cannot be used: {e}"))
@@ -258,6 +269,14 @@ mod tests {
     fn a_rule_s_own_expression_is_found_anywhere() {
         let r = regex("^fail(ed)? pass", &['i']).unwrap();
         assert!(r.is_match("Failed password") && !r.is_match("a failed password"));
+        // The flags are part of what the expression is.
+        assert_ne!(r.as_str(), regex("^fail(ed)? pass", &[]).unwrap().as_str());
+        assert_eq!(
+            regex("a", &['s', 'i', 'i']).unwrap().as_str(),
+            regex("a", &['i', 's']).unwrap().as_str()
+        );
+        let r = regex("^b.c$", &['m', 's']).unwrap();
+        assert!(r.is_match("a\nb\nc\nd") && !regex("^b.c$", &['m']).unwrap().is_match("a\nb\nc"));
         assert!(regex("(", &[]).is_err());
         // One that would be enormous is refused, not built.
         assert!(regex("(a{1000}){1000}{1000}", &[]).is_err());

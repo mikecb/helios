@@ -413,6 +413,20 @@ fn rules_that_ask_the_same_thing_ask_it_once() {
     assert_eq!(hits[a], [1]);
     assert_eq!(hits[b], [2]);
     assert_eq!(hits[c], [] as [u32; 0]);
+    // One expression with and without a flag is two tests, each its own.
+    let mut flags = Matcher::new(dataset(true));
+    let mut add = |text: &str| flags.add(&parse(text).unwrap().remove(0)).unwrap();
+    let cased = add(&native("s:\n  user.name|re: '^j'\ncondition: s"));
+    let folded = add(&native("s:\n  user.name|re|i: '^j'\ncondition: s"));
+    let wild = add(&native("s:\n  user.name: 'j*o'\ncondition: s"));
+    let wild_cased = add(&native("s:\n  user.name|cased: 'j*o'\ncondition: s"));
+    assert_eq!(flags.tests(), 4);
+    let hits = flags.matches(&batch(EVENTS));
+    assert_eq!(hits[cased], [] as [u32; 0]);
+    assert_eq!(hits[folded], [0]);
+    assert_eq!(hits[wild], [0]);
+    assert_eq!(hits[wild_cased], [] as [u32; 0]);
+
     // A batch that lacks a column a rule reads has no values there.
     let narrow = batch(EVENTS).project(&[0, 3]).unwrap();
     assert_eq!(matcher.matches(&narrow)[b], [1, 2]);
