@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use arrow::array::RecordBatch;
@@ -232,6 +232,30 @@ impl Derivations {
     /// Whether any derivation reads this dataset.
     pub fn reads(&self, dataset: &str) -> bool {
         self.inner.lock().unwrap().engine.reads(dataset)
+    }
+
+    /// Says of each signal of a dataset's events which entities it
+    /// concerns (DESIGN 9.5): what the event holds in the columns the
+    /// dataset's interactions and bindings name entities by, or, where no
+    /// pack names any, in the columns OCSF usually holds them in. A name
+    /// that meant something when the event happened is what it meant.
+    /// Signals that say already, and those that name none, are left.
+    pub fn name_entities(&self, dataset: &str, signals: RecordBatch) -> RecordBatch {
+        let inner = self.inner.lock().unwrap();
+        let mut columns = inner.engine.entity_columns(dataset);
+        if columns.is_empty() {
+            columns = USUAL_ENTITIES
+                .iter()
+                .map(|(kind, column)| (*kind, column.to_string()))
+                .collect();
+        }
+        match named(&signals, &columns, inner.engine.bindings()) {
+            Ok(named) => named,
+            Err(why) => {
+                tracing::error!(dataset, "the entities of signals could not be said: {why}");
+                signals
+            }
+        }
     }
 
     /// The last log segment whose events have been taken.
@@ -537,4 +561,109 @@ fn conformed(
         }
     }
     out
+}
+
+/// Where OCSF events usually say who and what they are about, for a
+/// dataset whose pack names no entities.
+const USUAL_ENTITIES: [(helios_graph::Kind, &str); 5] = [
+    (helios_graph::Kind::Address, "src_endpoint.ip"),
+    (helios_graph::Kind::Host, "device.hostname"),
+    (helios_graph::Kind::User, "user.name"),
+    (helios_graph::Kind::User, "actor.user.name"),
+    (helios_graph::Kind::Interface, "src_endpoint.mac"),
+];
+/// The most entities one signal is said to concern.
+const MOST_ENTITIES: usize = 16;
+
+/// What is at a dotted path of an event written as JSON, as text.
+fn at_path(event: &serde_json::Value, path: &str) -> Option<String> {
+    let mut at = event;
+    for piece in path.split('.') {
+        at = at.get(piece)?;
+    }
+    match at {
+        serde_json::Value::String(text) => Some(text.clone()),
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// Signals with their `entities` filled from their events.
+fn named(
+    signals: &RecordBatch,
+    columns: &[(helios_graph::Kind, String)],
+    bindings: &helios_graph::Bindings,
+) -> Result<RecordBatch, String> {
+    use arrow::array::{Array, ListArray, ListBuilder, StringArray, StringBuilder};
+    use arrow::array::{ArrayRef, TimestampMicrosecondArray};
+    let column = |name: &str| {
+        signals
+            .schema()
+            .index_of(name)
+            .map_err(|_| format!("signals have no column {name}"))
+    };
+    let (events, times, entities) = (column("event")?, column("time")?, column("entities")?);
+    let said = signals
+        .column(entities)
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .ok_or("the entities of a signal are not a list")?;
+    let events = signals
+        .column(events)
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .ok_or("the event of a signal is not text")?;
+    let times = signals
+        .column(times)
+        .as_any()
+        .downcast_ref::<TimestampMicrosecondArray>()
+        .ok_or("the time of a signal is not a time")?;
+    let field = match signals.schema().field(entities).data_type() {
+        arrow::datatypes::DataType::List(field) => field.clone(),
+        _ => return Err("the entities of a signal are not a list".to_string()),
+    };
+    let mut out = ListBuilder::new(StringBuilder::new()).with_field(field);
+    for row in 0..signals.num_rows() {
+        if said.is_valid(row) {
+            // It says already: kept as it is.
+            let held = said.value(row);
+            let held = held
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .ok_or("an entity of a signal is not text")?;
+            for entity in held.iter().flatten() {
+                out.values().append_value(entity);
+            }
+            out.append(true);
+            continue;
+        }
+        let event: serde_json::Value =
+            serde_json::from_str(events.value(row)).map_err(|e| e.to_string())?;
+        let mut found: Vec<String> = Vec::new();
+        for (kind, path) in columns {
+            let Some(entity) =
+                at_path(&event, path).and_then(|value| helios_graph::Entity::new(*kind, &value))
+            else {
+                continue;
+            };
+            let entity = match bindings.resolve(&entity, times.value(row)) {
+                Some(meant) => meant.to_string(),
+                None => entity.to_string(),
+            };
+            if !found.contains(&entity) && found.len() < MOST_ENTITIES {
+                found.push(entity);
+            }
+        }
+        if found.is_empty() {
+            out.append_null();
+            continue;
+        }
+        for entity in &found {
+            out.values().append_value(entity);
+        }
+        out.append(true);
+    }
+    let mut all: Vec<ArrayRef> = signals.columns().to_vec();
+    all[entities] = Arc::new(out.finish());
+    RecordBatch::try_new(signals.schema(), all).map_err(|e| e.to_string())
 }

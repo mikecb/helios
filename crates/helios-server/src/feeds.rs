@@ -24,8 +24,10 @@ pub const EVENTS: &str = "events";
 /// How many records each dataset received an hour, and what each key of a
 /// published rate did.
 pub const SERIES: &str = "series";
+/// One line for each case that is open, retired when it is closed.
+pub const DETECTIONS: &str = "detections";
 /// The feeds there are.
-pub const FEEDS: [&str; 2] = [EVENTS, SERIES];
+pub const FEEDS: [&str; 3] = [EVENTS, SERIES, DETECTIONS];
 
 /// The convention's version of a line.
 const VERSION: u32 = 1;
@@ -51,6 +53,9 @@ pub struct Line {
     /// that is not after the newest published is not published: the log,
     /// given again after a crash, tells of what is over from its beginning.
     pub revision: Option<i64>,
+    /// The record is over, and a reader that held it lets it go. The line
+    /// carries the record as it last was.
+    pub retired: bool,
 }
 
 /// The derivation whose events a dataset's are.
@@ -105,6 +110,7 @@ pub fn event_lines(batch: &RecordBatch, by: &Publisher) -> Result<Vec<Line>> {
             key: json!({ "uid": uid }),
             effective_at: began.unwrap_or(0),
             revision: at(&[helios, "revision"]).as_i64(),
+            retired: false,
             record: json!({
                 "uid": uid,
                 "derivation": by.name,
@@ -190,6 +196,7 @@ fn series_line(
         key: json!({ "series": series, "start": time(start) }),
         effective_at: start,
         revision: None,
+        retired: false,
         record: json!({
             "series": series,
             "kind": kind,
@@ -294,9 +301,14 @@ impl Feeds {
             .bind(&key)
             .fetch_optional(&mut *all)
             .await?;
+            let op = if line.retired { "retire" } else { "upsert" };
+            if before.is_none() && line.retired {
+                // Nothing was said of it, so there is nothing to let go.
+                continue;
+            }
             if let Some(before) = before {
-                let same =
-                    before.get::<String, _>(0) == "upsert" && before.get::<String, _>(1) == record;
+                let same = before.get::<String, _>(0) == op
+                    && (line.retired || before.get::<String, _>(1) == record);
                 let earlier = before
                     .get::<Option<i64>, _>(2)
                     .zip(line.revision)
@@ -307,10 +319,11 @@ impl Feeds {
             }
             sqlx::query(
                 "INSERT INTO lines (feed, key, op, recorded_at, effective_at, record, revision) \
-                 VALUES (?, ?, 'upsert', ?, ?, ?, ?)",
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(line.feed)
             .bind(&key)
+            .bind(op)
             .bind(recorded_at)
             .bind(line.effective_at)
             .bind(&record)
@@ -468,6 +481,7 @@ mod tests {
             effective_at: T - 5,
             record: json!({ "uid": key, "value": value, "other": null }),
             revision: None,
+            retired: false,
         }
     }
 
@@ -544,6 +558,34 @@ mod tests {
         assert_eq!((rest.lines.len(), rest.cursor, rest.more), (2, 5, false));
         let none = feeds.changes(EVENTS, 99, 2).await.unwrap();
         assert_eq!((none.lines.len(), none.cursor, none.more), (0, 99, false));
+    }
+
+    #[tokio::test]
+    async fn a_record_that_is_over_is_retired_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let feeds = Feeds::open(dir.path()).await.unwrap();
+        // A record that is over is retired once, and one never told of is
+        // not retired at all. Told of again after, it is there again.
+        let over = |key: &str| Line {
+            retired: true,
+            ..line(DETECTIONS, key, 1)
+        };
+        assert_eq!(feeds.publish(&[over("never")], T + 2).await.unwrap(), 0);
+        let case = [line(DETECTIONS, "c", 1), over("c"), over("c")];
+        assert_eq!(feeds.publish(&case, T + 2).await.unwrap(), 2);
+        let said = feeds.changes(DETECTIONS, 0, 10).await.unwrap();
+        let ops: Vec<&str> = said.lines.iter().map(|line| line.op.as_str()).collect();
+        assert_eq!(ops, ["upsert", "retire"]);
+        let held = feeds.snapshot(DETECTIONS, None, T + 2).await.unwrap();
+        assert_eq!(held.lines.len(), 1);
+        assert_eq!(held.lines[0].op, "retire");
+        assert_eq!(
+            feeds
+                .publish(&[line(DETECTIONS, "c", 1)], T + 2)
+                .await
+                .unwrap(),
+            1
+        );
     }
 
     #[tokio::test]

@@ -106,6 +106,8 @@ pub struct Core {
     pub graph: crate::graph::Edges,
     /// What Nomos says the estate is, as last read.
     pub nomos: Arc<crate::nomos::Nomos>,
+    /// Alerts and cases, and what the signals on each entity add up to.
+    pub cases: crate::cases::Cases,
     pub stats: ServerStats,
     pub time_bounds: TimeBounds,
     pub flush_bytes: usize,
@@ -246,6 +248,7 @@ impl Core {
                 if let Some(set) = running.set(&told.dataset) {
                     match set.signals(&told.batch, &signals_schema, now_micros()) {
                         Ok(Some(signals)) => {
+                            let signals = derive.name_entities(&told.dataset, signals);
                             found.signals += signals.num_rows() as u64;
                             batches.push((SIGNALS.to_string(), signals));
                         }
@@ -277,12 +280,14 @@ impl Core {
                         made.push((SIGNALS.to_string(), signals));
                     }
                 }
+                let signals = signals_among(&made);
                 if let Err(e) = self.store.append(None, made) {
                     tracing::error!("derived events could not be kept: {e:#}");
                 } else {
                     for batch in &edges {
                         self.graph.take(batch);
                     }
+                    self.alert(&signals).await;
                     self.publish(&lines).await;
                     self.stats
                         .derived_events
@@ -402,6 +407,7 @@ impl Core {
                         // events they are about from being kept.
                         match set.signals(events, &signals_schema, now) {
                             Ok(Some(signals)) => {
+                                let signals = derive.name_entities(&target.dataset, signals);
                                 found.signals += signals.num_rows() as u64;
                                 batches.push((SIGNALS.to_string(), signals));
                             }
@@ -437,6 +443,7 @@ impl Core {
                     if !skip_signals && let Some(set) = running.set(&told.dataset) {
                         match set.signals(&told.batch, &signals_schema, now) {
                             Ok(Some(signals)) => {
+                                let signals = derive.name_entities(&told.dataset, signals);
                                 found.signals += signals.num_rows() as u64;
                                 batches.push((SIGNALS.to_string(), signals));
                             }
@@ -471,10 +478,12 @@ impl Core {
             }
         }
         let rows = batches.iter().map(|(_, b)| b.num_rows()).sum();
+        let signals = signals_among(&batches);
         self.store.append(Some(seq), batches)?;
         for batch in &edges {
             self.graph.take(batch);
         }
+        self.alert(&signals).await;
         // While the gate is held, so before what the derivations hold can
         // be written down: what is lost here by a crash is told of again
         // from the log, and what is told of twice is published once.
@@ -580,6 +589,24 @@ impl Core {
 
     /// Publishes lines in the feeds. A failure is said and counted, and
     /// stops nothing: the events the lines are of are kept all the same.
+    /// Hands signals that have been kept to the alerts: after the graph
+    /// has the edges kept with them, which is what joins alerts.
+    async fn alert(&self, signals: &[RecordBatch]) {
+        if signals.is_empty() {
+            return;
+        }
+        let taken = self
+            .cases
+            .take(signals, &self.graph, &self.nomos, now_micros())
+            .await;
+        match taken {
+            Ok(lines) => self.publish(&lines).await,
+            // They are in the table, and are added up from it at the next
+            // start.
+            Err(e) => tracing::error!("signals could not be added up into alerts: {e:#}"),
+        }
+    }
+
     async fn publish(&self, lines: &[crate::feeds::Line]) {
         match self.feeds.publish(lines, now_micros()).await {
             Ok(written) => {
@@ -860,6 +887,14 @@ const IDLE_SLACK: Duration = Duration::from_secs(2);
 const WORTH_A_THREAD: usize = 1024;
 
 /// The batches that are rows of the table of edges, for the graph.
+fn signals_among(batches: &[(String, RecordBatch)]) -> Vec<RecordBatch> {
+    batches
+        .iter()
+        .filter(|(table, _)| table == SIGNALS)
+        .map(|(_, batch)| batch.clone())
+        .collect()
+}
+
 fn edges_among(batches: &[(String, RecordBatch)]) -> Vec<RecordBatch> {
     batches
         .iter()

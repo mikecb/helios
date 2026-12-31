@@ -29,8 +29,11 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// The sshd pack, with its edges counted by the second and told of a
-/// second later, and not by the minute, so that a test can wait for one.
+/// The sshd pack, with its edges counted by the second and told of two
+/// seconds later, and not by the minute, so that a test can wait for one.
+/// Two, and not one: sshd's time has no fraction, so a line sent late in a
+/// second is nearly a second old when it arrives, and one older than the
+/// wait is late and is not counted.
 fn packs_with_sshd(dir: &Path) {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sshd");
     let sshd = dir.join("sshd");
@@ -39,7 +42,7 @@ fn packs_with_sshd(dir: &Path) {
         let path = sshd.join("derivations").join(file);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("kind: interaction"));
-        std::fs::write(&path, format!("{text}within: 1s\nwait: 1s\n")).unwrap();
+        std::fs::write(&path, format!("{text}within: 1s\nwait: 2s\n")).unwrap();
     }
 }
 

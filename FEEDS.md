@@ -17,10 +17,10 @@ whatever another system wants changed in Helios is asked of a person, in Helios.
 |---|---|---|
 | `events` | Derived event of a derivation that says `publish: true` | Horae, as the things that happened before an anomaly |
 | `series` | Hour of a series: what a dataset received, or what one key of a published rate did | Horae, to see what moved together. Not to detect on |
+| `detections` | Case that is open | Horae, as signals; Nomos, as items beside findings |
 
-DESIGN 13.2 names six more. `detections` and `referrals` wait for alerts and
-cases, `usage` and `interactions` for the graph, `coverage` and `counts` for
-their readers. None is served yet: asking for one is a 404 that names the two
+DESIGN 13.2 names five more: `referrals`, `usage`, `interactions`, `coverage`
+and `counts`. None is served yet: asking for one is a 404 that names the three
 there are.
 
 ## The endpoints
@@ -68,8 +68,10 @@ curl -H "Authorization: Bearer $HELIOS_TOKEN" http://127.0.0.1:8760/feeds/v1/eve
   again from it. A response without its trailer was cut short.
 - **Absent is said.** Every field is on every line. A value Helios does not
   have is `null`.
-- **Upserts only, so far.** A record's newer line replaces its older one.
-  Nothing in these two feeds ends, so nothing is retired.
+- **Upsert and retire.** A record's newer line replaces its older one. A line
+  whose `op` is `retire` says the record is over, and carries it as it last
+  was: a reader that held it lets it go. Only `detections` retires. A retired
+  record stays in the snapshot, as its retire line, for the thirty days below.
 - **The snapshot is thirty days.** Events and hours do not change once they are
   over, so, as Nomos does for its `inventory-changes`, a record whose newest
   line is over thirty days old has left the snapshot. The changes keep every
@@ -145,6 +147,39 @@ bucket of the next has been judged, so about an hour and the derivation's
 DESIGN 13.2 also names rates per entity class and per log template. Helios has
 neither entities nor templates yet.
 
+## `detections`
+
+One record for each case that is open (README, "Alerts and cases").
+
+```json
+{"feed": "detections", "v": 1, "cursor": "2210", "op": "upsert",
+ "recorded_at": "2026-12-30T02:14:09.120000Z",
+ "effective_at": "2026-12-30T02:14:09.118204Z",
+ "key": {"case": 1},
+ "record": {"case": 1, "opened_at": "2026-12-30T02:14:09.118204Z",
+            "entities": ["address:198.51.100.7", "host:bastion-2", "user:root"],
+            "systems": [],
+            "detections": ["sshd/password_guessed_then_login", "sshd/root_login_accepted"],
+            "techniques": ["T1078", "T1110.001"],
+            "severity_id": 4, "severity": "High"}}
+```
+
+| Field | |
+|---|---|
+| `entities` | The entities its alerts are on, each as `kind:name` |
+| `systems` | The Nomos systems those entities are in, by id, where Helios can say: so far only for an interface whose hardware address Nomos publishes |
+| `detections`, `techniques` | Every detection that has a part in its alerts, and the ATT&CK techniques they name |
+| `severity_id`, `severity` | The most severe of those detections |
+
+A line is written when a case opens and when any of those change: an alert
+joins it, or a new detection has a part. Scores are not published, since they
+change with every signal. A case that is disposed of, or that becomes part of
+another, is retired; the case it became part of has a line of its own. What it
+was said to be is not published here: `counts` is for that.
+
+DESIGN 13.2 says one per open alert or case. A case's alerts are its entities,
+so there is one line a case.
+
 ## What to know
 
 - **At least once, published once.** After a crash the log is given again and
@@ -158,7 +193,9 @@ neither entities nor templates yet.
   its table.
 - **A snapshot is built whole in memory.** Thirty days of a busy feed is a
   large answer. Follow the changes instead.
-- **No reader has read these but the test.** `crates/helios/tests/feeds.rs`
+- **No reader has read these but the tests.** `crates/helios/tests/feeds.rs`
   reads as the convention says a reader does: a snapshot, the changes after its
-  cursor, and the two together equal to the later snapshot. Horae does not yet
+  cursor, and the two together equal to the later snapshot.
+  `crates/helios/tests/cases.rs` reads `detections` through a case's opening
+  and closing. Horae does not yet
   read them: that is a change to Horae.

@@ -1,6 +1,7 @@
 mod agent;
 mod attack;
 mod bench;
+mod case;
 mod derivation;
 mod detection;
 mod pack;
@@ -44,6 +45,8 @@ enum Command {
     /// See the rules a running Helios's packs hold, and turn them on and
     /// off.
     Detection(detection::DetectionArgs),
+    /// See the cases a running Helios has open, and say what one was.
+    Case(case::CaseArgs),
     /// See the planted attacks a running Helios's packs hold, and which
     /// detections would see each.
     Attack(attack::AttackArgs),
@@ -103,6 +106,11 @@ struct Serve {
     /// way; this says to tell.
     #[arg(long)]
     baselines: bool,
+    /// What the signals on one entity add up to before it is an alert. A
+    /// signal counts 1, 5, 20, 60 or 100 by its severity and half that a
+    /// day later, and one detection never for more than twice one signal.
+    #[arg(long, default_value_t = 100.0)]
+    alert_at: f64,
     /// Where Nomos is, as https://nomos.example. Helios reads its feeds of
     /// what the estate is, and says of what it has seen which item of
     /// Nomos's it is. Helios writes nothing there.
@@ -190,6 +198,7 @@ fn main() -> Result<()> {
             Command::Bench(args) => bench::run(args).await,
             Command::Proposal(args) => proposal::run(args).await,
             Command::Detection(args) => detection::run(args).await,
+            Command::Case(args) => case::run(args).await,
             Command::Attack(args) => attack::run(args).await,
             Command::Derivation(args) => derivation::run(args).await,
             Command::Replay(args) => replay::run(args).await,
@@ -224,6 +233,12 @@ async fn serve(args: Serve) -> Result<()> {
         });
     }
     config.baselines = args.baselines.then(Default::default);
+    if args.alert_at.is_nan() || args.alert_at <= 0.0 {
+        anyhow::bail!("--alert-at is more than nothing");
+    }
+    config.alerts = helios_server::cases::Settings {
+        alert_at: args.alert_at,
+    };
     if let Some(url) = args.nomos_url.filter(|url| !url.is_empty()) {
         let settings = helios_server::nomos::Settings {
             url,

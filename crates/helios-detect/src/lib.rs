@@ -20,6 +20,7 @@ pub mod pack;
 pub mod pattern;
 mod plan;
 mod record;
+pub mod score;
 pub mod sigma;
 pub mod signal;
 

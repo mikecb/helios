@@ -281,6 +281,46 @@ impl Engine {
         self.readers.contains_key(dataset)
     }
 
+    /// The columns of a dataset's events that name entities, and the kind
+    /// each names: what the interactions and bindings that read the
+    /// dataset say. For a dataset a derivation makes, those of the datasets
+    /// the derivation reads as well, since what it makes is made of them.
+    pub fn entity_columns(&self, dataset: &str) -> Vec<(helios_graph::Kind, String)> {
+        use crate::define::{MEANS, NAME, OBJECT, SUBJECT};
+        let mut datasets = vec![dataset];
+        for running in &self.running {
+            let definition = &running.derivation.definition;
+            if definition.table().is_none() && definition.dataset == dataset {
+                datasets.extend(definition.reads.all());
+            }
+        }
+        let mut columns = Vec::new();
+        for running in &self.running {
+            let definition = &running.derivation.definition;
+            if !definition
+                .reads
+                .all()
+                .iter()
+                .any(|read| datasets.contains(read))
+            {
+                continue;
+            }
+            let ends = match (&definition.edge, &definition.binds) {
+                (Some(edge), _) => [(edge.subject, SUBJECT), (edge.object, OBJECT)],
+                (_, Some(binds)) => [(binds.name, NAME), (binds.means, MEANS)],
+                _ => continue,
+            };
+            for (kind, part) in ends {
+                if let Some(column) = definition.key.get(part)
+                    && !columns.contains(&(kind, column.clone()))
+                {
+                    columns.push((kind, column.clone()));
+                }
+            }
+        }
+        columns
+    }
+
     /// Takes a batch of one dataset's events. Returns the events that are
     /// made of it, and of those.
     pub fn take(&mut self, dataset: &str, batch: &RecordBatch, bounds: TimeBounds) -> Vec<Made> {

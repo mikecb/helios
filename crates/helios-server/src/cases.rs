@@ -1,0 +1,1170 @@
+//! Alerts and cases (DESIGN 9.5).
+//!
+//! A signal lands on the entities it names. What the signals on an entity
+//! add up to ([`helios_detect::score`]) is raised by how critical Nomos
+//! says its systems are, and where that crosses a line a person set, an
+//! alert is opened on the entity. An alert whose entity was named with
+//! another alert's by one signal, or did something to it or had something
+//! done by it in the graph, joins that alert's case; one tied to none
+//! opens a case of its own.
+//!
+//! A person disposes of a case: it was true, benign, or expected. That
+//! closes it and its alerts, is recorded against every detection that had
+//! a part in them, and spends the signals: what happened to those
+//! entities before then does not count again. It goes by when the event
+//! happened and not by when the signal was found, because a signal not
+//! yet written down when Helios stops is found again from the log at the
+//! next start, at a new time.
+//!
+//! What signals add up to is held in memory and is what the table of
+//! signals says, read again at start. Alerts and cases are kept in
+//! `cases.sqlite` beside the tables, since they are changed by people and
+//! are not rows that only arrive.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use arrow::array::{
+    Array, Int32Array, ListArray, RecordBatch, StringArray, TimestampMicrosecondArray,
+};
+use futures::StreamExt;
+use helios_detect::score::{self, Part, Scores, Signal, Standing};
+use serde_json::{Value, json};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous};
+use sqlx::{ConnectOptions, Connection, Row, SqliteConnection};
+
+use crate::feeds::{DETECTIONS, Line, time};
+
+const FILE: &str = "cases.sqlite";
+const DAY: i64 = 86_400_000_000;
+const HOUR: i64 = DAY / 24;
+/// The most alerts or cases one answer lists.
+pub const MOST_LISTED: usize = 1000;
+/// The most neighbours of an entity looked through for alerts to join.
+const MOST_LINKED: usize = 5000;
+
+/// What a case can be said to have been.
+pub const DISPOSITIONS: [&str; 3] = ["true", "benign", "expected"];
+
+/// What alerts are judged by.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Settings {
+    /// What the signals on an entity add up to before it is an alert.
+    pub alert_at: f64,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { alert_at: 100.0 }
+    }
+}
+
+/// Why something asked for was not done.
+#[derive(Debug)]
+pub enum Refused {
+    Unknown,
+    Cannot(String),
+    Failed(anyhow::Error),
+}
+
+impl From<sqlx::Error> for Refused {
+    fn from(e: sqlx::Error) -> Refused {
+        Refused::Failed(e.into())
+    }
+}
+
+impl From<serde_json::Error> for Refused {
+    fn from(e: serde_json::Error) -> Refused {
+        Refused::Failed(e.into())
+    }
+}
+
+/// An alert that is open, as far as joining and refreshing it needs.
+#[derive(Debug, Clone, PartialEq)]
+struct Open {
+    alert: i64,
+    case: i64,
+    /// The first of the signals it is of.
+    first: i64,
+    /// What was last written of it, to write again only what changed.
+    written: String,
+}
+
+struct Inner {
+    db: SqliteConnection,
+    scores: Scores,
+    /// For each entity whose alert was answered: when. What happened to
+    /// it by then is spent.
+    spent: HashMap<String, i64>,
+    open: HashMap<String, Open>,
+    forgot: i64,
+}
+
+pub struct Cases {
+    settings: Settings,
+    inner: tokio::sync::Mutex<Inner>,
+    alerts_opened: std::sync::atomic::AtomicU64,
+}
+
+/// What Nomos says of an entity that bears on an alert: how much it
+/// raises the score, and the systems it is in.
+fn standing_in_nomos(nomos: &crate::nomos::Nomos, entity: &str) -> (f64, Value) {
+    let Some(found) = nomos.of(entity).filter(|found| !found.is_null()) else {
+        return (1.0, Value::Null);
+    };
+    let systems = found["systems"].clone();
+    let raise = systems
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|system| match system["criticality"].as_str() {
+            Some("tier_1") => 2.0,
+            Some("tier_2") => 1.5,
+            _ => 1.0,
+        })
+        .fold(1.0, f64::max);
+    (raise, systems)
+}
+
+fn rounded(score: f64) -> f64 {
+    (score * 10.0).round() / 10.0
+}
+
+/// The parts of an alert as they are kept and shown: times as text.
+fn parts_shown(parts: &[Part]) -> Value {
+    parts
+        .iter()
+        .map(|part| {
+            json!({
+                "detection": part.detection,
+                "title": part.title,
+                "severity_id": part.severity_id,
+                "severity": helios_detect::signal::severity_name(part.severity_id),
+                "signals": part.signals,
+                "first": time(part.first),
+                "last": time(part.last),
+                "techniques": part.techniques,
+                "adds": part.adds,
+            })
+        })
+        .collect()
+}
+
+impl Cases {
+    pub async fn open(dir: &Path, settings: Settings) -> Result<Cases> {
+        let path = dir.join(FILE);
+        let mut db = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Full)
+            .connect()
+            .await
+            .with_context(|| format!("opening {}", path.display()))?;
+        for statement in [
+            "CREATE TABLE IF NOT EXISTS cases (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                state TEXT NOT NULL,
+                opened_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                closed_at INTEGER,
+                merged_into INTEGER,
+                disposition TEXT,
+                disposed_by TEXT,
+                note TEXT)",
+            "CREATE TABLE IF NOT EXISTS alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                case_id INTEGER NOT NULL,
+                entity TEXT NOT NULL,
+                state TEXT NOT NULL,
+                opened_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                closed_at INTEGER,
+                score REAL NOT NULL,
+                raised_by REAL NOT NULL,
+                first_signal INTEGER NOT NULL,
+                last_signal INTEGER NOT NULL,
+                parts TEXT NOT NULL,
+                systems TEXT NOT NULL,
+                joined TEXT NOT NULL)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS one_open_alert ON alerts (entity) \
+             WHERE state = 'open'",
+            "CREATE INDEX IF NOT EXISTS alerts_of_case ON alerts (case_id)",
+            "CREATE TABLE IF NOT EXISTS dispositions (
+                case_id INTEGER NOT NULL,
+                detection TEXT NOT NULL,
+                disposition TEXT NOT NULL,
+                signals INTEGER NOT NULL,
+                at INTEGER NOT NULL,
+                PRIMARY KEY (case_id, detection))",
+        ] {
+            sqlx::query(statement)
+                .execute(&mut db)
+                .await
+                .with_context(|| format!("preparing {}", path.display()))?;
+        }
+        let mut open = HashMap::new();
+        for row in sqlx::query(
+            "SELECT entity, id, case_id, first_signal, score, parts FROM alerts \
+             WHERE state = 'open'",
+        )
+        .fetch_all(&mut db)
+        .await?
+        {
+            let written = written(row.get(4), &row.get::<String, _>(5));
+            open.insert(
+                row.get(0),
+                Open {
+                    alert: row.get(1),
+                    case: row.get(2),
+                    first: row.get(3),
+                    written,
+                },
+            );
+        }
+        let mut spent = HashMap::new();
+        for row in sqlx::query(
+            "SELECT entity, max(closed_at) FROM alerts WHERE state = 'closed' GROUP BY entity",
+        )
+        .fetch_all(&mut db)
+        .await?
+        {
+            spent.insert(row.get(0), row.get(1));
+        }
+        Ok(Cases {
+            settings,
+            inner: tokio::sync::Mutex::new(Inner {
+                db,
+                scores: Scores::default(),
+                spent,
+                open,
+                forgot: 0,
+            }),
+            alerts_opened: Default::default(),
+        })
+    }
+
+    /// Reads the signals recent enough to count from the table of them,
+    /// as at start: what they add up to is then what it was. Returns how
+    /// many were read and what there is to publish.
+    pub async fn load(
+        &self,
+        store: &helios_store::Store,
+        events: &arrow::datatypes::Fields,
+        graph: &crate::graph::Edges,
+        nomos: &crate::nomos::Nomos,
+        now: i64,
+    ) -> Result<(u64, Vec<Line>)> {
+        let sql = format!(
+            "SELECT * FROM {} WHERE time >= to_timestamp_micros({})",
+            helios_store::SIGNALS,
+            now - score::WINDOW
+        );
+        let mut stream = helios_query::query(store, events, &sql, &Default::default())
+            .await
+            .context("reading the table of signals")?;
+        let mut batches = Vec::new();
+        let mut read = 0;
+        while let Some(batch) = stream.next().await {
+            let batch = batch.context("reading the table of signals")?;
+            read += batch.num_rows() as u64;
+            batches.push(batch);
+        }
+        let lines = self.take(&batches, graph, nomos, now).await?;
+        Ok((read, lines))
+    }
+
+    /// Takes signals that have been kept: adds them to what their
+    /// entities' signals come to, opens and refreshes alerts, and joins
+    /// them into cases. Returns what there is to publish of the cases
+    /// that changed.
+    pub async fn take(
+        &self,
+        signals: &[RecordBatch],
+        graph: &crate::graph::Edges,
+        nomos: &crate::nomos::Nomos,
+        now: i64,
+    ) -> Result<Vec<Line>> {
+        if signals.iter().all(|batch| batch.num_rows() == 0) {
+            return Ok(Vec::new());
+        }
+        let mut inner = self.inner.lock().await;
+        let inner = &mut *inner;
+        let mut touched = BTreeSet::new();
+        for batch in signals {
+            add(batch, &mut inner.scores, &inner.spent, &mut touched)?;
+        }
+        let mut changed = BTreeSet::new();
+        let mut merged = Vec::new();
+        for entity in &touched {
+            let Some(standing) = inner.scores.of(entity) else {
+                continue;
+            };
+            let (raise, systems) = standing_in_nomos(nomos, entity);
+            let score = rounded(standing.score * raise);
+            let parts = parts_shown(&standing.parts).to_string();
+            if let Some(open) = inner.open.get_mut(entity) {
+                let now_written = written(score, &parts);
+                if open.written == now_written {
+                    continue;
+                }
+                sqlx::query(
+                    "UPDATE alerts SET score = ?, raised_by = ?, parts = ?, systems = ?, \
+                     first_signal = ?, last_signal = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(score)
+                .bind(raise)
+                .bind(&parts)
+                .bind(systems.to_string())
+                .bind(standing.first)
+                .bind(standing.as_of)
+                .bind(now)
+                .bind(open.alert)
+                .execute(&mut inner.db)
+                .await?;
+                open.written = now_written;
+                open.first = standing.first;
+                changed.insert(open.case);
+                continue;
+            }
+            if score < self.settings.alert_at {
+                continue;
+            }
+            let (case, joined) = self
+                .case_for(inner, entity, &standing, graph, now, &mut merged)
+                .await?;
+            let alert = sqlx::query(
+                "INSERT INTO alerts (case_id, entity, state, opened_at, updated_at, score, \
+                 raised_by, first_signal, last_signal, parts, systems, joined) \
+                 VALUES (?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(case)
+            .bind(entity)
+            .bind(now)
+            .bind(now)
+            .bind(score)
+            .bind(raise)
+            .bind(standing.first)
+            .bind(standing.as_of)
+            .bind(&parts)
+            .bind(systems.to_string())
+            .bind(Value::Array(joined).to_string())
+            .execute(&mut inner.db)
+            .await?
+            .last_insert_rowid();
+            inner.open.insert(
+                entity.clone(),
+                Open {
+                    alert,
+                    case,
+                    first: standing.first,
+                    written: written(score, &parts),
+                },
+            );
+            self.alerts_opened
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            changed.insert(case);
+        }
+        let mut lines = Vec::new();
+        for (case, record) in merged {
+            changed.remove(&case);
+            lines.push(retired(case, record));
+        }
+        for case in changed {
+            sqlx::query("UPDATE cases SET updated_at = ? WHERE id = ?")
+                .bind(now)
+                .bind(case)
+                .execute(&mut inner.db)
+                .await?;
+            if let Some((opened_at, record)) = published(&mut inner.db, case).await? {
+                lines.push(Line {
+                    feed: DETECTIONS,
+                    key: json!({ "case": case }),
+                    effective_at: opened_at,
+                    record,
+                    revision: None,
+                    retired: false,
+                });
+            }
+        }
+        if now - inner.forgot >= HOUR {
+            inner.forgot = now;
+            inner.scores.forget_before(now - score::WINDOW);
+        }
+        Ok(lines)
+    }
+
+    /// The case a new alert on an entity belongs to: that of an open
+    /// alert it is tied to, or a new one. Where it is tied to alerts of
+    /// several cases, they become one: the oldest. Returns the case and
+    /// what tied it.
+    async fn case_for(
+        &self,
+        inner: &mut Inner,
+        entity: &str,
+        standing: &Standing,
+        graph: &crate::graph::Edges,
+        now: i64,
+        merged: &mut Vec<(i64, Value)>,
+    ) -> Result<(i64, Vec<Value>)> {
+        let linked = graph.linked(entity, standing.first - DAY, MOST_LINKED);
+        let mut cases = BTreeSet::new();
+        let mut joined = Vec::new();
+        let mut others: Vec<(&String, &Open)> = inner.open.iter().collect();
+        others.sort_by_key(|(_, open)| open.alert);
+        for (other, open) in others {
+            let since = standing.first.min(open.first) - DAY;
+            let because = if inner.scores.named_together(entity, other, since) {
+                "one signal named both"
+            } else if linked.contains(other) {
+                "one did something to the other"
+            } else {
+                continue;
+            };
+            cases.insert(open.case);
+            joined.push(json!({ "entity": other, "alert": open.alert, "because": because }));
+        }
+        let mut cases = cases.into_iter();
+        let Some(case) = cases.next() else {
+            let case = sqlx::query(
+                "INSERT INTO cases (state, opened_at, updated_at) VALUES ('open', ?, ?)",
+            )
+            .bind(now)
+            .bind(now)
+            .execute(&mut inner.db)
+            .await?
+            .last_insert_rowid();
+            return Ok((case, joined));
+        };
+        for other in cases {
+            // What was published of it, to retire it by.
+            let record = published(&mut inner.db, other)
+                .await?
+                .map_or(Value::Null, |(_, record)| record);
+            sqlx::query("UPDATE alerts SET case_id = ? WHERE case_id = ?")
+                .bind(case)
+                .bind(other)
+                .execute(&mut inner.db)
+                .await?;
+            sqlx::query(
+                "UPDATE cases SET state = 'merged', merged_into = ?, closed_at = ?, \
+                 updated_at = ? WHERE id = ?",
+            )
+            .bind(case)
+            .bind(now)
+            .bind(now)
+            .bind(other)
+            .execute(&mut inner.db)
+            .await?;
+            for open in inner.open.values_mut() {
+                if open.case == other {
+                    open.case = case;
+                }
+            }
+            merged.push((other, record));
+        }
+        Ok((case, joined))
+    }
+
+    /// A person says what a case was. It and its alerts are closed, what
+    /// was said is recorded against each detection that had a part, and
+    /// what happened to its entities by now is spent. Returns the case
+    /// and what there is to publish.
+    pub async fn dispose(
+        &self,
+        case: i64,
+        disposition: &str,
+        by: &str,
+        note: &str,
+        now: i64,
+    ) -> Result<(Value, Vec<Line>), Refused> {
+        if !DISPOSITIONS.contains(&disposition) {
+            return Err(Refused::Cannot(format!(
+                "a case was one of {}",
+                DISPOSITIONS.join(", ")
+            )));
+        }
+        let mut inner = self.inner.lock().await;
+        let inner = &mut *inner;
+        let state: Option<(String, Option<i64>)> =
+            sqlx::query("SELECT state, merged_into FROM cases WHERE id = ?")
+                .bind(case)
+                .fetch_optional(&mut inner.db)
+                .await?
+                .map(|row| (row.get(0), row.get(1)));
+        match state {
+            None => return Err(Refused::Unknown),
+            Some((state, _)) if state == "open" => {}
+            Some((_, Some(into))) => {
+                return Err(Refused::Cannot(format!(
+                    "case {case} became part of case {into}"
+                )));
+            }
+            Some(_) => {
+                return Err(Refused::Cannot(format!(
+                    "case {case} has been disposed of already"
+                )));
+            }
+        }
+        let record = published(&mut inner.db, case)
+            .await
+            .map_err(Refused::Failed)?
+            .map_or(Value::Null, |(_, record)| record);
+        let mut all = inner.db.begin().await?;
+        let alerts =
+            sqlx::query("SELECT entity, parts FROM alerts WHERE case_id = ? AND state = 'open'")
+                .bind(case)
+                .fetch_all(&mut *all)
+                .await?;
+        let mut signals: BTreeMap<String, u64> = BTreeMap::new();
+        let mut entities = Vec::new();
+        for row in &alerts {
+            entities.push(row.get::<String, _>(0));
+            let parts: Value = serde_json::from_str(&row.get::<String, _>(1))?;
+            for part in parts.as_array().into_iter().flatten() {
+                if let Some(detection) = part["detection"].as_str() {
+                    // One signal lands on every entity it names, so they
+                    // are not added across alerts: the most on any one.
+                    let of = signals.entry(detection.to_string()).or_default();
+                    *of = (*of).max(part["signals"].as_u64().unwrap_or(0));
+                }
+            }
+        }
+        for (detection, signals) in &signals {
+            sqlx::query(
+                "INSERT OR REPLACE INTO dispositions (case_id, detection, disposition, \
+                 signals, at) VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(case)
+            .bind(detection)
+            .bind(disposition)
+            .bind(*signals as i64)
+            .bind(now)
+            .execute(&mut *all)
+            .await?;
+        }
+        sqlx::query(
+            "UPDATE alerts SET state = 'closed', closed_at = ?, updated_at = ? \
+             WHERE case_id = ? AND state = 'open'",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(case)
+        .execute(&mut *all)
+        .await?;
+        sqlx::query(
+            "UPDATE cases SET state = 'closed', closed_at = ?, updated_at = ?, \
+             disposition = ?, disposed_by = ?, note = ? WHERE id = ?",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(disposition)
+        .bind(by)
+        .bind(note)
+        .bind(case)
+        .execute(&mut *all)
+        .await?;
+        all.commit().await?;
+        for entity in &entities {
+            inner.open.remove(entity);
+            inner.scores.clear(entity);
+            inner.spent.insert(entity.clone(), now);
+        }
+        let shown = one(&mut inner.db, case)
+            .await
+            .map_err(Refused::Failed)?
+            .ok_or(Refused::Unknown)?;
+        Ok((shown, vec![retired(case, record)]))
+    }
+
+    /// The cases, the newest first: all, or those in one state.
+    pub async fn list(&self, state: Option<&str>, limit: usize) -> Result<Vec<Value>> {
+        let mut inner = self.inner.lock().await;
+        let ids: Vec<i64> = sqlx::query(
+            "SELECT id FROM cases WHERE (? IS NULL OR state = ?) ORDER BY id DESC LIMIT ?",
+        )
+        .bind(state)
+        .bind(state)
+        .bind(limit.min(MOST_LISTED) as i64)
+        .fetch_all(&mut inner.db)
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+        let mut cases = Vec::new();
+        for id in ids {
+            cases.extend(one(&mut inner.db, id).await?);
+        }
+        Ok(cases)
+    }
+
+    /// One case, with its alerts.
+    pub async fn one(&self, case: i64) -> Result<Option<Value>> {
+        one(&mut self.inner.lock().await.db, case).await
+    }
+
+    /// The alerts, the newest first: all, or those in one state.
+    pub async fn alerts(&self, state: Option<&str>, limit: usize) -> Result<Vec<Value>> {
+        let mut inner = self.inner.lock().await;
+        let rows = sqlx::query(&format!(
+            "{ALERT} WHERE (? IS NULL OR state = ?) ORDER BY id DESC LIMIT ?"
+        ))
+        .bind(state)
+        .bind(state)
+        .bind(limit.min(MOST_LISTED) as i64)
+        .fetch_all(&mut inner.db)
+        .await?;
+        Ok(rows.iter().map(alert).collect())
+    }
+
+    /// What became of the cases each detection had a part in.
+    pub async fn disposed(&self) -> Result<Value> {
+        let mut inner = self.inner.lock().await;
+        let rows = sqlx::query(
+            "SELECT detection, disposition, count(*), sum(signals) FROM dispositions \
+             GROUP BY detection, disposition ORDER BY detection, disposition",
+        )
+        .fetch_all(&mut inner.db)
+        .await?;
+        let mut found: BTreeMap<String, Value> = BTreeMap::new();
+        for row in &rows {
+            let of = found
+                .entry(row.get(0))
+                .or_insert_with(|| json!({"cases": 0, "signals": 0}));
+            let cases: i64 = row.get(2);
+            let signals: i64 = row.get(3);
+            of[row.get::<String, _>(1)] = json!(cases);
+            of["cases"] = json!(of["cases"].as_i64().unwrap_or(0) + cases);
+            of["signals"] = json!(of["signals"].as_i64().unwrap_or(0) + signals);
+        }
+        Ok(json!(found))
+    }
+
+    pub async fn stats(&self) -> Value {
+        let inner = self.inner.lock().await;
+        let cases: HashSet<i64> = inner.open.values().map(|open| open.case).collect();
+        json!({
+            "alert_at": self.settings.alert_at,
+            "open_alerts": inner.open.len(),
+            "open_cases": cases.len(),
+            "alerts_opened": self.alerts_opened.load(std::sync::atomic::Ordering::Relaxed),
+            "entities_with_signals": inner.scores.len(),
+        })
+    }
+}
+
+/// What is compared to see whether an alert has changed.
+fn written(score: f64, parts: &str) -> String {
+    format!("{score:.1} {parts}")
+}
+
+/// Adds a batch of signals to what their entities' signals come to.
+fn add(
+    batch: &RecordBatch,
+    scores: &mut Scores,
+    spent: &HashMap<String, i64>,
+    touched: &mut BTreeSet<String>,
+) -> Result<()> {
+    fn column<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> Result<&'a T> {
+        batch
+            .column_by_name(name)
+            .and_then(|column| column.as_any().downcast_ref::<T>())
+            .with_context(|| format!("signals have no column {name} of the kind expected"))
+    }
+    let times: &TimestampMicrosecondArray = column(batch, "time")?;
+    let detections: &StringArray = column(batch, "detection")?;
+    let titles: &StringArray = column(batch, "title")?;
+    let severities: &Int32Array = column(batch, "severity_id")?;
+    let techniques: &ListArray = column(batch, "techniques")?;
+    let entities: &ListArray = column(batch, "entities")?;
+    let strings = |list: &ListArray, row: usize| -> Vec<String> {
+        if list.is_null(row) {
+            return Vec::new();
+        }
+        let values = list.value(row);
+        match values.as_any().downcast_ref::<StringArray>() {
+            Some(values) => values.iter().flatten().map(str::to_string).collect(),
+            None => Vec::new(),
+        }
+    };
+    for row in 0..batch.num_rows() {
+        let named: Vec<String> = strings(entities, row)
+            .into_iter()
+            .filter(|entity| {
+                spent
+                    .get(entity)
+                    .is_none_or(|spent| times.value(row) > *spent)
+            })
+            .collect();
+        if named.is_empty() {
+            continue;
+        }
+        let techniques = strings(techniques, row);
+        let signal = Signal {
+            time: times.value(row),
+            detection: detections.value(row),
+            title: titles.value(row),
+            severity_id: severities.value(row),
+            techniques: &techniques,
+        };
+        for entity in &named {
+            scores.add(entity, &signal);
+            for other in &named {
+                if other != entity {
+                    scores.together(entity, other, signal.time);
+                }
+            }
+            touched.insert(entity.clone());
+        }
+    }
+    Ok(())
+}
+
+const ALERT: &str = "SELECT id, case_id, entity, state, opened_at, updated_at, closed_at, \
+                     score, raised_by, first_signal, last_signal, parts, systems, joined FROM alerts";
+
+fn alert(row: &sqlx::sqlite::SqliteRow) -> Value {
+    let parsed =
+        |at: usize| serde_json::from_str::<Value>(&row.get::<String, _>(at)).unwrap_or(Value::Null);
+    json!({
+        "alert": row.get::<i64, _>(0),
+        "case": row.get::<i64, _>(1),
+        "entity": row.get::<String, _>(2),
+        "state": row.get::<String, _>(3),
+        "opened_at": time(row.get(4)),
+        "updated_at": time(row.get(5)),
+        "closed_at": row.get::<Option<i64>, _>(6).map(time),
+        "score": row.get::<f64, _>(7),
+        "raised_by": row.get::<f64, _>(8),
+        "first_signal": time(row.get(9)),
+        "last_signal": time(row.get(10)),
+        "detections": parsed(11),
+        "systems": parsed(12),
+        "joined": parsed(13),
+    })
+}
+
+/// One case as it is shown, with its alerts, the highest first.
+async fn one(db: &mut SqliteConnection, case: i64) -> Result<Option<Value>> {
+    let Some(row) = sqlx::query(
+        "SELECT state, opened_at, updated_at, closed_at, merged_into, disposition, \
+         disposed_by, note FROM cases WHERE id = ?",
+    )
+    .bind(case)
+    .fetch_optional(&mut *db)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let alerts: Vec<Value> = sqlx::query(&format!(
+        "{ALERT} WHERE case_id = ? ORDER BY score DESC, id"
+    ))
+    .bind(case)
+    .fetch_all(&mut *db)
+    .await?
+    .iter()
+    .map(alert)
+    .collect();
+    let entities: Vec<&str> = alerts
+        .iter()
+        .filter_map(|alert| alert["entity"].as_str())
+        .collect();
+    let score = alerts
+        .iter()
+        .filter_map(|alert| alert["score"].as_f64())
+        .fold(0.0, f64::max);
+    // Times as text in one form sort as times.
+    let first_signal = alerts
+        .iter()
+        .filter_map(|alert| alert["first_signal"].as_str())
+        .min();
+    let last_signal = alerts
+        .iter()
+        .filter_map(|alert| alert["last_signal"].as_str())
+        .max();
+    Ok(Some(json!({
+        "case": case,
+        "state": row.get::<String, _>(0),
+        "opened_at": time(row.get(1)),
+        "updated_at": time(row.get(2)),
+        "closed_at": row.get::<Option<i64>, _>(3).map(time),
+        "merged_into": row.get::<Option<i64>, _>(4),
+        "disposition": row.get::<Option<String>, _>(5),
+        "disposed_by": row.get::<Option<String>, _>(6),
+        "note": row.get::<Option<String>, _>(7),
+        "score": score,
+        "first_signal": first_signal,
+        "last_signal": last_signal,
+        "entities": entities,
+        "alerts": alerts,
+    })))
+}
+
+/// What is published of a case (DESIGN 13.2): what it is about and what
+/// found it, and none of what changes with every signal. With when it
+/// was opened.
+async fn published(db: &mut SqliteConnection, case: i64) -> Result<Option<(i64, Value)>> {
+    let Some(opened_at) = sqlx::query("SELECT opened_at FROM cases WHERE id = ?")
+        .bind(case)
+        .fetch_optional(&mut *db)
+        .await?
+        .map(|row| row.get::<i64, _>(0))
+    else {
+        return Ok(None);
+    };
+    let rows = sqlx::query("SELECT entity, parts, systems FROM alerts WHERE case_id = ?")
+        .bind(case)
+        .fetch_all(&mut *db)
+        .await?;
+    let mut entities = BTreeSet::new();
+    let mut detections = BTreeSet::new();
+    let mut techniques = BTreeSet::new();
+    let mut systems = BTreeSet::new();
+    let mut severity_id = 0;
+    for row in &rows {
+        entities.insert(row.get::<String, _>(0));
+        let parts: Value = serde_json::from_str(&row.get::<String, _>(1))?;
+        for part in parts.as_array().into_iter().flatten() {
+            detections.extend(part["detection"].as_str().map(str::to_string));
+            for technique in part["techniques"].as_array().into_iter().flatten() {
+                techniques.extend(technique.as_str().map(str::to_string));
+            }
+            let severity = part["severity_id"].as_i64().unwrap_or(0) as i32;
+            if score::weight(severity) > score::weight(severity_id) || severity_id == 0 {
+                severity_id = severity;
+            }
+        }
+        let of: Value = serde_json::from_str(&row.get::<String, _>(2))?;
+        for system in of.as_array().into_iter().flatten() {
+            systems.extend(system["system"].as_str().map(str::to_string));
+        }
+    }
+    Ok(Some((
+        opened_at,
+        json!({
+            "case": case,
+            "opened_at": time(opened_at),
+            "entities": entities,
+            "systems": systems,
+            "detections": detections,
+            "techniques": techniques,
+            "severity_id": severity_id,
+            "severity": helios_detect::signal::severity_name(severity_id),
+        }),
+    )))
+}
+
+fn retired(case: i64, record: Value) -> Line {
+    Line {
+        feed: DETECTIONS,
+        key: json!({ "case": case }),
+        effective_at: 0,
+        record,
+        revision: None,
+        retired: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helios_detect::signal::{self, Made};
+    use std::sync::Arc;
+
+    const T: i64 = 1_800_000_000_000_000;
+
+    fn signals(found: &[(i64, &str, i32, &[&str])]) -> RecordBatch {
+        use helios_detect::sigma::Level;
+        let detections: Vec<signal::Detection> = found
+            .iter()
+            .map(|(_, detection, severity_id, _)| signal::Detection {
+                id: detection.to_string(),
+                title: format!("The detection {detection}"),
+                version: "v1".to_string(),
+                level: match severity_id {
+                    2 => Level::Low,
+                    3 => Level::Medium,
+                    4 => Level::High,
+                    5 => Level::Critical,
+                    _ => Level::Informational,
+                },
+                techniques: vec!["T1078".to_string()],
+            })
+            .collect();
+        let made: Vec<Made<'_>> = found
+            .iter()
+            .zip(&detections)
+            .map(|((time, _, _, entities), detection)| Made {
+                time: *time,
+                detection,
+                kind: signal::KIND_RULE,
+                dataset: "sshd",
+                event: "{}".to_string(),
+                entities: entities.iter().map(|e| e.to_string()).collect(),
+            })
+            .collect();
+        let schema = Arc::new(arrow::datatypes::Schema::new(signal::fields()));
+        RecordBatch::try_new(schema, signal::made(&made, T)).unwrap()
+    }
+
+    struct Tried {
+        _dir: tempfile::TempDir,
+        cases: Cases,
+        graph: crate::graph::Edges,
+        nomos: crate::nomos::Nomos,
+    }
+
+    async fn tried() -> Tried {
+        let dir = tempfile::tempdir().unwrap();
+        Tried {
+            cases: Cases::open(dir.path(), Settings::default()).await.unwrap(),
+            graph: crate::graph::Edges::new(None),
+            nomos: crate::nomos::Nomos::open(dir.path()).unwrap(),
+            _dir: dir,
+        }
+    }
+
+    impl Tried {
+        async fn take(&self, found: &[(i64, &str, i32, &[&str])], now: i64) -> Vec<Line> {
+            self.cases
+                .take(&[signals(found)], &self.graph, &self.nomos, now)
+                .await
+                .unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn signals_that_agree_on_an_entity_open_an_alert_and_a_case() {
+        let tried = tried().await;
+        let ann: &[&str] = &["user:ann"];
+        // One high is not enough, and nor is the same again.
+        let lines = tried
+            .take(&[(T, "a/high", 4, ann), (T, "a/high", 4, ann)], T)
+            .await;
+        assert!(lines.is_empty());
+        assert!(tried.cases.alerts(None, 10).await.unwrap().is_empty());
+        // Another detection agreeing is.
+        let lines = tried.take(&[(T + 1, "b/medium", 3, ann)], T + 5).await;
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].feed, DETECTIONS);
+        assert!(!lines[0].retired);
+        assert_eq!(lines[0].record["entities"], json!(["user:ann"]));
+        assert_eq!(lines[0].record["detections"], json!(["a/high", "b/medium"]));
+        assert_eq!(lines[0].record["severity"], "High");
+        let alerts = tried.cases.alerts(Some("open"), 10).await.unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0]["entity"], "user:ann");
+        assert_eq!(alerts[0]["score"], 110.0);
+        assert_eq!(alerts[0]["detections"][0]["detection"], "a/high");
+        assert_eq!(alerts[0]["detections"][0]["signals"], 2);
+        // More of the same refreshes it and publishes nothing new.
+        let lines = tried.take(&[(T + 2, "a/high", 4, ann)], T + 9).await;
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].record["detections"], json!(["a/high", "b/medium"]));
+        let cases = tried.cases.list(Some("open"), 10).await.unwrap();
+        assert_eq!(cases.len(), 1);
+        assert_eq!(cases[0]["alerts"].as_array().unwrap().len(), 1);
+        assert!(cases[0]["score"].as_f64().unwrap() > 110.0);
+        let stats = tried.cases.stats().await;
+        assert_eq!(stats["open_alerts"], 1);
+        assert_eq!(stats["open_cases"], 1);
+    }
+
+    #[tokio::test]
+    async fn alerts_named_together_are_one_case_and_others_are_not() {
+        let tried = tried().await;
+        let both: &[&str] = &["user:ann", "address:10.0.0.5"];
+        let bob: &[&str] = &["user:bob"];
+        tried
+            .take(
+                &[
+                    (T, "a/critical", 5, both),
+                    (T, "a/critical", 5, bob),
+                    (T, "b/critical", 5, &["user:cy", "user:bob"]),
+                ],
+                T,
+            )
+            .await;
+        let cases = tried.cases.list(Some("open"), 10).await.unwrap();
+        // Ann and her address; Bob and Cy.
+        assert_eq!(cases.len(), 2);
+        let entities = |case: &Value| -> BTreeSet<String> {
+            case["entities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e.as_str().unwrap().to_string())
+                .collect()
+        };
+        let all: Vec<BTreeSet<String>> = cases.iter().map(entities).collect();
+        let set = |of: &[&str]| of.iter().map(|e| e.to_string()).collect::<BTreeSet<_>>();
+        assert!(all.contains(&set(&["address:10.0.0.5", "user:ann"])));
+        assert!(all.contains(&set(&["user:bob", "user:cy"])));
+        // A signal that names one of each makes them one case: the older.
+        let lines = tried
+            .take(
+                &[(T + 1, "c/critical", 5, &["user:dee", "user:ann", "user:cy"])],
+                T + 1,
+            )
+            .await;
+        let open = tried.cases.list(Some("open"), 10).await.unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(entities(&open[0]).len(), 5);
+        let merged = tried.cases.list(Some("merged"), 10).await.unwrap();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0]["merged_into"], open[0]["case"]);
+        let retired: Vec<&Line> = lines.iter().filter(|line| line.retired).collect();
+        assert_eq!(retired.len(), 1);
+        assert_eq!(retired[0].key, json!({"case": merged[0]["case"]}));
+        let joined = &open[0]["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|alert| alert["entity"] == "user:dee")
+            .unwrap()["joined"];
+        assert_eq!(joined.as_array().unwrap().len(), 2);
+        assert_eq!(joined[0]["because"], "one signal named both");
+    }
+
+    #[tokio::test]
+    async fn alerts_whose_entities_did_something_to_each_other_are_one_case() {
+        let tried = tried().await;
+        // The address logged in to the host an hour before, and another
+        // did so two days before the first signal on either.
+        let edge = |subject: &str, time: i64| helios_graph::Row {
+            time,
+            within: 60_000_000,
+            subject: helios_graph::Entity::parse(subject).unwrap(),
+            predicate: helios_graph::Predicate::AuthenticatedTo,
+            object: helios_graph::Entity::parse("host:web-1").unwrap(),
+            outcome: helios_graph::Outcome::Succeeded,
+            count: 1,
+            first: time,
+            last: time,
+            derivation: "sshd/address_to_host".to_string(),
+            version: "0".repeat(16),
+            reads: "[\"sshd\"]".to_string(),
+            uid: format!("{subject}{time}"),
+            subject_was: None,
+            object_was: None,
+        };
+        let edges = [
+            edge("address:10.0.0.5", T - HOUR),
+            edge("address:10.0.0.9", T - 2 * DAY - HOUR),
+        ];
+        tried.graph.take(&helios_graph::batch(&edges).unwrap());
+        tried
+            .take(
+                &[
+                    (T, "a/critical", 5, &["host:web-1"]),
+                    (T, "b/critical", 5, &["address:10.0.0.9"]),
+                    (T, "c/critical", 5, &["address:10.0.0.5"]),
+                    (T, "d/critical", 5, &["user:ann"]),
+                ],
+                T,
+            )
+            .await;
+        let cases = tried.cases.list(Some("open"), 10).await.unwrap();
+        assert_eq!(cases.len(), 3);
+        let together = cases
+            .iter()
+            .find(|case| case["alerts"].as_array().unwrap().len() == 2)
+            .unwrap();
+        assert_eq!(
+            together["entities"],
+            json!(["address:10.0.0.5", "host:web-1"])
+        );
+        let joined: Vec<&Value> = together["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|alert| alert["joined"].as_array().unwrap())
+            .collect();
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0]["because"], "one did something to the other");
+    }
+
+    #[tokio::test]
+    async fn a_case_disposed_of_is_closed_and_its_signals_are_spent() {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = crate::graph::Edges::new(None);
+        let nomos = crate::nomos::Nomos::open(dir.path()).unwrap();
+        let ann: &[&str] = &["user:ann"];
+        let found = [(T, "a/critical", 5, ann), (T, "b/low", 2, ann)];
+        let case = {
+            let cases = Cases::open(dir.path(), Settings::default()).await.unwrap();
+            cases
+                .take(&[signals(&found)], &graph, &nomos, T)
+                .await
+                .unwrap();
+            let case = cases.list(None, 10).await.unwrap()[0]["case"]
+                .as_i64()
+                .unwrap();
+            assert!(matches!(
+                cases.dispose(case, "wrong", "sam", "", T + 10).await,
+                Err(Refused::Cannot(_))
+            ));
+            assert!(matches!(
+                cases.dispose(case + 1, "benign", "sam", "", T + 10).await,
+                Err(Refused::Unknown)
+            ));
+            let (shown, lines) = cases
+                .dispose(case, "benign", "sam", "a test of the door", T + 10)
+                .await
+                .unwrap();
+            assert_eq!(shown["state"], "closed");
+            assert_eq!(shown["disposition"], "benign");
+            assert_eq!(shown["alerts"][0]["state"], "closed");
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].retired);
+            assert_eq!(lines[0].record["entities"], json!(["user:ann"]));
+            assert!(matches!(
+                cases.dispose(case, "true", "sam", "", T + 11).await,
+                Err(Refused::Cannot(_))
+            ));
+            let disposed = cases.disposed().await.unwrap();
+            assert_eq!(
+                disposed["a/critical"],
+                json!({"cases": 1, "signals": 1, "benign": 1})
+            );
+            assert_eq!(disposed["b/low"]["benign"], 1);
+            case
+        };
+        // At the next start the same signals are read from the table, or
+        // found again from the log, and open nothing: they were answered.
+        let cases = Cases::open(dir.path(), Settings::default()).await.unwrap();
+        let lines = cases
+            .take(&[signals(&found)], &graph, &nomos, T + 20)
+            .await
+            .unwrap();
+        assert!(lines.is_empty());
+        assert!(cases.alerts(Some("open"), 10).await.unwrap().is_empty());
+        // What is found afterwards counts from nothing.
+        let later = signals(&[(T + 30, "a/critical", 5, ann)]);
+        cases.take(&[later], &graph, &nomos, T + 30).await.unwrap();
+        let open = cases.list(Some("open"), 10).await.unwrap();
+        assert_eq!(open.len(), 1);
+        assert_ne!(open[0]["case"], case);
+        assert_eq!(open[0]["score"], 100.0);
+    }
+
+    #[tokio::test]
+    async fn an_alert_that_is_open_is_not_opened_again_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = crate::graph::Edges::new(None);
+        let nomos = crate::nomos::Nomos::open(dir.path()).unwrap();
+        let found = [(T, "a/critical", 5, &["user:ann"][..])];
+        for start in 0..3 {
+            let cases = Cases::open(dir.path(), Settings::default()).await.unwrap();
+            let lines = cases
+                .take(&[signals(&found)], &graph, &nomos, T + start)
+                .await
+                .unwrap();
+            assert_eq!(lines.len(), usize::from(start == 0));
+            let alerts = cases.alerts(None, 10).await.unwrap();
+            assert_eq!(alerts.len(), 1);
+            assert_eq!(alerts[0]["updated_at"], time(T));
+        }
+    }
+}
