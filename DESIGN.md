@@ -1138,6 +1138,27 @@ is sight. **An agent may add sight on its own. Taking sight away needs a person.
 
 Exceptions expire, as Nomos's waivers do, and are replayed when they do.
 
+*Built in step 2, for mappings.* A proposed mapping is a pack of one dataset.
+Helios tries it in a process of its own with limits on memory and time, on its
+samples and on the dataset's newest records, and against the mapping there is.
+The tier is worked out from that trial: `adds` where no column is altered or
+emptied and no event lost over every record tried, `changes` otherwise. The
+first two rows of the table above are then one switch: with
+`--apply-what-only-adds` a proposal of the tier `adds` is applied at once, and
+without it everything waits. It is off by default for two reasons. There are
+no owners yet to send the digest to, so nobody would learn of what was
+applied. And a trial knows only the records it tried: a mapping written to
+treat one actor's records differently passes it. The record kept whole bounds
+that harm and does not prevent it.
+
+An accepted pack is gone by from the next record on. Taking records from the
+log is held, what was taken is written to its tables, and only then are the
+routes changed, so the rule that the log never holds a record sent by routes
+that are no longer there holds while running as it does at start.
+
+Not built: any of the third row, since there is nothing yet to except or
+disable; and who may decide, which needs people.
+
 The person may be the problem. **Nobody decides anything on a case that names them**,
 and nobody approves an exception that would cover their own activity or that of a
 ring they belong to. An exception wider than one entity needs two people.
@@ -1527,7 +1548,8 @@ Licence: MIT, as the siblings.
    names, asked before a file is opened (8.2); a filter of words beside every
    data file and `has_word` to search by it (8.2); coverage by source, with
    silence learned from each source's own habits (9.6); the first tools over MCP,
-   which read (12). Next, and last: proposals and the two agents.*
+   which read (12); proposals of mappings, each tried in a process of its own
+   and decided by a person (12.2, 12.3). Next, and last: the two agents.*
 3. **Rules.** Sigma single-event rules, the combined matcher, signals, replay. The
    detection agent, and the corpus of planted attacks.
 4. **Derived events.** The operators; spans, aggregates and state changes first,
@@ -1606,6 +1628,7 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Reading committed files | Iceberg chooses the files and DataFusion's Parquet reader reads them, matching columns by name. Iceberg's Rust reader cannot read a file older than a column inside an object (8.1) | 2026-12-31 |
 | A commit that did not reach the disk | Found at start by checking each table's newest commit, and stepped back to the newest whole one for the log to replay. Only when the log holds what the dropped commit covered; otherwise the table is left as found, said to be damaged, and Helios starts all the same, since a SIEM that will not take records is worse than one with a table it cannot read (16) | 2026-12-31 |
 | Compaction | An hour at a time, once it has settled: its small files read in commit order and written as one, by a `replace` commit Helios writes itself, since the Rust library has none. Manifests are merged in the same commit. Checked in CI by PyIceberg reading every snapshot (8.1, 16) | 2026-12-31 |
+| Applying without a person | Off unless asked for, and then only for what a trial finds adds sight and takes none away: a trial knows only the records it tried (12.3) | 2026-12-31 |
 | Silence | A source is silent when quiet for twice its longest quiet of the last fourteen days, ten minutes at least; learned for each source and not set (9.6) | 2026-12-31 |
 | Word index | A bloom filter of words and joined pairs beside each data file, over the record as it came; `has_word` searches by it. Words and not substrings; a file of its own and not a snapshot statistic; Helios's own layout so that a search reads a block and not the filter (8.2) | 2026-12-31 |
 | Value index | Parquet bloom filters on the columns a pack names, text only and outside lists; asked by Helios itself for `=` and `IN`, since the Parquet reader does not ask them of columns inside objects (8.2) | 2026-12-31 |

@@ -4,8 +4,10 @@ mod build;
 mod columns;
 mod mapping;
 mod pack;
+mod trial;
 
 pub use build::{Builder, Placed, Row, UNPLACED};
 pub use columns::{Column, Columns, Kind, NoColumn};
 pub use mapping::{Mapped, Mapper, Mapping, RAW_BASE64, STACK_BYTES};
 pub use pack::{Dataset, Measured, Pack, SAMPLE_RECEIVED_AT, Sample, SampleResult, events_as_json};
+pub use trial::{Change, Effect, Example, Trial, Tried, TriedSample, try_pack};

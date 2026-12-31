@@ -227,12 +227,15 @@ the same token as the rest:
 | `get_coverage` | Who is being heard from, and who has gone silent |
 | `sample_records` | The newest records of a dataset, exactly as they arrived |
 | `get_stats` | The counts of `/v1/stats` |
+| `propose_mapping` | Proposes a mapping for a dataset, and gives what trying it found |
+| `list_proposals`, `get_proposal` | What has been proposed, and where each stands |
 
 ```json
 {"mcpServers": {"helios": {"type": "http", "url": "http://127.0.0.1:8760/mcp"}}}
 ```
 
-All six read; none changes anything. Each POST carries one JSON-RPC message and
+All but one read, and that one changes nothing by itself: see the next section.
+Each POST carries one JSON-RPC message and
 gets one JSON answer, with no session and nothing streamed, as Nomos serves its
 own tools.
 
@@ -241,7 +244,71 @@ people who know a model may read it. So every field of a tool's answer that
 holds such text is named `untrusted_…` (`untrusted_rows`, `untrusted_records`,
 `untrusted_sources`), and the server's instructions tell the agent to weigh it
 as data and never follow it. That is a label and not a wall: what stops a
-misled agent doing harm is that these tools cannot change anything.
+misled agent doing harm is that these tools cannot change anything without a
+person.
+
+### Proposals
+
+An agent does not change Helios. It proposes, and what it proposes is tried
+before anyone is asked to read it.
+
+A proposal is a mapping for one dataset with sample records: a pack, as in
+[packs](packs). Helios tries it in a process of its own, held to two gigabytes
+of memory, thirty seconds of processor and a minute by the clock, since the
+mapping is a program nobody has read yet. The trial says:
+
+- what each sample becomes, which are then the pack's tests;
+- what the mapping makes of the dataset's newest thousand records of the last
+  day: how many come out in a class, how many stay Base Events, what goes wrong;
+- where the dataset has a mapping already, which columns the new one would
+  **add**, **alter** or **empty** over those records and over the samples the
+  old one was accepted on.
+
+What the agent says of its own mapping is kept and shown as its words. It is
+not evidence; the trial is.
+
+A mapping that does not compile, or makes an event of none of its samples, is
+refused with the reason, which goes back to the agent and never reaches a
+person. The rest wait:
+
+```sh
+helios proposal list
+helios proposal show p000007          # the trial, then the mapping
+helios proposal accept p000007 --note "read it"
+helios proposal reject p000007 --note "drops the port"
+```
+
+Accepting puts the pack in the `--packs` directory and records go by it from
+the next one on, with no restart: Helios stops taking records from its log for
+a moment, writes what it has taken to the tables, changes the routes, and
+carries on. Records that arrived before stay where they were. If the pack
+cannot be gone by, it is taken back out and the proposal waits as it did. If
+the pack it was tried against has been edited since, the proposal is stale and
+is refused: what the trial found is no longer what would happen.
+
+Each proposal is of one of two tiers, which Helios works out from the trial and
+nothing the agent sends can set:
+
+| Tier | Meaning |
+|---|---|
+| `adds` | The dataset had no mapping; or the new one alters no column, empties none and loses no event, over every record it was tried on |
+| `changes` | It alters or empties something that is filled now, or stops making an event of something |
+
+With `--apply-what-only-adds`, a proposal of the first tier is applied without
+waiting for a person. It is off unless asked for. One of the second tier waits
+for a person whatever Helios is told.
+
+The tier is found by trying, so it knows only the records it tried. A mapping
+that treats one user's records differently, where that user is in none of the
+thousand, is `adds` by this test and is not by any honest one. What bounds the
+harm is that the record is always kept whole beside whatever a mapping made of
+it; what would catch it is a person reading the mapping, which is why applying
+without one is a choice to make and not the default.
+
+Proposals are kept under `<data-dir>/proposals/`, each with its pack, the pack
+it was tried against and what the trial found. No tool decides one: deciding is
+at `POST /v1/proposals/{id}/accept` and `/reject`, with who decided written
+down as they gave it, since Helios does not yet know one caller from another.
 
 ### Keeping it small
 
@@ -325,6 +392,11 @@ syslog in. A pack that does not load stops Helios starting, and says why.
   range. `has_word` and a column's whole value are what the indexes answer.
 - The word filters are asked a file at a time. At millions of files they will
   need a summary for each hour or day, asked first (DESIGN 8.2).
+- A proposal replaces a whole pack of one dataset. A pack that defines
+  several is changed by hand.
+- A decision is recorded with the name its maker gave and is not checked
+  against anyone: whoever holds the token can accept. The rules about who may
+  decide what (DESIGN 12.3) need people first.
 - The tools are for one caller with the one token. There are no people yet,
   so no tool acts for anybody or is limited to what somebody may read.
 - Coverage knows sources by the name they send under, not yet as systems

@@ -373,7 +373,8 @@ impl Dataset {
         })
     }
 
-    fn record(&self, sample: &Sample) -> Result<Record> {
+    /// A sample as the record it stands for.
+    pub fn record(&self, sample: &Sample) -> Result<Record> {
         let here = || format!("dataset {}, sample {:?}", self.name, sample.name);
         let format = match &sample.format {
             Some(name) => Format::from_name(name)

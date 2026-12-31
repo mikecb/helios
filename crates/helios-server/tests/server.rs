@@ -1822,7 +1822,10 @@ async fn an_agent_asks_through_the_model_context_protocol() {
             "query",
             "get_coverage",
             "sample_records",
-            "get_stats"
+            "get_stats",
+            "propose_mapping",
+            "list_proposals",
+            "get_proposal",
         ]
     );
     for tool in listed {

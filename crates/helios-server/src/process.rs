@@ -22,7 +22,7 @@ use helios_wal::{Wal, WalError};
 use tokio::sync::{Notify, mpsc, watch};
 
 use crate::coverage::{self, Coverage};
-use crate::route::{Routes, Target};
+use crate::route::{self, Routes, Target};
 
 #[derive(Default)]
 pub struct ServerStats {
@@ -67,8 +67,16 @@ pub struct ServerStats {
 
 pub struct Core {
     pub store: Arc<Store>,
-    /// Where records go. Set once the log has been replayed, and not after.
+    /// Where records go. Changed only when nothing in the log was sent by
+    /// the routes there were: at start, and by `take_up_packs`.
     pub routes: RwLock<Arc<Routes>>,
+    /// The directory of packs, if there is one.
+    pub packs: Option<std::path::PathBuf>,
+    /// Held while a segment is made rows, and while the routes are changed,
+    /// so that no segment is routed by some of each.
+    pub gate: tokio::sync::Mutex<()>,
+    /// The newest log segment made rows.
+    pub routed: std::sync::Mutex<Option<u64>>,
     /// The columns every event has, for queries over all of them.
     pub every_event: arrow::datatypes::Fields,
     pub wal: Wal,
@@ -140,6 +148,8 @@ impl Core {
                 .await?
                 .context("removing log segments the tables already hold")?;
         }
+        // Every segment there was has now been routed.
+        *self.routed.lock().unwrap() = Some(last);
         Ok(last + 1)
     }
 
@@ -147,12 +157,15 @@ impl Core {
     pub async fn process(self: Arc<Self>, mut segments: mpsc::Receiver<Segment>) {
         while let Some(segment) = segments.recv().await {
             let seq = segment.seq;
+            let held = self.gate.lock().await;
             if let Err(e) = self.append(segment, None).await {
                 // Going on would let a later commit cover this segment and
                 // remove it from the log. Stopping leaves it there to replay.
                 tracing::error!(seq, error = %e, "could not process a log segment; stopping");
                 return;
             }
+            *self.routed.lock().unwrap() = Some(seq);
+            drop(held);
             let buffered = self.store.buffered().bytes;
             if buffered >= self.flush_bytes.saturating_mul(2) {
                 let _ = self.flush().await;
@@ -399,6 +412,48 @@ impl Core {
                 Err(e)
             }
         }
+    }
+
+    /// Reads the packs again and goes by them from the next segment on: a
+    /// new mapping for a dataset that has one, a table for a dataset that
+    /// newly has one, and the programs each table takes.
+    ///
+    /// Where a record goes must not change while the log holds records sent
+    /// by the routes there were (see `route`). So the taking of segments is
+    /// held, everything taken is written to its tables, and only then are
+    /// the routes changed. Segments that arrive meanwhile wait in the log,
+    /// sent nowhere yet, and are the first to go by the new routes.
+    pub async fn take_up_packs(&self) -> Result<()> {
+        let Some(dir) = self.packs.clone() else {
+            bail!("Helios was started without a directory of packs");
+        };
+        let wanted = tokio::task::spawn_blocking(move || route::load_packs(&dir))
+            .await?
+            .context("loading the packs")?;
+        let _held = self.gate.lock().await;
+        self.flush().await?;
+        let routed = *self.routed.lock().unwrap();
+        let wal = self.wal.clone();
+        let left = tokio::task::spawn_blocking(move || wal.segments()).await??;
+        let waiting = left.iter().filter(|seq| Some(**seq) <= routed).count();
+        if waiting > 0 || self.store.buffered().rows > 0 {
+            bail!("{waiting} log segments could not be written to their tables");
+        }
+        let before = self.routes.read().unwrap().clone();
+        // As at start: the tables there are with the mappings there now
+        // are, then what the packs ask for beyond them.
+        let renewed = route::of_tables(&self.store, &wanted).await?;
+        let mut renewed = route::of_packs(&self.store, &renewed, &wanted).await?;
+        // What a dataset's records have come to since start is not begun again.
+        for target in &mut renewed.targets {
+            if let Some(at) = before.for_dataset(&target.dataset)
+                && let Some(target) = Arc::get_mut(target)
+            {
+                target.counts = before.targets[at].counts.clone();
+            }
+        }
+        *self.routes.write().unwrap() = Arc::new(renewed);
+        Ok(())
     }
 
     /// Writes everything the log holds to its tables, so that none of it is

@@ -2,9 +2,10 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand};
 use helios_map::Pack;
+use helios_server::proposals::{TrialOutcome, read_records};
 
 #[derive(Args)]
 pub struct PackArgs {
@@ -18,6 +19,28 @@ enum PackCommand {
     Test(Test),
     /// Time each mapping on one core, over its own samples.
     Measure(Measure),
+    /// Try a pack nobody has read yet, and print what it would do as JSON.
+    /// This is what Helios runs, as a process of its own with limits on its
+    /// memory and time, when an agent proposes a mapping.
+    Try(Try),
+}
+
+#[derive(Args)]
+struct Try {
+    /// The pack directory, holding a pack.toml.
+    pack: PathBuf,
+    /// The pack there is for the same dataset, to say what would change.
+    #[arg(long)]
+    against: Option<PathBuf>,
+    /// Records lately received, as JSON Lines, to try the mapping on.
+    #[arg(long)]
+    records: Option<PathBuf>,
+    /// The most memory this process may address, in megabytes.
+    #[arg(long, default_value_t = 2048)]
+    memory_mb: u64,
+    /// The most processor time it may take, in seconds.
+    #[arg(long, default_value_t = 30)]
+    cpu_seconds: u64,
 }
 
 #[derive(Args)]
@@ -48,7 +71,67 @@ pub fn run(args: PackArgs) -> Result<()> {
     match args.command {
         PackCommand::Test(args) => test(args),
         PackCommand::Measure(args) => measure(args),
+        PackCommand::Try(args) => try_out(args),
     }
+}
+
+/// Holds this process to so much memory and processor time. What runs past
+/// either is stopped by the kernel, whatever it is doing.
+#[cfg(unix)]
+fn limit(memory_mb: u64, cpu_seconds: u64) -> Result<()> {
+    for (which, limit) in [
+        (libc::RLIMIT_AS, memory_mb << 20),
+        (libc::RLIMIT_CPU, cpu_seconds),
+    ] {
+        let limit = libc::rlimit {
+            rlim_cur: limit as libc::rlim_t,
+            rlim_max: limit as libc::rlim_t,
+        };
+        // SAFETY: setrlimit reads the struct it is given and keeps nothing.
+        if unsafe { libc::setrlimit(which, &limit) } != 0 {
+            bail!(
+                "could not limit this process: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn limit(_memory_mb: u64, _cpu_seconds: u64) -> Result<()> {
+    bail!("trying a pack out needs limits this system does not have")
+}
+
+fn try_out(args: Try) -> Result<()> {
+    limit(args.memory_mb, args.cpu_seconds)?;
+    // VRL's compiler recurses with the program's nesting.
+    let outcome = std::thread::Builder::new()
+        .stack_size(helios_map::STACK_BYTES)
+        .spawn(move || tried(&args))?
+        .join()
+        .map_err(|_| anyhow!("trying the pack panicked"))?;
+    // A pack that cannot be used is an answer, not a failure of this
+    // command: why is what the agent that wrote it needs to read.
+    let outcome = match outcome {
+        Ok(trial) => TrialOutcome::Trial(Box::new(trial)),
+        Err(e) => TrialOutcome::Refused(format!("{e:#}")),
+    };
+    println!("{}", serde_json::to_string(&outcome)?);
+    Ok(())
+}
+
+fn tried(args: &Try) -> Result<helios_map::Trial> {
+    let pack = Pack::load(&args.pack)?;
+    let against = match &args.against {
+        Some(dir) => Some(Pack::load(dir).context("the pack there is")?),
+        None => None,
+    };
+    let recent = match &args.records {
+        Some(path) => read_records(path)?,
+        None => Vec::new(),
+    };
+    helios_map::try_pack(&pack, against.as_ref(), &recent)
 }
 
 fn measure(args: Measure) -> Result<()> {

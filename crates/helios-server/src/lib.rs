@@ -11,6 +11,7 @@ mod api;
 pub mod coverage;
 mod mcp;
 mod process;
+pub mod proposals;
 mod route;
 pub mod tools;
 
@@ -42,6 +43,15 @@ pub struct Config {
     /// and run in this process, so what is put here is what whoever runs
     /// Helios has read and approved (DESIGN 5.2).
     pub packs: Option<PathBuf>,
+    /// The program that tries a proposed pack out, in a process of its own:
+    /// Helios itself. Without one nothing can be proposed.
+    pub trier: Option<PathBuf>,
+    /// How long such a trial may take.
+    pub trial_timeout: Duration,
+    /// Apply a proposal that only adds sight without waiting for a person
+    /// (DESIGN 12.3). One that changes or takes away what is seen waits
+    /// whatever this says.
+    pub apply_what_only_adds: bool,
     pub http: SocketAddr,
     pub syslog_udp: Option<SocketAddr>,
     pub syslog_tcp: Option<SocketAddr>,
@@ -100,6 +110,9 @@ impl Config {
         Self {
             data_dir: data_dir.into(),
             packs: None,
+            trier: None,
+            trial_timeout: Duration::from_secs(60),
+            apply_what_only_adds: false,
             http: SocketAddr::from(([127, 0, 0, 1], 8760)),
             syslog_udp: None,
             syslog_tcp: None,
@@ -200,6 +213,9 @@ pub async fn start(config: Config) -> Result<Running> {
     let core = Arc::new(process::Core {
         store,
         routes: RwLock::new(Arc::new(routes)),
+        packs: config.packs.clone(),
+        gate: tokio::sync::Mutex::new(()),
+        routed: std::sync::Mutex::new(None),
         every_event: helios_map::Columns::base(ocsf).fields(),
         wal,
         coverage: Coverage::open(&config.data_dir, helios_types::now_micros()),
@@ -269,7 +285,14 @@ pub async fn start(config: Config) -> Result<Running> {
         .await
         .with_context(|| format!("listening on {}", config.http))?;
     let http = listener.local_addr()?;
-    let app = api::router(core.clone(), ingest.clone(), &config);
+    let proposals = Arc::new(proposals::Proposals::open(proposals::Settings {
+        dir: config.data_dir.join("proposals"),
+        packs: config.packs.clone(),
+        trier: config.trier.clone(),
+        trial_timeout: config.trial_timeout,
+        apply_what_only_adds: config.apply_what_only_adds,
+    })?);
+    let app = api::router(core.clone(), ingest.clone(), proposals, &config);
     let mut until = stopped.clone();
     listeners.push(tokio::spawn(async move {
         let serve = axum::serve(

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -20,6 +20,8 @@ use serde_json::json;
 use tokio::sync::Semaphore;
 
 use crate::process::Core;
+use crate::proposals::{Proposal, Proposals};
+use crate::tools::Failed;
 use crate::{Config, QueryLimits};
 
 #[derive(Clone)]
@@ -28,10 +30,17 @@ pub(crate) struct Api {
     pub(crate) ingest: Ingest,
     pub(crate) limits: QueryLimits,
     pub(crate) running: Arc<Semaphore>,
+    pub(crate) proposals: Arc<Proposals>,
 }
 
-pub fn router(core: Arc<Core>, ingest: Ingest, config: &Config) -> Router {
+pub fn router(
+    core: Arc<Core>,
+    ingest: Ingest,
+    proposals: Arc<Proposals>,
+    config: &Config,
+) -> Router {
     let api = Api {
+        proposals,
         core,
         ingest: ingest.clone(),
         limits: config.query.clone(),
@@ -43,6 +52,10 @@ pub fn router(core: Arc<Core>, ingest: Ingest, config: &Config) -> Router {
         .route("/v1/stats", get(stats))
         .route("/v1/coverage", get(coverage))
         .route("/mcp", post(crate::mcp::post).get(crate::mcp::get))
+        .route("/v1/proposals", get(list_proposals))
+        .route("/v1/proposals/{id}", get(one_proposal))
+        .route("/v1/proposals/{id}/accept", post(accept))
+        .route("/v1/proposals/{id}/reject", post(reject))
         .with_state(api)
         .merge(helios_ingest::http::router(
             ingest.clone(),
@@ -241,6 +254,105 @@ async fn flush(State(api): State<Api>) -> Response {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
     }
+}
+
+/// A proposal as it is listed: what it is and where it stands, without
+/// what the trial found.
+pub(crate) fn summary(proposal: &Proposal) -> serde_json::Value {
+    json!({
+        "id": proposal.id,
+        "kind": proposal.kind,
+        "dataset": proposal.dataset,
+        "pack": proposal.pack,
+        "version": proposal.version,
+        "by": proposal.by,
+        "state": proposal.state,
+        "tier": proposal.tier,
+        "why": proposal.why,
+        "proposed_at": proposal.proposed_at,
+        "decided_at": proposal.decided_at,
+        "decided_by": proposal.decided_by,
+        "applied": proposal.applied,
+    })
+}
+
+/// A proposal in full: with the trial, and the pack as text.
+pub(crate) fn in_full(api: &Api, proposal: &Proposal) -> anyhow::Result<serde_json::Value> {
+    let mut all = serde_json::to_value(proposal)?;
+    all["pack_files"] = api.proposals.pack_text(proposal)?;
+    Ok(all)
+}
+
+fn refusal(failed: Failed) -> Response {
+    let status = match failed.code {
+        "not_found" => StatusCode::NOT_FOUND,
+        "invalid_arguments" => StatusCode::BAD_REQUEST,
+        "not_waiting" | "stale" => StatusCode::CONFLICT,
+        "unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (
+        status,
+        Json(json!({ "error": failed.message, "code": failed.code })),
+    )
+        .into_response()
+}
+
+/// `GET /v1/proposals`: every proposal, the newest first.
+async fn list_proposals(State(api): State<Api>) -> Response {
+    match api.proposals.list() {
+        Ok(all) => Json(all.iter().map(summary).collect::<Vec<_>>()).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
+/// `GET /v1/proposals/{id}`: one, with its trial and its pack.
+async fn one_proposal(State(api): State<Api>, Path(id): Path<String>) -> Response {
+    match api.proposals.get(&id) {
+        Ok(Some(found)) => match in_full(&api, &found) {
+            Ok(all) => Json(all).into_response(),
+            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+        },
+        Ok(None) => error(StatusCode::NOT_FOUND, "there is no such proposal"),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Decision {
+    /// Who decides, as they name themselves.
+    by: String,
+    #[serde(default)]
+    note: String,
+}
+
+async fn decide(api: Api, id: String, body: Bytes, accept: bool) -> Response {
+    let Ok(decision) = serde_json::from_slice::<Decision>(&body) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            r#"expected {"by": "who decides", "note": "why"}"#,
+        );
+    };
+    match api
+        .proposals
+        .decide(&api, &id, accept, &decision.by, &decision.note)
+        .await
+    {
+        Ok(decided) => Json(summary(&decided)).into_response(),
+        Err(failed) => refusal(failed),
+    }
+}
+
+/// `POST /v1/proposals/{id}/accept`: a person's yes. The pack is put among
+/// the packs, and records go by it from then on.
+async fn accept(State(api): State<Api>, Path(id): Path<String>, body: Bytes) -> Response {
+    decide(api, id, body, true).await
+}
+
+/// `POST /v1/proposals/{id}/reject`: a person's no.
+async fn reject(State(api): State<Api>, Path(id): Path<String>, body: Bytes) -> Response {
+    decide(api, id, body, false).await
 }
 
 /// The table `coverage`: who is being heard from, as of the moment it is
