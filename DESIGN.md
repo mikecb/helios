@@ -579,6 +579,20 @@ as it is written; what follows is what was decided in building it.
   window closed after the last flush closes again after a crash, and its event is
   written again with the id and revision it had. Exactly once would need the state
   in the commit itself, and is left until something needs it.
+- **A rate that departed (9.3) is a state change, and Horae's rule.** Events are
+  counted for each key in buckets, and a bucket is held against what that key has
+  had in that hour of the week: a mean and a spread for each of the 168, weighted
+  to about four weeks, and until an hour has two weeks of its own, against every
+  hour together. Three buckets in a row beyond four spreads open a departure and
+  three back inside close it, as Horae's detection does, with the spread never
+  under the square root of what was expected: that is the floor for counts. Two
+  things are Helios's own. A bucket is learnt from no further out than the edge it
+  was judged by, and the buckets of a burst only once it is over, because an
+  attacker should not be able to make the next burst ordinary by the first. And a
+  level that stays a week is settled, forgotten and learnt again, where Horae
+  absorbs a shift in hours: a week of an account doing ten times what it did is
+  still worth a week of saying so. Measured on synthetic series only
+  (packs/README).
 - **A changed derivation starts again.** Its state is kept by the hash of its text,
   so a new text takes up nothing of the old. Deriving again over what is stored,
   and reporting the difference (6.3), is not built.
@@ -1907,8 +1921,9 @@ Licence: MIT, as the siblings.
    aggregate, the span, and what appears and what goes silent; the engine that
    runs derivations on the way in and at any depth, their state kept across a
    restart, and their events in tables of their own; rules on what derivations
-   make (6.6); Sigma's correlations (9.1); sequences and fusion. Next: deriving
-   again over what is stored; deviations; the feeds.*
+   make (6.6); Sigma's correlations (9.1); sequences and fusion; a rate that
+   left what is usual for it (9.3). Next: the feeds; deriving again over what
+   is stored.*
 5. **Entities and the graph.** Bindings, Nomos's `catalog` and `structure`,
    interactions, edge summaries, first-seen and neighbourhood queries. Counting
    baselines. Alerts and cases. The triage and tuning agents. Referrals to Horae.
@@ -2018,6 +2033,7 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | What a correlation says of itself | Reaches the event as data. Nothing from a rule's text is written into the program that makes the event | 2026-12-31 |
 | Which telling a reader of derived events takes | One of them, so an event is counted once: the final unless it asks for the first. A telling's time is by the events' times, not the clock (6.6) | 2026-12-31 |
 | How a sequence is found | Wherever its steps happened in order within its time, by keeping for each key the latest beginning of each length. Checked against trying every way (6.6) | 2026-12-31 |
+| What a deviation is judged by | Its own key's hour of the week, by Horae's rule: three buckets beyond four spreads, the spread no less than chance. Learnt from only as far as the edge, a burst only once over, and a shift settled after a week (6.6) | 2026-12-31 |
 | How long a fusion takes accounts | For `within` after the first, and no longer. Keys are columns; fusing by entity waits for bindings (6.6) | 2026-12-31 |
 | Rules on derived events | Asked of every telling, with no memory of having fired: a rule that should fire once names the telling (6.6) | 2026-12-31 |
 | A derivation's conditions | Sigma's, in the events' column names, compiled into the matcher rules use. Its `emit` is VRL. One language for both was the plan; asking a condition of every event a column at a time, and reading Sigma's correlations, were worth two (6.6) | 2026-12-31 |

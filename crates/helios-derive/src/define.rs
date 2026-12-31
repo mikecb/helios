@@ -28,6 +28,13 @@ const LONGEST_MEMORY: i64 = 90 * 86_400 * SECOND;
 /// How many events something must have sent before its silence is one,
 /// where a derivation does not say.
 pub const DEFAULT_AFTER: u64 = 2;
+/// Horae's: four spreads from the forecast.
+pub const DEFAULT_BEYOND: f64 = 4.0;
+/// The shortest a rate is counted over.
+const SHORTEST_RATE: i64 = 60 * SECOND;
+/// How many keys a rate is kept for unless it says, and at most.
+pub const DEFAULT_RATES: usize = 1_000;
+pub const MOST_RATES: usize = 20_000;
 const LONGEST_WAIT: i64 = 86_400 * SECOND;
 
 /// Which operator makes the event. The set is closed (DESIGN 6.4).
@@ -84,6 +91,9 @@ pub enum Change {
     Appeared,
     /// A key that has sent nothing for `within`, and its return.
     Silent,
+    /// A key whose rate, in events per `within`, left what is usual for
+    /// it, and its coming back.
+    Departed,
 }
 
 impl Kind {
@@ -274,6 +284,10 @@ pub struct Definition {
     /// For a state change: which.
     #[serde(default)]
     pub change: Option<Change>,
+    /// For a rate that departed: how many times the spread from what was
+    /// expected a bucket must be.
+    #[serde(default)]
+    pub beyond: Option<f64>,
     /// For what appears: how long after the first event read nothing is
     /// told of, everything being new to what has only begun to look.
     #[serde(default)]
@@ -430,6 +444,7 @@ impl Definition {
             takes: Takes::Final,
             steps,
             change: None,
+            beyond: None,
             learn: None,
             after: None,
             within,
@@ -593,6 +608,9 @@ impl Definition {
             not_for("ends", self.ends.is_some())?;
             not_for("gap", self.gap.is_some())?;
         }
+        if self.change != Some(Change::Departed) {
+            not_for("beyond", self.beyond.is_some())?;
+        }
         if self.kind != Kind::StateChange {
             not_for("change", self.change.is_some())?;
             not_for("learn", self.learn.is_some())?;
@@ -682,7 +700,8 @@ impl Definition {
                 match self.change {
                     None => {
                         return Err(
-                            "a state change says which: change is appeared or silent".to_string()
+                            "a state change says which: change is appeared, silent or departed"
+                                .to_string(),
                         );
                     }
                     Some(Change::Appeared) => {
@@ -700,10 +719,45 @@ impl Definition {
                     }
                     Some(Change::Silent) => {
                         if self.learn.is_some() {
-                            return Err("learn is for what appears".to_string());
+                            return Err("learn is for what appears or departs".to_string());
                         }
                         if self.after == Some(0) {
                             return Err("after is at least 1".to_string());
+                        }
+                    }
+                    Some(Change::Departed) => {
+                        if self.after.is_some() {
+                            return Err("after is for what goes silent".to_string());
+                        }
+                        not_for("carry", !self.carry.is_empty())?;
+                        if !(SHORTEST_RATE..=LONGEST_WINDOW).contains(&self.within.0) {
+                            return Err(format!(
+                                "within is {}: a rate is counted over from {} to {}",
+                                self.within,
+                                Span(SHORTEST_RATE),
+                                Span(LONGEST_WINDOW)
+                            ));
+                        }
+                        if let Some(learn) = self.learn
+                            && !(self.within.0..=LONGEST_MEMORY).contains(&learn.0)
+                        {
+                            return Err(format!(
+                                "learn is {learn}, and is from within, which is {}, to {}",
+                                self.within,
+                                Span(LONGEST_MEMORY)
+                            ));
+                        }
+                        if let Some(beyond) = self.beyond
+                            && !(1.0..=100.0).contains(&beyond)
+                        {
+                            return Err(format!("beyond is {beyond}, and is from 1 to 100"));
+                        }
+                        if self.most() > MOST_RATES {
+                            return Err(format!(
+                                "most is {}: a rate is kept for {MOST_RATES} keys at most, each \
+                                 with what is usual for every hour of its week",
+                                self.most()
+                            ));
                         }
                     }
                 }
@@ -719,7 +773,21 @@ impl Definition {
     /// How long nothing that appears is told of: as long as something is
     /// remembered, unless it says.
     pub fn learn(&self) -> Span {
-        self.learn.unwrap_or(self.within)
+        match self.change {
+            // Horae's: a series is judged once it has a day of history.
+            Some(Change::Departed) => self.learn.unwrap_or(Span(86_400 * SECOND)),
+            _ => self.learn.unwrap_or(self.within),
+        }
+    }
+
+    /// How many spreads from what was expected is outside.
+    pub fn beyond(&self) -> f64 {
+        self.beyond.unwrap_or(DEFAULT_BEYOND)
+    }
+
+    /// Whether it is a rate, judged bucket by bucket.
+    pub fn is_rate(&self) -> bool {
+        self.change == Some(Change::Departed)
     }
 
     pub fn after(&self) -> u64 {
@@ -727,7 +795,10 @@ impl Definition {
     }
 
     pub fn most(&self) -> usize {
-        self.most.unwrap_or(DEFAULT_MOST)
+        match self.change {
+            Some(Change::Departed) => self.most.unwrap_or(DEFAULT_RATES),
+            _ => self.most.unwrap_or(DEFAULT_MOST),
+        }
     }
 
     /// Whether a group that has met `when` goes on meeting it as events are

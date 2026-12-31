@@ -1,0 +1,37 @@
+title: A host's failed logins left what is usual for it
+description: >
+  Every host on the internet has failed logins, and how many is its own
+  affair: a bastion has thousands an hour and a build host has none. So no
+  one number is too many. What says something is a host whose failures an
+  hour are far from what that host has at that hour of the week, three
+  hours running: far above is somebody working at it, and far below, on a
+  host that always has them, is somebody having stopped them from being
+  logged or from arriving. Nothing is told of for a host's first day.
+kind: state_change
+change: departed
+dataset: sshd.failures_departed
+reads: sshd
+where:
+  failed_login:
+    class_uid: 3002
+    activity_id: 1
+    status_id: 2
+  condition: failed_login
+key:
+  host: dst_endpoint.hostname
+within: 1h
+learn: 1d
+emit: |
+  .class_uid = 3002
+  .activity_id = 1
+  .status_id = 2
+  .severity_id = 3
+  .is_remote = true
+  .dst_endpoint.hostname = .record.key.host
+  .service.name = "sshd"
+  .status_detail = .record.outcome
+  .message = join([
+    "failed logins at this host are", to_string!(.record.outcome),
+    "what is usual for it:", to_string!(.record.rate.furthest), "in", to_string!(.record.rate.per),
+    "against", to_string(round(to_float!(.record.rate.usual), precision: 1)), "as a rule"
+  ], " ")

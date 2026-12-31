@@ -243,7 +243,7 @@ async fn a_group_is_told_of_when_it_is_met_and_again_when_its_window_closes() {
         ),
         "{out}"
     );
-    assert!(out.contains("9 derivations, 9 running"), "{out}");
+    assert!(out.contains("10 derivations, 10 running"), "{out}");
 
     // What a derivation makes is not somewhere records are sent.
     let response = reqwest::Client::new()

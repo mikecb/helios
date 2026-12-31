@@ -143,3 +143,10 @@ path = "fuzz_targets/derive_ordered.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "derive_rate"
+path = "fuzz_targets/derive_rate.rs"
+test = false
+doc = false
+bench = false

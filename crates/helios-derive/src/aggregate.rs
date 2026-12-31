@@ -89,6 +89,9 @@ pub struct Group {
     /// among those read, each with the first event of it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sources: BTreeMap<usize, Part>,
+    /// For a rate that departed: from what, and how far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<crate::rate::Rate>,
 }
 
 impl Group {
@@ -108,6 +111,7 @@ impl Group {
             outcome: None,
             steps: Vec::new(),
             sources: BTreeMap::new(),
+            rate: None,
         }
     }
 
@@ -222,6 +226,7 @@ pub struct State {
     /// look for.
     next_close: i64,
     pub ordered: Ordered,
+    pub rates: crate::rate::Rates,
     pub counts: Counts,
 }
 
@@ -232,6 +237,7 @@ impl Default for State {
             closed_through: 0,
             next_close: i64::MAX,
             ordered: Ordered::default(),
+            rates: crate::rate::Rates::default(),
             counts: Counts::default(),
         }
     }
@@ -244,11 +250,13 @@ pub struct Kept {
     pub groups: Vec<Group>,
     #[serde(default)]
     pub ordered: crate::ordered::Kept,
+    #[serde(default)]
+    pub rates: crate::rate::Kept,
 }
 
 impl State {
     pub fn held(&self) -> usize {
-        self.groups.len() + self.ordered.held()
+        self.groups.len() + self.ordered.held() + self.rates.held()
     }
 
     /// Adds one event. Returns its group where that is now to be told of
@@ -348,6 +356,7 @@ impl State {
             closed_through: self.closed_through,
             groups,
             ordered: self.ordered.keep(),
+            rates: self.rates.keep(),
         }
     }
 
@@ -361,6 +370,7 @@ impl State {
         // Looked for at the next close, whenever that is.
         self.next_close = i64::MIN;
         self.ordered.restore(definition, kept.ordered);
+        self.rates.restore(kept.rates);
     }
 }
 
