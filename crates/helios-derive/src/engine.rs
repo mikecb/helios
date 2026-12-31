@@ -156,6 +156,8 @@ pub fn compile(
                     definition.dataset
                 ),
             ),
+            // Every interaction fills the one table of edges.
+            Ok(definition) if definition.edge.is_some() => waiting.push((source, definition)),
             Ok(definition) => match makes.get(&definition.dataset) {
                 Some(other) => refuse(
                     &mut refused,
@@ -191,7 +193,10 @@ pub fn compile(
             );
             match compiled_one {
                 Ok(derivation) => {
-                    readable.insert(definition.dataset.clone(), derivation.readable());
+                    // Edges are not events, and nothing here reads them.
+                    if definition.edge.is_none() {
+                        readable.insert(definition.dataset.clone(), derivation.readable());
+                    }
                     compiled.push(Arc::new(derivation));
                 }
                 Err(why) => refuse(&mut refused, &source.name, why),

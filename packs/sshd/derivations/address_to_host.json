@@ -1,0 +1,31 @@
+[
+  {
+    "title": "Each address and host, each way it went, each minute",
+    "records": [
+      { "record": "<38>Dec 29 00:10:00 web-1 sshd[1000]: Failed password for root from 203.0.113.1 port 5000 ssh2" },
+      { "record": "<38>Dec 29 00:10:20 web-1 sshd[1001]: Failed password for admin from 203.0.113.1 port 5001 ssh2" },
+      { "record": "<38>Dec 29 00:10:40 web-1 sshd[1002]: Accepted password for deploy from 203.0.113.1 port 5002 ssh2" },
+      { "record": "<38>Dec 29 00:11:05 web-1 sshd[1003]: Failed password for root from 203.0.113.1 port 5003 ssh2" },
+      { "record": "<38>Dec 29 00:10:30 build-1 sshd[1000]: Failed password for root from 203.0.113.1 port 5000 ssh2" },
+      { "record": "<38>Dec 29 00:10:50 web-1 sshd[1004]: Accepted publickey for deploy from 10.0.0.5 port 51000 ssh2" }
+    ],
+    "emits": [
+      { "subject_kind": "address", "subject": "203.0.113.1", "predicate": "authenticated_to", "object_kind": "host", "object": "web-1", "outcome": "failed", "count": 2, "duration": 60000 },
+      { "subject": "203.0.113.1", "object": "web-1", "outcome": "succeeded", "count": 1 },
+      { "subject": "203.0.113.1", "object": "web-1", "outcome": "failed", "count": 1 },
+      { "subject": "203.0.113.1", "object": "build-1", "outcome": "failed", "count": 1 },
+      { "subject": "10.0.0.5", "object": "web-1", "outcome": "succeeded", "count": 1, "derivation": "sshd/address_to_host", "reads": ["sshd"] }
+    ]
+  },
+  {
+    "title": "A disconnect is not a login, and a host written in capitals is the host",
+    "records": [
+      { "record": "<38>Dec 29 00:10:00 WEB-1 sshd[1000]: Accepted publickey for deploy from 10.0.0.5 port 51000 ssh2" },
+      { "record": "<38>Dec 29 00:10:10 web-1 sshd[1001]: Accepted publickey for deploy from 10.0.0.5 port 51001 ssh2" },
+      { "record": "<38>Dec 29 00:10:30 web-1 sshd[1000]: Disconnected from user deploy 10.0.0.5 port 51000" }
+    ],
+    "emits": [
+      { "subject": "10.0.0.5", "object": "web-1", "outcome": "succeeded", "count": 2 }
+    ]
+  }
+]

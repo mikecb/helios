@@ -13,6 +13,7 @@ cargo-fuzz = true
 
 [dependencies]
 helios-derive = { path = "../crates/helios-derive" }
+helios-graph = { path = "../crates/helios-graph" }
 helios-detect = { path = "../crates/helios-detect" }
 helios-ingest = { path = "../crates/helios-ingest" }
 helios-map = { path = "../crates/helios-map" }
@@ -147,6 +148,13 @@ bench = false
 [[bin]]
 name = "derive_rate"
 path = "fuzz_targets/derive_rate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "graph_edges"
+path = "fuzz_targets/graph_edges.rs"
 test = false
 doc = false
 bench = false

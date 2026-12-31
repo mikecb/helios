@@ -32,6 +32,9 @@ pub const DEFAULT_AFTER: u64 = 2;
 pub const DEFAULT_BEYOND: f64 = 4.0;
 /// The shortest a rate is counted over.
 const SHORTEST_RATE: i64 = 60 * SECOND;
+/// The most values of a column an interaction may give a meaning as an
+/// outcome.
+const MOST_OUTCOME_VALUES: usize = 64;
 /// How many keys a rate is kept for unless it says, and at most.
 pub const DEFAULT_RATES: usize = 1_000;
 pub const MOST_RATES: usize = 20_000;
@@ -52,6 +55,102 @@ pub enum Kind {
     Sequence,
     /// One event from several sources' accounts of the same occurrence.
     Fusion,
+    /// An edge between two entities, with how it went (DESIGN 7.1): what
+    /// it makes is rows of the table of edges, and not events.
+    Interaction,
+}
+
+/// The shortest and the longest stretch an edge is counted over.
+const SHORTEST_STRETCH: i64 = SECOND;
+const LONGEST_STRETCH: i64 = 3_600 * SECOND;
+/// How long one is, where an interaction does not say.
+const DEFAULT_STRETCH: Span = Span(60 * SECOND);
+
+/// The names an interaction's key has for its parts.
+pub const SUBJECT: &str = "subject";
+pub const OBJECT: &str = "object";
+pub const OUTCOME: &str = "outcome";
+
+/// What an interaction says an event is: who did what to what.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edge {
+    pub subject: helios_graph::Kind,
+    pub predicate: helios_graph::Predicate,
+    pub object: helios_graph::Kind,
+    pub outcome: Outcomes,
+}
+
+/// How an interaction's events went.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcomes {
+    /// All the same way.
+    Always(helios_graph::Outcome),
+    /// As a column says: each of its values that means something, and
+    /// what it means. Any other value, and none, is unknown.
+    Of(BTreeMap<String, helios_graph::Outcome>),
+}
+
+impl Edge {
+    /// How an event with this in the outcome's column went.
+    pub fn outcome(&self, value: Option<&str>) -> helios_graph::Outcome {
+        match &self.outcome {
+            Outcomes::Always(outcome) => *outcome,
+            Outcomes::Of(values) => value
+                .and_then(|value| values.get(value).copied())
+                .unwrap_or(helios_graph::Outcome::Unknown),
+        }
+    }
+}
+
+/// One end of an interaction as it is written: `{kind: host, is:
+/// dst_endpoint.hostname}`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndFile {
+    kind: String,
+    is: String,
+}
+
+/// An outcome as it is written: a word, or a column and what its values
+/// mean.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum OutcomeFile {
+    Always(String),
+    Of {
+        of: String,
+        #[serde(default)]
+        succeeded: Vec<serde_yaml_ng::Value>,
+        #[serde(default)]
+        failed: Vec<serde_yaml_ng::Value>,
+        #[serde(default)]
+        denied: Vec<serde_yaml_ng::Value>,
+    },
+}
+
+/// An interaction as it is written.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InteractionFile {
+    title: String,
+    #[serde(default)]
+    description: String,
+    #[allow(dead_code)]
+    kind: Kind,
+    reads: Reads,
+    #[serde(default, rename = "where")]
+    picks: Option<serde_yaml_ng::Value>,
+    subject: EndFile,
+    predicate: String,
+    object: EndFile,
+    #[serde(default)]
+    outcome: Option<OutcomeFile>,
+    #[serde(default)]
+    within: Option<Span>,
+    #[serde(default)]
+    wait: Option<Span>,
+    #[serde(default)]
+    most: Option<usize>,
 }
 
 /// Which telling of a derived event a derivation that reads it takes. An
@@ -104,13 +203,19 @@ impl Kind {
             Kind::StateChange => "state_change",
             Kind::Sequence => "sequence",
             Kind::Fusion => "fusion",
+            Kind::Interaction => "interaction",
         }
     }
 
     /// Whether it takes its events in the order they happened, and so
     /// only once the records received are `wait` past them.
     pub fn in_order(self) -> bool {
-        self != Kind::Aggregate
+        !self.is_counted()
+    }
+
+    /// Whether it counts events alike in windows, as an aggregate does.
+    pub fn is_counted(self) -> bool {
+        matches!(self, Kind::Aggregate | Kind::Interaction)
     }
 }
 
@@ -332,6 +437,10 @@ pub struct Definition {
     /// column. So for what is read from Sigma.
     #[serde(skip)]
     pub in_log_names: bool,
+    /// For an interaction: what it says an event is. Not written as this:
+    /// an interaction's file is read by [`Definition::of_interaction`].
+    #[serde(skip)]
+    pub edge: Option<Edge>,
 }
 
 /// In place of a column in a measure: the rules of `counted` an event
@@ -469,6 +578,140 @@ impl Definition {
                 .map(|(name, _, rule)| (name.clone(), rule.clone()))
                 .collect(),
             in_log_names: true,
+            edge: None,
+        };
+        definition.check()?;
+        Ok(definition)
+    }
+
+    /// An interaction as a derivation: events counted by the two entities
+    /// each names and by how it went, a stretch at a time, each count a
+    /// row of the table of edges.
+    fn of_interaction(source: &str) -> Result<Definition, String> {
+        let file: InteractionFile = serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
+        let words = |all: &[&str]| all.join(", ");
+        let kind = |end: &str, named: &str| {
+            helios_graph::Kind::named(named).ok_or_else(|| {
+                let kinds: Vec<&str> = helios_graph::Kind::ALL.iter().map(|k| k.as_str()).collect();
+                format!(
+                    "the {end} is a {named:?}, which is not a kind of entity: the kinds are {}",
+                    words(&kinds)
+                )
+            })
+        };
+        let predicate = helios_graph::Predicate::named(&file.predicate).ok_or_else(|| {
+            let all: Vec<&str> = helios_graph::Predicate::ALL
+                .iter()
+                .map(|p| p.as_str())
+                .collect();
+            format!(
+                "{:?} is not something one entity does to another here: the predicates are {}",
+                file.predicate,
+                words(&all)
+            )
+        })?;
+        let mut key = BTreeMap::from([
+            (SUBJECT.to_string(), file.subject.is.clone()),
+            (OBJECT.to_string(), file.object.is.clone()),
+        ]);
+        let outcome = match file.outcome {
+            None => Outcomes::Always(helios_graph::Outcome::Unknown),
+            Some(OutcomeFile::Always(word)) => {
+                Outcomes::Always(helios_graph::Outcome::named(&word).ok_or_else(|| {
+                    format!(
+                        "outcome is {word:?}, and is succeeded, failed, denied or unknown, or                          a column with what its values mean"
+                    )
+                })?)
+            }
+            Some(OutcomeFile::Of {
+                of,
+                succeeded,
+                failed,
+                denied,
+            }) => {
+                let mut values = BTreeMap::new();
+                for (outcome, written) in [
+                    (helios_graph::Outcome::Succeeded, succeeded),
+                    (helios_graph::Outcome::Failed, failed),
+                    (helios_graph::Outcome::Denied, denied),
+                ] {
+                    for value in written {
+                        let text = match value {
+                            serde_yaml_ng::Value::String(text) => text,
+                            serde_yaml_ng::Value::Number(number) => number.to_string(),
+                            serde_yaml_ng::Value::Bool(flag) => flag.to_string(),
+                            _ => {
+                                return Err(format!(
+                                    "outcome: what {of} may hold is written as text, a number,                                      true or false"
+                                ));
+                            }
+                        };
+                        if let Some(other) = values.insert(text.clone(), outcome)
+                            && other != outcome
+                        {
+                            return Err(format!(
+                                "outcome: {text} is said to mean both {} and {}",
+                                other.as_str(),
+                                outcome.as_str()
+                            ));
+                        }
+                    }
+                }
+                if values.is_empty() {
+                    return Err(format!(
+                        "outcome: nothing {of} may hold is said to mean anything: give                          succeeded, failed or denied the values that mean it"
+                    ));
+                }
+                if values.len() > MOST_OUTCOME_VALUES {
+                    return Err(format!(
+                        "outcome: {} values are given a meaning, and {MOST_OUTCOME_VALUES} may be",
+                        values.len()
+                    ));
+                }
+                key.insert(OUTCOME.to_string(), of);
+                Outcomes::Of(values)
+            }
+        };
+        let within = file.within.unwrap_or(DEFAULT_STRETCH);
+        if !(SHORTEST_STRETCH..=LONGEST_STRETCH).contains(&within.0) {
+            return Err(format!(
+                "within is {within}: an edge is counted over from 1s to 1h, and a minute \
+                 unless it says"
+            ));
+        }
+        let definition = Definition {
+            title: file.title,
+            description: file.description,
+            kind: Kind::Interaction,
+            dataset: helios_graph::EDGES.to_string(),
+            reads: file.reads,
+            picks: file.picks,
+            key,
+            starts: None,
+            ends: None,
+            gap: None,
+            takes: Takes::Final,
+            publish: false,
+            steps: Vec::new(),
+            change: None,
+            beyond: None,
+            learn: None,
+            after: None,
+            within,
+            wait: file.wait,
+            measures: BTreeMap::new(),
+            carry: BTreeMap::new(),
+            when: BTreeMap::new(),
+            most: file.most,
+            emit: String::new(),
+            counted: Vec::new(),
+            in_log_names: false,
+            edge: Some(Edge {
+                subject: kind("subject", &file.subject.kind)?,
+                predicate,
+                object: kind("object", &file.object.kind)?,
+                outcome,
+            }),
         };
         definition.check()?;
         Ok(definition)
@@ -481,6 +724,16 @@ impl Definition {
                 "the derivation is {} bytes, and the most one may be is {MOST_BYTES}",
                 source.len()
             ));
+        }
+        // An interaction is written in words of its own, so which this
+        // is has to be known before it is read as either.
+        #[derive(Deserialize)]
+        struct Which {
+            kind: Option<Kind>,
+        }
+        let which: Result<Which, _> = serde_yaml_ng::from_str(source);
+        if which.is_ok_and(|which| which.kind == Some(Kind::Interaction)) {
+            return Definition::of_interaction(source);
         }
         let read: Definition = serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
         read.check()?;
@@ -495,6 +748,12 @@ impl Definition {
             return Err(format!(
                 "{:?} is not a name a dataset may have",
                 self.dataset
+            ));
+        }
+        if self.dataset == helios_graph::EDGES && self.kind != Kind::Interaction {
+            return Err(format!(
+                "{} is the table of edges, which interactions fill, and not a dataset to make",
+                helios_graph::EDGES
             ));
         }
         let reads = self.reads.all();
@@ -570,7 +829,7 @@ impl Definition {
             }
         }
         let longest = match self.kind {
-            Kind::Aggregate => LONGEST_WINDOW,
+            Kind::Aggregate | Kind::Interaction => LONGEST_WINDOW,
             Kind::Span | Kind::Sequence => LONGEST_SPAN,
             Kind::StateChange => LONGEST_MEMORY,
             Kind::Fusion => LONGEST_FUSION,
@@ -595,6 +854,14 @@ impl Definition {
             return Err(format!(
                 "most is {most}, and may be from 1 to {CEILING_MOST}"
             ));
+        }
+        if self.kind == Kind::Interaction {
+            return match self.edge {
+                Some(_) => Ok(()),
+                None => {
+                    Err("an interaction is a file of its own, and not written as this".to_string())
+                }
+            };
         }
         if self.emit.trim().is_empty() {
             return Err("emit is the program that writes the event, and is empty".to_string());
@@ -631,7 +898,7 @@ impl Definition {
             not_for("steps", !self.steps.is_empty())?;
         }
         match self.kind {
-            Kind::Aggregate => {}
+            Kind::Aggregate | Kind::Interaction => {}
             Kind::Fusion => {
                 not_for("measures", !self.measures.is_empty())?;
                 if self.reads.all().len() < 2 {
@@ -811,16 +1078,124 @@ impl Definition {
     /// added, so that it can be told of before its window ends. A sum can
     /// fall, so only bounds from below on what is counted.
     pub fn can_be_told_early(&self) -> bool {
-        self.when.iter().all(|(name, bound)| {
-            bound.stays_true()
-                && (name == COUNT || matches!(self.measures.get(name), Some(Measure::Distinct(_))))
-        })
+        // An edge's count is told once, when its stretch is over.
+        self.kind != Kind::Interaction
+            && self.when.iter().all(|(name, bound)| {
+                bound.stays_true()
+                    && (name == COUNT
+                        || matches!(self.measures.get(name), Some(Measure::Distinct(_))))
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LOGIN: &str = r#"
+title: An address logged in to a host
+kind: interaction
+reads: sshd
+where:
+  login:
+    activity_id: 1
+  condition: login
+subject:
+  kind: address
+  is: src_endpoint.ip
+predicate: authenticated_to
+object:
+  kind: host
+  is: dst_endpoint.hostname
+outcome:
+  of: status_id
+  succeeded: [1]
+  failed: [2, "Failure"]
+"#;
+
+    #[test]
+    fn an_interaction_is_read_as_what_it_counts_and_what_it_says() {
+        let d = Definition::read(LOGIN).unwrap();
+        assert_eq!(d.kind, Kind::Interaction);
+        assert_eq!(d.dataset, helios_graph::EDGES);
+        assert_eq!(d.within, Span(60 * SECOND));
+        assert!(!d.can_be_told_early());
+        let key: Vec<(&str, &str)> = d
+            .key
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            key,
+            vec![
+                ("object", "dst_endpoint.hostname"),
+                ("outcome", "status_id"),
+                ("subject", "src_endpoint.ip"),
+            ]
+        );
+        let edge = d.edge.unwrap();
+        assert_eq!(edge.subject, helios_graph::Kind::Address);
+        assert_eq!(edge.predicate, helios_graph::Predicate::AuthenticatedTo);
+        assert_eq!(edge.outcome(Some("1")), helios_graph::Outcome::Succeeded);
+        assert_eq!(edge.outcome(Some("Failure")), helios_graph::Outcome::Failed);
+        assert_eq!(edge.outcome(Some("99")), helios_graph::Outcome::Unknown);
+        assert_eq!(edge.outcome(None), helios_graph::Outcome::Unknown);
+
+        // One word for all of them, and none at all.
+        let always = LOGIN.split("outcome:").next().unwrap().to_string();
+        let denied = Definition::read(&format!("{always}outcome: denied\n")).unwrap();
+        assert_eq!(denied.key.len(), 2);
+        assert_eq!(
+            denied.edge.unwrap().outcome(Some("1")),
+            helios_graph::Outcome::Denied
+        );
+        let unsaid = Definition::read(&always).unwrap();
+        assert_eq!(
+            unsaid.edge.unwrap().outcome(None),
+            helios_graph::Outcome::Unknown
+        );
+    }
+
+    #[test]
+    fn an_interaction_that_says_what_it_may_not_is_refused_for_it() {
+        let refused = |from: &str, to: &str| {
+            assert!(LOGIN.contains(from), "{from}");
+            Definition::read(&LOGIN.replace(from, to)).unwrap_err()
+        };
+        assert!(refused("kind: host", "kind: box").contains("not a kind of entity"));
+        assert!(
+            refused("authenticated_to", "poked")
+                .contains("the predicates are authenticated_to, connected_to")
+        );
+        assert!(
+            refused("failed: [2, \"Failure\"]", "failed: [1]")
+                .contains("both succeeded and failed")
+        );
+        assert!(
+            refused("  succeeded: [1]\n  failed: [2, \"Failure\"]\n", "")
+                .contains("nothing status_id may hold")
+        );
+        assert!(refused("reads: sshd", "reads: sshd\nwithin: 2h").contains("from 1s to 1h"));
+        // It writes no event, so it has no program to write one with.
+        assert!(refused("reads: sshd", "reads: sshd\nemit: .a = 1").contains("emit"));
+        let word = LOGIN.split("outcome:").next().unwrap().to_string();
+        assert!(
+            Definition::read(&format!("{word}outcome: worked\n"))
+                .unwrap_err()
+                .contains("succeeded, failed, denied or unknown")
+        );
+    }
+
+    #[test]
+    fn the_table_of_edges_is_not_a_dataset_to_make() {
+        let burst = BURST.replace("dataset: sshd.guessing", "dataset: edges");
+        assert_ne!(burst, BURST);
+        assert!(
+            Definition::read(&burst)
+                .unwrap_err()
+                .contains("the table of edges")
+        );
+    }
 
     const BURST: &str = r#"
 title: Guessing burst

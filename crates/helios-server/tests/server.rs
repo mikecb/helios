@@ -1832,6 +1832,8 @@ async fn an_agent_asks_through_the_model_context_protocol() {
             "get_attack",
             "replay_rule",
             "propose_detection",
+            "graph_neighbours",
+            "graph_between",
             "list_proposals",
             "get_proposal",
         ]

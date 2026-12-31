@@ -23,6 +23,7 @@ helios-server = { path = "crates/helios-server" }
 helios-agents = { path = "crates/helios-agents" }
 helios-detect = { path = "crates/helios-detect" }
 helios-derive = { path = "crates/helios-derive" }
+helios-graph = { path = "crates/helios-graph" }
 
 aho-corasick = "1"
 anyhow = "1"

@@ -7,7 +7,9 @@
 //! ```
 //!
 //! A case is records as they would arrive and what the derivation is to
-//! make of them once every window has closed. The records are read and
+//! make of them once every window has closed. For an interaction that is
+//! rows of the table of edges, by that table's columns: `subject`,
+//! `object`, `outcome`, `count`. The records are read and
 //! mapped as the pack maps, so a case tests the mapping and the derivation
 //! together.
 
@@ -267,7 +269,16 @@ pub fn test(pack: &Pack, derivations: &[PackDerivation]) -> Vec<DerivationResult
                     }
                 };
                 let events = match closed(&made, &derivation.definition.dataset) {
-                    Ok(events) => events,
+                    // Every interaction's rows are in the one table of
+                    // edges: a case is of its own.
+                    Ok(mut events) => {
+                        if derivation.definition.edge.is_some() {
+                            events.retain(|row| {
+                                at(row, "derivation") == Some(Json::from(derivation.name.as_str()))
+                            });
+                        }
+                        events
+                    }
                     Err(why) => {
                         result.failures.push(format!("{:?}: {why}", case.title));
                         continue;

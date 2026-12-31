@@ -102,6 +102,8 @@ pub struct Core {
     pub derivations: Arc<Derivations>,
     /// What is published for the systems beside Helios.
     pub feeds: Arc<crate::feeds::Feeds>,
+    /// The table of edges, in memory.
+    pub graph: crate::graph::Edges,
     pub stats: ServerStats,
     pub time_bounds: TimeBounds,
     pub flush_bytes: usize,
@@ -262,9 +264,13 @@ impl Core {
         .await;
         match made {
             Ok((made, found, lines)) => {
+                let edges = edges_among(&made);
                 if let Err(e) = self.store.append(None, made) {
                     tracing::error!("derived events could not be kept: {e:#}");
                 } else {
+                    for batch in &edges {
+                        self.graph.take(batch);
+                    }
                     self.publish(&lines).await;
                     self.stats
                         .derived_events
@@ -443,7 +449,11 @@ impl Core {
         .await?
         .with_context(|| format!("building rows from log segment {seq}"))?;
         let rows = batches.iter().map(|(_, b)| b.num_rows()).sum();
+        let edges = edges_among(&batches);
         self.store.append(Some(seq), batches)?;
+        for batch in &edges {
+            self.graph.take(batch);
+        }
         // While the gate is held, so before what the derivations hold can
         // be written down: what is lost here by a crash is told of again
         // from the log, and what is told of twice is published once.
@@ -567,6 +577,7 @@ impl Core {
     /// One look, as of `now`.
     pub async fn check_sources(self: &Arc<Self>, now: i64) -> coverage::Checked {
         let found = self.coverage.check(now);
+        self.graph.tidy_if_due(now);
         // What each dataset received in each hour that is over. An hour
         // published before and counted the same since is not a line.
         let hours: Vec<_> = self
@@ -826,6 +837,15 @@ const IDLE_SLACK: Duration = Duration::from_secs(2);
 
 /// How many records are worth a thread of their own.
 const WORTH_A_THREAD: usize = 1024;
+
+/// The batches that are rows of the table of edges, for the graph.
+fn edges_among(batches: &[(String, RecordBatch)]) -> Vec<RecordBatch> {
+    batches
+        .iter()
+        .filter(|(table, _)| table == helios_graph::EDGES)
+        .map(|(_, batch)| batch.clone())
+        .collect()
+}
 
 /// Adds the lines of the `events` feed that a batch of derived events is,
 /// where its derivation is published.

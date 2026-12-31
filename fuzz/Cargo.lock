@@ -1799,6 +1799,7 @@ dependencies = [
  "arrow",
  "chrono",
  "helios-detect",
+ "helios-graph",
  "helios-map",
  "helios-ocsf",
  "helios-parse",
@@ -1839,6 +1840,7 @@ dependencies = [
  "crc32fast",
  "helios-derive",
  "helios-detect",
+ "helios-graph",
  "helios-ingest",
  "helios-map",
  "helios-ocsf",
@@ -1850,6 +1852,16 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "helios-graph"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "chrono",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

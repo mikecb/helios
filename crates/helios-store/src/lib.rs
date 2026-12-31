@@ -48,6 +48,7 @@ pub const RECORDS: &str = "records";
 pub const RESERVED: &[&str] = &[
     RECORDS,
     SIGNALS,
+    EDGES,
     "events",
     "coverage",
     "sources",
@@ -57,6 +58,8 @@ pub const RESERVED: &[&str] = &[
 
 /// The table of what detections found. Helios fills it; no dataset does.
 pub const SIGNALS: &str = "signals";
+/// The table of edges: who did what to what (DESIGN 7.1).
+pub const EDGES: &str = "edges";
 
 /// The table property naming the dataset a table of events holds.
 pub const DATASET_PROPERTY: &str = "helios.dataset";
@@ -317,6 +320,11 @@ impl Store {
     /// way, that holds no dataset: it is not among the events.
     pub async fn ensure_signals(&self, fields: &Fields) -> Result<SchemaRef> {
         self.ensure(SIGNALS, None, fields, HashMap::new()).await
+    }
+
+    /// Makes the table of edges, likewise: a table that holds no dataset.
+    pub async fn ensure_edges(&self, fields: &Fields) -> Result<SchemaRef> {
+        self.ensure(EDGES, None, fields, HashMap::new()).await
     }
 
     async fn ensure(

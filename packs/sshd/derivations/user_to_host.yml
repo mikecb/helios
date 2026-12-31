@@ -1,0 +1,26 @@
+title: An account was logged in to on a host over SSH, or tried
+description: >
+  Every login sshd reports is an edge from the account named to the host,
+  with whether it worked. The account is the name sshd was given and
+  nothing more: `root` on one host and `root` on another are one entity
+  here until Helios is told which accounts are whose (DESIGN 5.3), and a
+  name that exists on no host is an entity all the same, since being tried
+  is what it did.
+kind: interaction
+reads: sshd
+where:
+  login:
+    class_uid: 3002
+    activity_id: 1
+  condition: login
+subject:
+  kind: user
+  is: user.name
+predicate: authenticated_to
+object:
+  kind: host
+  is: dst_endpoint.hostname
+outcome:
+  of: status_id
+  succeeded: [1]
+  failed: [2]

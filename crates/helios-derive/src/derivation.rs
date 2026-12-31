@@ -15,7 +15,7 @@ use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 
 use crate::aggregate::{Counts, Measured, Seen, State, Telling};
-use crate::define::{Definition, Kind, Measure};
+use crate::define::{Definition, Edge, Kind, Measure, OBJECT, OUTCOME, SUBJECT};
 use crate::ordered::Role;
 use crate::read;
 
@@ -78,7 +78,9 @@ pub struct Derivation {
     pub level: u32,
     /// What its author should know and nothing refused.
     pub warnings: Vec<String>,
-    mapping: Mapping,
+    /// The program that writes its events. An interaction has none: what
+    /// it makes is rows of the table of edges, which Helios writes.
+    mapping: Option<Mapping>,
     columns: Columns,
     schema: SchemaRef,
     inputs: Vec<Input>,
@@ -243,6 +245,19 @@ impl Derivation {
             });
         }
 
+        if definition.edge.is_some() {
+            return Ok(Derivation {
+                name: name.to_string(),
+                version: version(source),
+                definition,
+                level,
+                warnings: Vec::new(),
+                mapping: None,
+                columns: Columns::default(),
+                schema: Arc::new(Schema::new(helios_graph::fields())),
+                inputs,
+            });
+        }
         let mapping =
             Mapping::compile(&definition.emit, ocsf).map_err(|why| format!("emit: {why}"))?;
         let schema = mapping.schema();
@@ -275,7 +290,7 @@ impl Derivation {
             definition,
             level,
             warnings,
-            mapping,
+            mapping: Some(mapping),
             columns,
             schema,
             inputs,
@@ -437,11 +452,14 @@ impl Derivation {
                 state.counts.without_key += 1;
                 continue;
             };
-            let Some(key) = key
-                .iter()
-                .map(|part| part[at].clone())
-                .collect::<Option<Vec<_>>>()
-            else {
+            let key = match &self.definition.edge {
+                None => key
+                    .iter()
+                    .map(|part| part[at].clone())
+                    .collect::<Option<Vec<_>>>(),
+                Some(edge) => self.ends(edge, key.iter().map(|part| part[at].as_deref())),
+            };
+            let Some(key) = key else {
                 state.counts.without_key += 1;
                 continue;
             };
@@ -470,7 +488,9 @@ impl Derivation {
                 source,
             };
             match self.definition.kind {
-                Kind::Aggregate => tellings.extend(state.add(&self.definition, seen)),
+                Kind::Aggregate | Kind::Interaction => {
+                    tellings.extend(state.add(&self.definition, seen))
+                }
                 _ if self.definition.is_rate() => {
                     state.rates.add(&self.definition, &mut state.counts, seen)
                 }
@@ -486,7 +506,7 @@ impl Derivation {
     /// Returns what is to be told of.
     pub fn close(&self, state: &mut State, now: i64) -> Vec<Telling> {
         match self.definition.kind {
-            Kind::Aggregate => state.close(&self.definition, now),
+            Kind::Aggregate | Kind::Interaction => state.close(&self.definition, now),
             _ if self.definition.is_rate() => {
                 state.rates.close(&self.definition, &mut state.counts, now)
             }
@@ -494,6 +514,81 @@ impl Derivation {
                 .ordered
                 .advance(&self.definition, &mut state.counts, now),
         }
+    }
+
+    /// The key of an event an interaction takes: the entities at its two
+    /// ends by the names they are known by, and how it went. `None` where
+    /// either end names nothing. `parts` are in the order of the key's.
+    fn ends<'a>(
+        &self,
+        edge: &Edge,
+        parts: impl Iterator<Item = Option<&'a str>>,
+    ) -> Option<Vec<String>> {
+        let named = |kind, value: Option<&str>| {
+            helios_graph::Entity::new(kind, value?).map(|entity| entity.name)
+        };
+        self.definition
+            .key
+            .keys()
+            .zip(parts)
+            .map(|(part, value)| match part.as_str() {
+                SUBJECT => named(edge.subject, value),
+                OBJECT => named(edge.object, value),
+                _ => Some(edge.outcome(value).as_str().to_string()),
+            })
+            .collect()
+    }
+
+    /// Writes an interaction's groups as rows of the table of edges.
+    fn tell_edges(
+        &self,
+        edge: &Edge,
+        tellings: &[Telling],
+        counts: &mut Counts,
+    ) -> Result<Option<RecordBatch>, String> {
+        let definition = &self.definition;
+        let reads = serde_json::to_string(&definition.reads.all()).map_err(|e| e.to_string())?;
+        let mut rows = Vec::with_capacity(tellings.len());
+        for telling in tellings {
+            let group = &telling.group;
+            let part = |name: &str| {
+                let at = definition.key.keys().position(|part| part == name)?;
+                group.key.get(at).map(String::as_str)
+            };
+            let end = |kind, name: &str| helios_graph::Entity::new(kind, part(name)?);
+            counts.made += 1;
+            let (Some(subject), Some(object)) =
+                (end(edge.subject, SUBJECT), end(edge.object, OBJECT))
+            else {
+                counts.failed += 1;
+                continue;
+            };
+            let outcome = match part(OUTCOME) {
+                Some(word) => {
+                    helios_graph::Outcome::named(word).unwrap_or(helios_graph::Outcome::Unknown)
+                }
+                None => edge.outcome(None),
+            };
+            rows.push(helios_graph::Row {
+                time: group.window,
+                within: definition.within.0,
+                subject,
+                predicate: edge.predicate,
+                object,
+                outcome,
+                count: group.count,
+                first: group.first,
+                last: group.last,
+                derivation: self.name.clone(),
+                version: self.version.clone(),
+                reads: reads.clone(),
+                uid: self.id(&group.key, group.window),
+            });
+        }
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        helios_graph::batch(&rows).map(Some)
     }
 
     /// The id of a group's event, the same however often it is told of.
@@ -632,6 +727,9 @@ impl Derivation {
         if tellings.is_empty() {
             return Ok(None);
         }
+        if let Some(edge) = &self.definition.edge {
+            return self.tell_edges(edge, tellings, counts);
+        }
         // On a thread with the stack a mapping is given: the program is
         // one, and VRL frees what a program built by recursion.
         std::thread::scope(|scope| {
@@ -651,7 +749,10 @@ impl Derivation {
         counts: &mut Counts,
     ) -> Result<Option<RecordBatch>, String> {
         let definition = &self.definition;
-        let mut mapper = Mapper::new(&self.mapping, &self.columns, bounds);
+        let Some(mapping) = &self.mapping else {
+            return Err("it has no program to write events with".to_string());
+        };
+        let mut mapper = Mapper::new(mapping, &self.columns, bounds);
         for telling in tellings {
             let group = &telling.group;
             let fields = self.group(telling);
