@@ -137,8 +137,12 @@ fn tried(args: &Try) -> Result<helios_map::Trial> {
     // The pack's rules, each over its own cases as these mappings make
     // them: a mapping that moves a field a rule reads shows here.
     let kept = helios_detect::pack::load(&pack).map_err(|why| anyhow!(why))?;
+    // What its derivations make is there for its rules to be for, and for
+    // its attacks to be caught in.
+    let derived = helios_derive::pack::load(&pack).map_err(|why| anyhow!(why))?;
+    let made = helios_derive::rules::Derived::of(&pack, &derived);
     // And its planted attacks: which of them its rules still catch.
-    let planted = helios_detect::attack::load(&pack).map_err(|why| anyhow!(why))?;
+    let planted = made.attacks(&pack).map_err(|why| anyhow!(why))?;
     trial.attacks = helios_detect::attack::test(&kept, &planted)
         .into_iter()
         .map(|result| helios_map::TriedAttack {
@@ -148,7 +152,6 @@ fn tried(args: &Try) -> Result<helios_map::Trial> {
         })
         .collect();
     // And its derivations, each over its own cases likewise.
-    let derived = helios_derive::pack::load(&pack).map_err(|why| anyhow!(why))?;
     trial.derivations = helios_derive::pack::test(&pack, &derived)
         .into_iter()
         .map(|result| helios_map::TriedDerivation {
@@ -161,7 +164,8 @@ fn tried(args: &Try) -> Result<helios_map::Trial> {
             failures: result.failures,
         })
         .collect();
-    trial.rules = helios_detect::pack::test(&pack, &kept)
+    trial.rules = made
+        .test(&pack, &kept)
         .into_iter()
         .map(|result| helios_map::TriedRule {
             name: std::path::Path::new(&result.file)
@@ -247,7 +251,9 @@ fn test(args: Test) -> Result<()> {
         if !kept.is_empty() {
             println!("  rules: {}", kept.len());
         }
-        for result in helios_detect::pack::test(&pack, &kept) {
+        let derived = helios_derive::pack::load(&pack).map_err(|why| anyhow!(why))?;
+        let made = helios_derive::rules::Derived::of(&pack, &derived);
+        for result in made.test(&pack, &kept) {
             rules += 1;
             let verdict = if result.passed() { "ok" } else { "FAILED" };
             let on: Vec<&str> = result.runs_on.iter().map(|(name, _)| &name[..]).collect();
@@ -269,7 +275,6 @@ fn test(args: Test) -> Result<()> {
                 rules_failed += 1;
             }
         }
-        let derived = helios_derive::pack::load(&pack).map_err(|why| anyhow!(why))?;
         if !derived.is_empty() {
             println!("  derivations: {}", derived.len());
         }
@@ -293,7 +298,7 @@ fn test(args: Test) -> Result<()> {
                 derivations_failed += 1;
             }
         }
-        let planted = helios_detect::attack::load(&pack).map_err(|why| anyhow!(why))?;
+        let planted = made.attacks(&pack).map_err(|why| anyhow!(why))?;
         if !planted.is_empty() {
             println!("  planted attacks: {}", planted.len());
         }

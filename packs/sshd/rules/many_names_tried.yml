@@ -1,0 +1,22 @@
+title: One address tried many user names over SSH
+id: 6f0c2c0e-6f5b-4a7e-9d58-2b1f6d7c9a41
+status: test
+description: >
+  One address failed to log in under five names or more within ten minutes.
+  No one of those failures is worth a look: a host on the internet logs
+  thousands a day. This is a rule on the event they add up to, which the
+  derivation names_tried makes, and it fires once for each such event, when
+  it is first told of.
+tags:
+  - attack.credential_access
+  - attack.t1110.003
+logsource:
+  product: helios
+  service: sshd.names_tried
+detection:
+  first_told:
+    helios.revision: 1
+  condition: first_told
+falsepositives:
+  - A scanner of your own, or a script with a list of accounts and a wrong key
+level: medium

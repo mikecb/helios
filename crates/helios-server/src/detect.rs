@@ -223,6 +223,8 @@ struct State {
     replays: BTreeMap<String, Vec<Replayed>>,
     known: Vec<Known>,
     planted: Vec<Planted>,
+    /// The datasets there are to run on, as rules are compiled for them.
+    places: Vec<(String, helios_detect::Dataset)>,
 }
 
 pub struct Detections {
@@ -253,6 +255,7 @@ impl Detections {
                 replays: kept.replays,
                 known: Vec::new(),
                 planted: Vec::new(),
+                places: Vec::new(),
             }),
             running: RwLock::default(),
             counts: Mutex::default(),
@@ -265,7 +268,14 @@ impl Detections {
     }
 
     /// Goes by these rules, attacks and datasets from now on.
-    pub fn take_up(&self, rules: &[KeptRule], attacks: &[KeptAttack], routes: &Routes) {
+    pub fn take_up(
+        &self,
+        rules: &[KeptRule],
+        attacks: &[KeptAttack],
+        routes: &Routes,
+        derived: &[crate::derive::Place],
+    ) {
+        let places = places(routes, derived);
         let mut counts = self.counts.lock().unwrap();
         let mut known = Vec::new();
         for kept in rules {
@@ -276,13 +286,13 @@ impl Detections {
             let id = format!("{}/{stem}", kept.pack);
             let detection = Detection::of(id.clone(), &kept.rule.source, &kept.rule.rule);
             let (mut runs_on, mut cannot) = (Vec::new(), Vec::new());
-            for target in &routes.targets {
-                if !helios_detect::is_for(&kept.rule.rule, &target.sigma) {
+            for (dataset, described) in &places {
+                if !helios_detect::is_for(&kept.rule.rule, described) {
                     continue;
                 }
-                match Matcher::new(target.sigma.clone()).add(&kept.rule.rule) {
-                    Ok(_) => runs_on.push(target.dataset.clone()),
-                    Err(why) => cannot.push((target.dataset.clone(), why)),
+                match Matcher::new(described.clone()).add(&kept.rule.rule) {
+                    Ok(_) => runs_on.push(dataset.clone()),
+                    Err(why) => cannot.push((dataset.clone(), why)),
                 }
             }
             known.push(Known {
@@ -328,8 +338,9 @@ impl Detections {
                 );
             }
         }
-        let running = compile(&known, &state.decided, routes);
+        let running = compile(&known, &state.decided, &places);
         state.known = known;
+        state.places = places;
         *self.running.write().unwrap() = Arc::new(running);
     }
 
@@ -401,6 +412,7 @@ impl Detections {
                         .attack
                         .events
                         .iter()
+                        .filter(|part| !part.derived)
                         .map(|part| part.dataset.clone())
                         .collect(),
                     records: one.attack.records(),
@@ -448,7 +460,6 @@ impl Detections {
     /// disk before this returns, and runs or stops with the next events.
     pub fn decide(
         &self,
-        routes: &Routes,
         id: &str,
         enable: bool,
         by: &str,
@@ -494,7 +505,7 @@ impl Detections {
             );
             self.save(&next, &state.replays).map_err(Refused::Failed)?;
             state.decided = next;
-            let running = compile(&state.known, &state.decided, routes);
+            let running = compile(&state.known, &state.decided, &state.places);
             *self.running.write().unwrap() = Arc::new(running);
         }
         self.list()
@@ -568,14 +579,34 @@ fn is_on(decided: &Option<Decided>, detection: &Detection) -> bool {
 }
 
 /// The detections that are on, compiled for each dataset they run on.
-fn compile(known: &[Known], decided: &BTreeMap<String, Decided>, routes: &Routes) -> Running {
+/// Every dataset a rule may run on, as rules are compiled against it:
+/// those with a mapping, and those a derivation makes.
+fn places(
+    routes: &Routes,
+    derived: &[crate::derive::Place],
+) -> Vec<(String, helios_detect::Dataset)> {
+    let mapped = routes
+        .targets
+        .iter()
+        .map(|target| (target.dataset.clone(), target.sigma.clone()));
+    let made = derived
+        .iter()
+        .map(|place| (place.dataset.clone(), place.described.clone()));
+    mapped.chain(made).collect()
+}
+
+fn compile(
+    known: &[Known],
+    decided: &BTreeMap<String, Decided>,
+    places: &[(String, helios_detect::Dataset)],
+) -> Running {
     let mut sets = HashMap::new();
-    for target in &routes.targets {
-        let mut matcher = Matcher::new(target.sigma.clone());
+    for (dataset, described) in places {
+        let mut matcher = Matcher::new(described.clone());
         let mut detections = Vec::new();
         for one in known {
             if !is_on(&decided.get(&one.detection.id).cloned(), &one.detection)
-                || !one.runs_on.contains(&target.dataset)
+                || !one.runs_on.contains(dataset)
             {
                 continue;
             }
@@ -585,16 +616,16 @@ fn compile(known: &[Known], decided: &BTreeMap<String, Decided>, routes: &Routes
                 Ok(_) => detections.push((one.detection.clone(), one.signals.clone())),
                 Err(why) => tracing::error!(
                     detection = one.detection.id,
-                    dataset = target.dataset,
+                    dataset = dataset,
                     "this detection is on and cannot run with the others: {why}"
                 ),
             }
         }
         if !detections.is_empty() {
             sets.insert(
-                target.dataset.clone(),
+                dataset.clone(),
                 Arc::new(Set {
-                    dataset: target.dataset.clone(),
+                    dataset: dataset.clone(),
                     matcher,
                     detections,
                 }),

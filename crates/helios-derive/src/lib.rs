@@ -7,7 +7,7 @@
 //! dataset of their own, which rules, people and other derivations read as
 //! they read any other.
 //!
-//! So far one operator of the six: the aggregate.
+//! So far: the aggregate, the span, and what appears and what goes silent.
 
 pub mod aggregate;
 pub mod define;
@@ -16,6 +16,7 @@ pub mod engine;
 pub mod ordered;
 pub mod pack;
 mod read;
+pub mod rules;
 
 pub use aggregate::Counts;
 pub use define::{Change, Definition, Kind, Span};

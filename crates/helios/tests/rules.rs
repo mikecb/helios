@@ -25,7 +25,15 @@ fn pack_test_runs_a_pack_s_rules_over_their_cases() {
         .unwrap();
     let (out, err) = text(&output);
     assert!(output.status.success(), "{out}{err}");
-    assert!(out.contains("  rules: 2\n"), "{out}");
+    assert!(out.contains("  rules: 3\n"), "{out}");
+    // One of them on what a derivation makes of several records.
+    assert!(
+        out.contains(
+            "    ok  many_names_tried.yml: One address tried many user names over SSH \
+             (sshd.names_tried, 3 cases)"
+        ),
+        "{out}"
+    );
     assert!(
         out.contains(
             "    ok  root_login_accepted.yml: A login as root over SSH was accepted (sshd, 6 cases)"
@@ -51,7 +59,7 @@ fn pack_test_runs_a_pack_s_rules_over_their_cases() {
         "{out}"
     );
     assert!(
-        out.ends_with("15 samples, 2 rules, 4 derivations and 3 planted attacks passed\n"),
+        out.ends_with("15 samples, 3 rules, 4 derivations and 3 planted attacks passed\n"),
         "{out}"
     );
 }

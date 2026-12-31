@@ -227,7 +227,14 @@ async fn a_detection_is_proposed_tried_replayed_accepted_and_turned_on() {
         .iter()
         .map(|one| one["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["sshd/root_login_accepted", "sshd/too_many_attempts"]);
+    assert_eq!(
+        ids,
+        [
+            "sshd/many_names_tried",
+            "sshd/root_login_accepted",
+            "sshd/too_many_attempts"
+        ]
+    );
     assert_eq!(listed["detections"][0]["on"], false);
     assert_eq!(listed["datasets_no_detection_is_on_for"], json!(["sshd"]));
     let (one, failed) = client
@@ -575,13 +582,17 @@ async fn a_proposed_mapping_keeps_its_pack_s_rules_and_says_which_it_would_break
     assert_eq!(same["state"], "waiting", "{same}");
     assert_eq!(same["tier"], "adds", "{same}");
     let rules = same["trial"]["rules"].as_array().unwrap();
-    assert_eq!(rules.len(), 2);
+    assert_eq!(rules.len(), 3);
     assert!(
         rules.iter().all(|rule| rule["failures"] == json!([])),
         "{rules:?}"
     );
-    assert_eq!(rules[0]["name"], "root_login_accepted");
-    assert_eq!(rules[0]["runs_on"], json!(["sshd"]));
+    // One of them is on what a derivation makes, and is tried with the
+    // proposed mapping as the others are.
+    assert_eq!(rules[0]["name"], "many_names_tried");
+    assert_eq!(rules[0]["runs_on"], json!(["sshd.names_tried"]));
+    assert_eq!(rules[1]["name"], "root_login_accepted");
+    assert_eq!(rules[1]["runs_on"], json!(["sshd"]));
 
     // Accepted, the pack that takes the old one's place has its rules and
     // what it says of the dataset for rules; and the detection is still on.
@@ -810,7 +821,7 @@ async fn what_would_lose_a_planted_attack_is_refused_before_a_person_sees_it() {
     );
     assert!(
         shown.ends_with(
-            "4 planted attacks: 2 caught by a detection that is on, 0 that one could catch \
+            "4 planted attacks: 2 caught by a detection that is on, 1 that one could catch \
              and none does\n"
         ),
         "{shown}"

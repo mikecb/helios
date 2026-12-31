@@ -254,16 +254,15 @@ pub fn load_packs(dir: &Path) -> Result<Packs> {
     for pack in packs {
         let derived = helios_derive::pack::load(&pack)
             .map_err(|why| anyhow!("the derivations of the pack {}: {why}", pack.name))?;
-        derivations.extend(
-            derived
-                .into_iter()
-                .map(|derivation| crate::derive::KeptDerivation {
-                    pack: pack.name.clone(),
-                    ocsf: pack.ocsf.clone(),
-                    derivation,
-                }),
-        );
-        let planted = helios_detect::attack::load(&pack)
+        derivations.extend(derived.iter().cloned().map(|derivation| {
+            crate::derive::KeptDerivation {
+                pack: pack.name.clone(),
+                ocsf: pack.ocsf.clone(),
+                derivation,
+            }
+        }));
+        let planted = helios_derive::rules::Derived::of(&pack, &derived)
+            .attacks(&pack)
             .map_err(|why| anyhow!("the planted attacks of the pack {}: {why}", pack.name))?;
         attacks.extend(planted.into_iter().map(|attack| KeptAttack {
             pack: pack.name.clone(),

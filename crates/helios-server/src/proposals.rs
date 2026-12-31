@@ -1429,17 +1429,9 @@ async fn turn_on(
         .map_err(|e| format!("{e:#}"))?;
     // Between two segments, as any turning on is.
     let _held = api.core.gate.lock().await;
-    let routes = api.core.routes.read().unwrap().clone();
     let note = format!("the proposal {}", proposal.id);
     detections
-        .decide(
-            &routes,
-            &detection.id,
-            true,
-            by,
-            &note,
-            helios_types::now_micros(),
-        )
+        .decide(&detection.id, true, by, &note, helios_types::now_micros())
         .map(|_| ())
         .map_err(|refused| match refused {
             crate::detect::Refused::Unknown => "the packs hold no such rule".to_string(),

@@ -358,6 +358,52 @@ that fires on everything passes the first kind alone, and one that fires on
 nothing the second. A case names its `dataset` where the rule runs on several of
 the pack's, and its `format` where that is not the dataset's.
 
+### A rule on what a derivation makes
+
+What a [derivation](#derivations) makes is a dataset, and a rule is written on
+it as on any other: for the product `helios`, with the dataset as its service,
+in OCSF's names.
+
+```yaml
+title: One address tried many user names over SSH
+logsource:
+  product: helios
+  service: sshd.names_tried
+detection:
+  first_told:
+    helios.revision: 1
+  condition: first_told
+level: medium
+```
+
+A derived event is what several records come to, so a case of such a rule
+gives `records` in place of `record`, and the rule fires on the case if it
+fires on anything they make:
+
+```json
+[
+  {
+    "name": "six names from one address in six minutes",
+    "records": [
+      { "record": "<38>Dec 31 04:10:00 web-1 sshd[910]: Failed password for invalid user admin from 198.51.100.44 port 5100 ssh2" },
+      { "record": "<38>Dec 31 04:11:00 web-1 sshd[911]: Failed password for invalid user test from 198.51.100.44 port 5101 ssh2" }
+    ],
+    "fires": true
+  }
+]
+```
+
+The rule is asked of every telling of an event: of one told of open and again
+when it closes, both. So a rule that should fire once says which it wants:
+`helios.revision: 1` is the first telling, whichever that is, and
+`helios.is_open: false` the last, with everything counted. A rule on what the
+event counts (`count|gte: 20`) may fire on either or both, and says nothing of
+which unless it should.
+
+The derivation has done the counting. A rule on its events says which of them
+matter, and how much: the same event may be nothing from an office's address
+and an incident from anywhere else.
+
 `helios pack test` runs every rule over its cases. To see where a rule from
 somewhere else would run, and where it would read each field:
 
@@ -720,7 +766,9 @@ and asks of every rule whether it would have been seen. It is a file under
 
 Each record is read and mapped as it would be, so an attack tests the mapping
 and the rules together, and goes on testing them when either changes. A rule
-catches an attack by firing on any of its records.
+catches an attack by firing on any of its records, or on any event the pack's
+derivations make of them: a list of names tried one login at a time is no one
+record, and is caught by the rule on the event the failures add up to.
 
 ```bash
 helios pack test packs/sshd
@@ -738,10 +786,12 @@ helios pack test packs/sshd
   attack first, when a thing has happened; the rule can follow.
 - **A rule named in `caught_by` that does not fire is a failure**, of
   `helios pack test` and of any proposal that would cause it.
-- **Some attacks cannot be caught by a rule on one event.** A slow one, or one
-  that is two people's ordinary acts fitting together, is in the pack all the
-  same, with `out_of_reach` saying what it waits for. The corpus is how it is
-  known when something can catch it.
+- **Some attacks cannot be caught by a rule on one event,** nor on anything a
+  derivation here makes. A slow one, or one that is two people's ordinary acts
+  fitting together, is in the pack all the same, with `out_of_reach` saying
+  what it waits for. The corpus is how it is known when something can catch
+  it: `names_guessed_one_at_a_time` was out of reach until there were derived
+  events, and is now caught.
 - **Write what was done, not what a rule looks for.** An attack written from
   its rule tests nothing. Take the records from the case where there was one.
 

@@ -658,8 +658,10 @@ them:
 caught  sshd/root_password_guessed                       Passwords were guessed for root until one was right
         caught by sshd/root_login_accepted
         and would be by sshd/too_many_attempts, which is off
-beyond  sshd/names_guessed_one_at_a_time                 One address tried a list of user names, one login each
-        out of reach: Each record is one failed login for a name that does not exist, …
+UNSEEN  sshd/names_guessed_one_at_a_time                 One address tried a list of user names, one login each
+        would be caught by sshd/many_names_tried, which is off
+beyond  sshd/key_used_from_a_new_address                 A person's key was used from somewhere they had never been
+        out of reach: The login is like every other login of this user. …
 ```
 
 `caught` is by a detection that is on. `UNSEEN` is an attack a rule there is
@@ -673,11 +675,12 @@ attack would no longer, or where an attack that some detection that is on sees
 would be seen by none. A rule may be narrowed as far as it still catches what
 was planted, and no further without a person changing the pack by hand.
 
-The six that come with the packs are small and made up. Three of them are
-marked as beyond a rule on one event: a list of names tried one login at a
-time, a stolen key used once from a new address, and two people whose ordinary
-calls on one bucket fit together across a weekend. Nothing here catches those
-yet, and the list says so.
+The six that come with the packs are small and made up. A list of names tried
+one login at a time is no one record, and is caught by a rule on the event its
+failures add up to ([derived events](#derived-events)). Two are marked as
+beyond anything here: a stolen key used once from a new address, and two
+people whose ordinary calls on one bucket fit together across a weekend.
+Nothing catches those yet, and the list says so.
 
 ### Derived events
 
@@ -735,7 +738,9 @@ What to know about it:
 ### What it does not do yet
 
 - A replay is of one detection, takes ten minutes at most, and is not kept
-  beyond its counts. It cannot yet be run over a derivation.
+  beyond its counts. A rule on a derived dataset replays over the events
+  that were derived; a derivation itself cannot yet be run again over what is
+  stored.
 - Nothing weighs a replay but the one count that lets a new rule be turned on
   unseen. A person reads it and decides.
 - A proposed detection is one Sigma rule for one dataset, in the pack that

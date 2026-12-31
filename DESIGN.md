@@ -483,8 +483,18 @@ as it is written; what follows is what was decided in building it.
 
 - **A derivation's events are a dataset.** It names one, no other may write to it,
   and its table is made as a mapped dataset's is, from the columns its `emit`
-  writes. It is queried, read by other derivations and, when rules can name it,
-  watched, by the means anything else is.
+  writes. It is queried, read by other derivations and watched by rules, by the
+  means anything else is.
+- **A rule on a derived dataset is asked of every telling.** It is a native rule
+  (the product `helios`, the dataset as its service), compiled with the others
+  into that dataset's matcher and run on each batch the engine makes, and on the
+  table when it is replayed. An event told of open and then closed is two
+  tellings, and a rule that matches both fires twice; one that should fire once
+  says `helios.revision: 1`. Keeping, for every rule and every open event, whether
+  it has fired would make a rule something that holds state, and alerts (step 5)
+  gather signals by what they are about in any case. A rule's cases for such a
+  dataset are records, as a derivation's are, and a planted attack is caught by a
+  rule that fires on what its records come to.
 - **`where` is a Sigma detection, in the events' column names.** Not VRL: a
   condition is asked of every event of a dataset, and Sigma's are compiled into the
   one matcher that asks all of a dataset's rules at once (9.1), over columns, where
@@ -1457,7 +1467,10 @@ attack: what proposals are judged by is not theirs to propose.
 The slow and the collusive scenarios are in the corpus from the start, as the
 last point above asks, though nothing yet can catch them: each says what it
 waits for (`out_of_reach`), and is listed as beyond a rule on one event. That
-is the corpus doing its other job, which is to say what is not seen.
+is the corpus doing its other job, which is to say what is not seen. The first
+of them to come within reach was the list of names tried one login at a time:
+with derived events (6.6) a rule on the count catches it, and its
+`out_of_reach` became a `caught_by`.
 
 There is no tuning agent yet (step 5), and so no tuning proposal to judge:
 what is judged is what there is, a rule put in another's place and a changed
@@ -1857,9 +1870,9 @@ Licence: MIT, as the siblings.
    *In progress. Built: derivations in packs with the records that test them, the
    aggregate, the span, and what appears and what goes silent; the engine that
    runs derivations on the way in and at any depth, their state kept across a
-   restart, and their events in tables of their own (6.6). Next: rules on derived
-   events and Sigma's correlations; deriving again over what is stored; sequences
-   and fusion; deviations; the feeds.*
+   restart, and their events in tables of their own; rules on what derivations
+   make (6.6). Next: Sigma's correlations; deriving again over what is stored;
+   sequences and fusion; deviations; the feeds.*
 5. **Entities and the graph.** Bindings, Nomos's `catalog` and `structure`,
    interactions, edge summaries, first-seen and neighbourhood queries. Counting
    baselines. Alerts and cases. The triage and tuning agents. Referrals to Horae.
@@ -1965,6 +1978,7 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Who may change the corpus | People, by hand. No tool writes an attack, and a proposed pack carries the attacks of the pack it replaces (12.4) | 2026-12-31 |
 | When a derived event happened, to what reads it | When it became final. A reader of sessions counts one when it ends, and need not wait as long as a session can last (6.6) | 2026-12-31 |
 | Spans and order | Events for a span wait `wait` and are taken in the order they happened, so the same records give the same spans however they arrive. A span is told of that much later than it began (6.6) | 2026-12-31 |
+| Rules on derived events | Asked of every telling, with no memory of having fired: a rule that should fire once names the telling (6.6) | 2026-12-31 |
 | A derivation's conditions | Sigma's, in the events' column names, compiled into the matcher rules use. Its `emit` is VRL. One language for both was the plan; asking a condition of every event a column at a time, and reading Sigma's correlations, were worth two (6.6) | 2026-12-31 |
 | An aggregate's windows | Tumbling, on multiples of their length. Order of arrival then does not matter, and a burst across an edge is split in two. Sliding windows come with the kinds that need order anyway (6.6) | 2026-12-31 |
 | When a window closes | When the newest record received is its wait past its end, or the wall clock is where nothing arrives. Lateness is judged by each event's own time received, so a replay at any speed gives the same events (6.6) | 2026-12-31 |

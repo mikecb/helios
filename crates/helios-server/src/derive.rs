@@ -238,7 +238,7 @@ impl Derivations {
         events: &[(&str, &[RecordBatch])],
         clock: Option<i64>,
         bounds: TimeBounds,
-    ) -> Vec<(String, RecordBatch)> {
+    ) -> Vec<Told> {
         let mut inner = self.inner.lock().unwrap();
         let inner = &mut *inner;
         let mut made = Vec::new();
@@ -255,11 +255,35 @@ impl Derivations {
     }
 
     /// Closes the windows that are over by `now`.
-    pub fn close(&self, now: i64, bounds: TimeBounds) -> Vec<(String, RecordBatch)> {
+    pub fn close(&self, now: i64, bounds: TimeBounds) -> Vec<Told> {
         let mut inner = self.inner.lock().unwrap();
         let inner = &mut *inner;
         let made = inner.engine.close(now, bounds);
         conformed(&inner.tables, made)
+    }
+
+    /// The datasets the derivations make, for rules to be written on. Each
+    /// is described with its table's columns, which are those the
+    /// derivation fills and any an older telling of it did.
+    pub fn places(&self) -> Vec<Place> {
+        let inner = self.inner.lock().unwrap();
+        let mut places: Vec<Place> = inner
+            .engine
+            .running()
+            .iter()
+            .filter_map(|running| {
+                let mut described = running.derivation.readable().described;
+                let (table, schema) = inner.tables.get(&described.name)?;
+                described.columns = schema.fields().clone();
+                Some(Place {
+                    dataset: described.name.clone(),
+                    table: table.clone(),
+                    described,
+                })
+            })
+            .collect();
+        places.sort_by(|a, b| a.dataset.cmp(&b.dataset));
+        places
     }
 
     /// What is held now, to be written once the tables hold what it rests
@@ -372,17 +396,36 @@ impl Derivations {
 
 /// Each batch in the columns of the table it is for. One that cannot be
 /// put so is left out and said: what it was made from is still kept.
+/// Events a derivation made, in their table's columns.
+pub struct Told {
+    pub dataset: String,
+    pub table: String,
+    pub batch: RecordBatch,
+}
+
+/// A dataset a derivation makes, as rules are compiled against it.
+#[derive(Clone)]
+pub struct Place {
+    pub dataset: String,
+    pub table: String,
+    pub described: helios_detect::Dataset,
+}
+
 fn conformed(
     tables: &HashMap<String, (String, SchemaRef)>,
     made: Vec<helios_derive::Made>,
-) -> Vec<(String, RecordBatch)> {
+) -> Vec<Told> {
     let mut out = Vec::new();
     for made in made {
         let Some((table, schema)) = tables.get(&made.dataset) else {
             continue;
         };
         match conform(made.batch.schema().fields(), made.batch.columns(), schema) {
-            Ok(batch) => out.push((table.clone(), batch)),
+            Ok(batch) => out.push(Told {
+                dataset: made.dataset,
+                table: table.clone(),
+                batch,
+            }),
             Err(e) => tracing::error!(
                 dataset = made.dataset,
                 "derived events could not be put in their table's columns: {e:#}"
