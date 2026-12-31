@@ -7,7 +7,9 @@
 //! dataset of their own, which rules, people and other derivations read as
 //! they read any other.
 //!
-//! Every kind of DESIGN 6.1 but the interaction, which is the graph's.
+//! Every kind of DESIGN 6.1. Two make rows of a table Helios keeps and not
+//! events: the interaction, whose rows are the graph's edges (DESIGN 7.1),
+//! and the binding, whose rows are what names meant (DESIGN 5.3).
 
 pub mod aggregate;
 pub mod define;

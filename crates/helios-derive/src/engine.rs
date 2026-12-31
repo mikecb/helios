@@ -92,6 +92,9 @@ pub struct Snapshot {
     /// The last log segment whose events are in it.
     pub through: Option<u64>,
     pub derivations: BTreeMap<String, KeptDerivation>,
+    /// What each name means, as the bindings have said.
+    #[serde(default)]
+    pub bindings: helios_graph::Bindings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +110,9 @@ pub struct Engine {
     readers: HashMap<String, Vec<usize>>,
     /// The last log segment whose events have been taken.
     pub through: Option<u64>,
+    /// What each name means, as the bindings have said: every binding
+    /// says into the one, and every interaction asks it.
+    bindings: helios_graph::Bindings,
 }
 
 /// Compiles derivations against the datasets there are to read, each one
@@ -156,8 +162,9 @@ pub fn compile(
                     definition.dataset
                 ),
             ),
-            // Every interaction fills the one table of edges.
-            Ok(definition) if definition.edge.is_some() => waiting.push((source, definition)),
+            // Every interaction fills the one table of edges, and every
+            // binding the one of bindings.
+            Ok(definition) if definition.table().is_some() => waiting.push((source, definition)),
             Ok(definition) => match makes.get(&definition.dataset) {
                 Some(other) => refuse(
                     &mut refused,
@@ -193,8 +200,9 @@ pub fn compile(
             );
             match compiled_one {
                 Ok(derivation) => {
-                    // Edges are not events, and nothing here reads them.
-                    if definition.edge.is_none() {
+                    // Edges and bindings are not events, and nothing here
+                    // reads them.
+                    if definition.table().is_none() {
                         readable.insert(definition.dataset.clone(), derivation.readable());
                     }
                     compiled.push(Arc::new(derivation));
@@ -251,7 +259,13 @@ impl Engine {
                 .collect(),
             readers,
             through: None,
+            bindings: helios_graph::Bindings::default(),
         }
+    }
+
+    /// What each name means, as the bindings have said.
+    pub fn bindings(&self) -> &helios_graph::Bindings {
+        &self.bindings
     }
 
     pub fn running(&self) -> &[Running] {
@@ -281,6 +295,7 @@ impl Engine {
     pub fn close(&mut self, now: i64, bounds: TimeBounds) -> Vec<Made> {
         let mut made = Vec::new();
         let mut queue = Queue::new();
+        self.bindings.forget(now);
         for at in 0..self.running.len() {
             // What a lower level has just closed reaches this one first.
             self.run(&mut queue, bounds, &mut made);
@@ -332,8 +347,51 @@ impl Engine {
                 let tellings = running
                     .derivation
                     .take(&mut running.state, &dataset, &batch);
+                self.bind(at, made);
                 self.tell(at, &tellings, bounds, made, queue);
             }
+        }
+    }
+
+    /// Takes up what a binding's events said: each is a change of what a
+    /// name means, or none, and the changes are rows of the table.
+    fn bind(&mut self, at: usize, made: &mut Vec<Made>) {
+        let running = &mut self.running[at];
+        if running.state.said.is_empty() {
+            return;
+        }
+        let (name, version) = (&running.derivation.name, &running.derivation.version);
+        let mut changes = Vec::new();
+        for said in std::mem::take(&mut running.state.said) {
+            changes.extend(match (&said.means, said.ends) {
+                (means, true) => {
+                    self.bindings
+                        .unbind(&said.name, means.as_ref(), said.time, name, version)
+                }
+                (None, false) => None,
+                (Some(means), false) => self.bindings.bind(
+                    &said.name,
+                    means,
+                    said.time,
+                    said.lasting,
+                    name,
+                    version,
+                    helios_graph::MOST_BOUND,
+                ),
+            });
+        }
+        if changes.is_empty() {
+            return;
+        }
+        match helios_graph::bindings::batch(&changes) {
+            Ok(batch) => {
+                running.state.counts.made += changes.len() as u64;
+                made.push(Made {
+                    dataset: helios_graph::BINDINGS.to_string(),
+                    batch,
+                });
+            }
+            Err(_) => running.state.counts.failed += changes.len() as u64,
         }
     }
 
@@ -359,10 +417,12 @@ impl Engine {
         };
         for told in [Told::Open, Told::Whole, Told::Ended] {
             let tellings = of(told);
-            match running
-                .derivation
-                .tell(&tellings, bounds, &mut running.state.counts)
-            {
+            match running.derivation.tell(
+                &tellings,
+                bounds,
+                &mut running.state.counts,
+                &self.bindings,
+            ) {
                 Ok(None) => {}
                 Ok(Some(batch)) => {
                     if self.readers.contains_key(dataset) {
@@ -382,6 +442,7 @@ impl Engine {
     pub fn keep(&self) -> Snapshot {
         Snapshot {
             through: self.through,
+            bindings: self.bindings.clone(),
             derivations: self
                 .running
                 .iter()
@@ -400,6 +461,7 @@ impl Engine {
     /// begins again with nothing: what it held was counted another way.
     pub fn restore(&mut self, mut snapshot: Snapshot) {
         self.through = snapshot.through;
+        self.bindings = std::mem::take(&mut snapshot.bindings);
         for running in &mut self.running {
             if let Some(kept) = snapshot.derivations.remove(&running.derivation.name)
                 && kept.version == running.derivation.version
@@ -415,6 +477,7 @@ impl Engine {
     /// for each derivation whose text is the same.
     pub fn carry_on_from(&mut self, mut before: Engine) {
         self.through = before.through;
+        self.bindings = std::mem::take(&mut before.bindings);
         for running in &mut self.running {
             if let Some(at) = before
                 .running

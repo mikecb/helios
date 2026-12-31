@@ -245,7 +245,11 @@ impl Derivation {
             });
         }
 
-        if definition.edge.is_some() {
+        if definition.table().is_some() {
+            let fields = match definition.kind {
+                Kind::Binding => helios_graph::bindings::fields(),
+                _ => helios_graph::fields(),
+            };
             return Ok(Derivation {
                 name: name.to_string(),
                 version: version(source),
@@ -254,7 +258,7 @@ impl Derivation {
                 warnings: Vec::new(),
                 mapping: None,
                 columns: Columns::default(),
-                schema: Arc::new(Schema::new(helios_graph::fields())),
+                schema: Arc::new(Schema::new(fields)),
                 inputs,
             });
         }
@@ -452,6 +456,17 @@ impl Derivation {
                 state.counts.without_key += 1;
                 continue;
             };
+            if let Some(binds) = &self.definition.binds {
+                let part = |name: &str| {
+                    let at_part = self.definition.key.keys().position(|part| part == name)?;
+                    key[at_part][at].as_deref()
+                };
+                match said(binds, time, part) {
+                    Some(said) => state.said.push(said),
+                    None => state.counts.without_key += 1,
+                }
+                continue;
+            }
             let key = match &self.definition.edge {
                 None => key
                     .iter()
@@ -506,6 +521,8 @@ impl Derivation {
     /// Returns what is to be told of.
     pub fn close(&self, state: &mut State, now: i64) -> Vec<Telling> {
         match self.definition.kind {
+            // A binding holds nothing to close: what it said is said.
+            Kind::Binding => Vec::new(),
             Kind::Aggregate | Kind::Interaction => state.close(&self.definition, now),
             _ if self.definition.is_rate() => {
                 state.rates.close(&self.definition, &mut state.counts, now)
@@ -539,12 +556,16 @@ impl Derivation {
             .collect()
     }
 
-    /// Writes an interaction's groups as rows of the table of edges.
+    /// Writes an interaction's groups as rows of the table of edges. An
+    /// end that is a name which meant something when the first of its
+    /// events happened is an end of what it meant, and the row says the
+    /// name.
     fn tell_edges(
         &self,
         edge: &Edge,
         tellings: &[Telling],
         counts: &mut Counts,
+        bindings: &helios_graph::Bindings,
     ) -> Result<Option<RecordBatch>, String> {
         let definition = &self.definition;
         let reads = serde_json::to_string(&definition.reads.all()).map_err(|e| e.to_string())?;
@@ -569,6 +590,11 @@ impl Derivation {
                 }
                 None => edge.outcome(None),
             };
+            let meant = |named: helios_graph::Entity| match bindings.resolve(&named, group.first) {
+                Some(meant) => (meant.clone(), Some(named)),
+                None => (named, None),
+            };
+            let ((subject, subject_was), (object, object_was)) = (meant(subject), meant(object));
             rows.push(helios_graph::Row {
                 time: group.window,
                 within: definition.within.0,
@@ -583,6 +609,8 @@ impl Derivation {
                 version: self.version.clone(),
                 reads: reads.clone(),
                 uid: self.id(&group.key, group.window),
+                subject_was,
+                object_was,
             });
         }
         if rows.is_empty() {
@@ -723,12 +751,13 @@ impl Derivation {
         tellings: &[Telling],
         bounds: TimeBounds,
         counts: &mut Counts,
+        bindings: &helios_graph::Bindings,
     ) -> Result<Option<RecordBatch>, String> {
         if tellings.is_empty() {
             return Ok(None);
         }
         if let Some(edge) = &self.definition.edge {
-            return self.tell_edges(edge, tellings, counts);
+            return self.tell_edges(edge, tellings, counts, bindings);
         }
         // On a thread with the stack a mapping is given: the program is
         // one, and VRL frees what a program built by recursion.
@@ -846,6 +875,43 @@ fn object<'a>(of: &'a mut ObjectMap, name: &str) -> &'a mut ObjectMap {
 
 fn instant(micros: i64) -> Value {
     chrono::DateTime::from_timestamp_micros(micros).map_or(Value::Null, Value::Timestamp)
+}
+
+/// What one event of a binding says. `None` where it names nothing, or
+/// begins a meaning and says none.
+fn said<'a>(
+    binds: &crate::define::Binds,
+    time: i64,
+    part: impl Fn(&str) -> Option<&'a str>,
+) -> Option<crate::aggregate::Said> {
+    use crate::define::{ENDS, LASTS, LONGEST_LASTING, MEANS, NAME};
+    let name = helios_graph::Entity::new(binds.name, part(NAME)?)?;
+    let means = part(MEANS).and_then(|means| helios_graph::Entity::new(binds.means, means));
+    if part(ENDS).is_some_and(|value| binds.ends.contains(value)) {
+        return Some(crate::aggregate::Said {
+            time,
+            name,
+            means,
+            ends: true,
+            lasting: 0,
+        });
+    }
+    let means = means?;
+    // As the event says, in seconds, where it says anything that is a
+    // length of time.
+    let lasting = part(LASTS)
+        .and_then(|seconds| seconds.parse::<f64>().ok())
+        .filter(|seconds| seconds.is_finite() && *seconds >= 1.0)
+        .map_or(binds.lasts, |seconds| {
+            (seconds * 1_000_000.0).min(LONGEST_LASTING as f64) as i64
+        });
+    Some(crate::aggregate::Said {
+        time,
+        name,
+        means: Some(means),
+        ends: false,
+        lasting,
+    })
 }
 
 pub(crate) fn rfc3339(micros: i64) -> Option<String> {

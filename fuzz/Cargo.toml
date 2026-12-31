@@ -158,3 +158,10 @@ path = "fuzz_targets/graph_edges.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "graph_bindings"
+path = "fuzz_targets/graph_bindings.rs"
+test = false
+doc = false
+bench = false

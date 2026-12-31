@@ -32,8 +32,9 @@ A pack's derivations make events of their own from groups of those: eight failed
 logins under eight names are one event. Two [feeds](FEEDS.md) publish what
 happened and what moved for the systems beside Helios. A pack's interactions
 make edges of events, who did what to what and how it went, and Helios answers
-from them what an entity touched and what touched it. Nothing gathers signals
-into alerts yet.
+from them what an entity touched and what touched it. A pack's bindings say what
+a name meant and when, the interface an address was lent to, and an edge is of
+what its names meant when it happened. Nothing gathers signals into alerts yet.
 
 ```bash
 cargo build --release
@@ -761,9 +762,19 @@ between two entities, counted by the minute and kept as a row of the table
 `edges`. The `sshd` pack has two: the address a login came from, and the
 account it named, each to the host, with whether it worked.
 
+A pack's bindings say what a name meant, and from when
+([packs/README.md](packs/README.md#bindings); DESIGN 5.3). The `dhcp` pack has
+one: the address a DHCP server lent, and the interface it lent it to, by its
+hardware address. An edge whose end is a name that was bound when it happened
+is an edge of what the name meant: a login from `10.0.4.17` at nine is the
+login of the interface that had `10.0.4.17` at nine, whoever has it now. The
+row keeps the name (`subject_was`, `object_was`), and every change of what a
+name means is a row of the table `bindings`.
+
 ```bash
 curl -sS 'http://127.0.0.1:8760/v1/graph/neighbours?entity=host:web-1&direction=in&outcome=failed'
 curl -sS 'http://127.0.0.1:8760/v1/graph/between?subject=address:203.0.113.9&object=host:web-1'
+curl -sS 'http://127.0.0.1:8760/v1/graph/meant?name=address:10.0.4.17&at=2026-12-29T09:30:00Z'
 ./target/release/helios query "SELECT subject, object, outcome, sum(\"count\") FROM edges GROUP BY 1, 2, 3"
 ```
 
@@ -773,8 +784,12 @@ asked about (`from`, `to`), when first and last, and when first ever.
 `between` gives what one entity did to another, in the time asked about and
 ever, with how many entities have done that to the object and to how many the
 subject has done it: whether the edge is new, and whether it is one of few.
-An entity is written `kind:name`. Agents ask the same two questions over MCP
-(`graph_neighbours`, `graph_between`).
+`meant` gives what a name meant at a time, or now: what it was bound to, what
+that comes to once every name on the way is followed, and what else it has
+meant in the last three days. Both of the others give, with each entity, the
+names it went by in the events (`written_as`). An entity is written
+`kind:name`. Agents ask the same three questions over MCP (`graph_neighbours`,
+`graph_between`, `graph_meant`).
 
 The table is the record. The graph in memory is read from it at every start
 and added to as rows are stored, and a row told of twice after a crash is
@@ -782,8 +797,22 @@ counted once. What to know about it:
 
 - An edge is there a minute or two after its events: a row is written when
   its minute is over.
-- An entity is a name. Nothing yet says that an address was a given host at
-  a given time, or which thing in Nomos an entity is (DESIGN 5.3).
+- A name is resolved once, when its edge is written, by what was known then.
+  A lease heard of after the edge was written does not change the edge: the
+  edge is of the address, and stays so. Nothing does it again.
+- A name is resolved by when the first of a minute's events happened. An
+  address that changed hands within the minute is the first holder's for that
+  minute.
+- What a name meant is held in memory for three days after it stopped, which
+  is longer than any edge can wait to be written. Further back, the table
+  `bindings` says.
+- A DHCP server's log does not say how long a lease is for. The `dhcp` pack
+  takes a day, renewed by every grant; a lease longer than two days that is
+  never given up is forgotten a day after it was last granted.
+- Nothing yet says which machine an interface is, or which thing in Nomos an
+  entity is (DESIGN 5.3). The name a client gives a DHCP server is not used:
+  it is the client's word.
+- After a crash a change of what a name means may be in `bindings` twice.
 - A stretch is kept as narrow as it was told of for two days, then by the
   hour for ninety, then by the day. A question about part of a wide stretch
   is answered with the whole of it, and `approximate` says so.

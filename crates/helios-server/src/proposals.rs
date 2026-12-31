@@ -798,7 +798,7 @@ impl Proposals {
             return Err(failed(
                 "not_found",
                 format!(
-                    "nothing has been heard in {} from a source of that name; get_coverage                      gives the names there are",
+                    "nothing has been heard in {} from a source of that name; get_coverage gives the names there are",
                     asked.dataset
                 ),
             ));

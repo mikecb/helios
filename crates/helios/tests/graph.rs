@@ -44,10 +44,17 @@ fn packs_with_sshd(dir: &Path) {
 }
 
 async fn send(server: &Running, line: &str) {
+    send_as(server, "sshd", "Web-1 sshd[700]", line).await
+}
+
+async fn send_as(server: &Running, dataset: &str, from: &str, line: &str) {
     let now = chrono::Utc::now().format("%b %e %H:%M:%S");
     let response = reqwest::Client::new()
-        .post(format!("http://{}/v1/ingest/sshd?format=text", server.http))
-        .body(format!("<38>{now} Web-1 sshd[700]: {line}\n"))
+        .post(format!(
+            "http://{}/v1/ingest/{dataset}?format=text",
+            server.http
+        ))
+        .body(format!("<38>{now} {from}: {line}\n"))
         .send()
         .await
         .unwrap();
@@ -275,5 +282,148 @@ async fn logins_are_edges_that_can_be_asked_about_and_are_counted_once_after_a_c
     )
     .await;
     assert_eq!(between["between"][0]["count_ever"], 3);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_from_a_leased_address_is_the_interface_s_that_had_it() {
+    let data = tempfile::tempdir().unwrap();
+    let packs = tempfile::tempdir().unwrap();
+    packs_with_sshd(packs.path());
+    let dhcp = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/dhcp");
+    copy_dir(&dhcp, &packs.path().join("dhcp"));
+    let server = start(config(data.path(), packs.path())).await.unwrap();
+
+    // Nothing says yet what the address is.
+    let (status, unknown) = get(&server, "/v1/graph/meant?name=address:10.0.4.17").await;
+    assert_eq!(status, 200, "{unknown}");
+    assert_eq!(unknown["means"], Value::Null);
+    assert_eq!(unknown["history"].as_array().unwrap().len(), 0);
+
+    let lease = "DHCPACK(br0) 10.0.4.17 AA:BB:CC:00:11:22 web-1";
+    send_as(&server, "dhcp", "gw dnsmasq-dhcp[1310]", lease).await;
+    // Said again, it is the same lease.
+    send_as(&server, "dhcp", "gw dnsmasq-dhcp[1310]", lease).await;
+    let started = std::time::Instant::now();
+    loop {
+        let (_, meant) = get(&server, "/v1/graph/meant?name=address:10.0.4.17").await;
+        if meant["means"] == "interface:aa:bb:cc:00:11:22" {
+            assert_eq!(meant["resolves_to"], "interface:aa:bb:cc:00:11:22");
+            assert_eq!(meant["history"][0]["said_by"], "dhcp/lease");
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{meant}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // A login from the address, and one from an address nothing lent.
+    send(
+        &server,
+        "Accepted publickey for deploy from 10.0.4.17 port 51000 ssh2",
+    )
+    .await;
+    send(
+        &server,
+        "Failed password for root from 203.0.113.9 port 4242 ssh2",
+    )
+    .await;
+    // The client called itself web-1, and is not taken for it.
+    wait_for(
+        &server,
+        &[
+            ("address:203.0.113.9", "failed", 1),
+            ("interface:aa:bb:cc:00:11:22", "succeeded", 1),
+            ("user:deploy", "succeeded", 1),
+            ("user:root", "failed", 1),
+        ],
+    )
+    .await;
+    let (_, done) = get(
+        &server,
+        "/v1/graph/neighbours?entity=interface:AA-BB-CC-00-11-22",
+    )
+    .await;
+    assert_eq!(done["neighbours"][0]["entity"], "host:web-1");
+    assert_eq!(
+        done["neighbours"][0]["written_as"],
+        serde_json::json!([]),
+        "the host was named as itself"
+    );
+    let (_, to_host) = get(
+        &server,
+        "/v1/graph/between?subject=interface:aa:bb:cc:00:11:22&object=host:web-1",
+    )
+    .await;
+    assert_eq!(
+        to_host["between"][0]["subject_written_as"],
+        serde_json::json!(["address:10.0.4.17"])
+    );
+    // The address did nothing: what it meant did.
+    let (_, address) = get(&server, "/v1/graph/neighbours?entity=address:10.0.4.17").await;
+    assert_eq!(address["known"], true);
+    assert_eq!(address["neighbours"].as_array().unwrap().len(), 0);
+
+    // Both tables say so.
+    let bound = rows(
+        &server,
+        "SELECT from_kind, \"from\", to_kind, \"to\", derivation FROM bindings",
+    )
+    .await;
+    assert_eq!(bound.len(), 1, "{bound:?}");
+    assert_eq!(bound[0]["from"], "10.0.4.17");
+    assert_eq!(bound[0]["to_kind"], "interface");
+    assert_eq!(bound[0]["to"], "aa:bb:cc:00:11:22");
+    let edges = rows(
+        &server,
+        "SELECT subject_kind, subject, subject_was FROM edges \
+         WHERE derivation = 'sshd/address_to_host' ORDER BY subject",
+    )
+    .await;
+    assert_eq!(edges.len(), 2, "{edges:?}");
+    assert_eq!(edges[0]["subject_was"], Value::Null);
+    assert_eq!(edges[1]["subject_kind"], "interface");
+    assert_eq!(edges[1]["subject_was"], "address:10.0.4.17");
+
+    let (_, stats) = get(&server, "/v1/stats").await;
+    assert_eq!(stats["bindings"]["names"], 1);
+    assert_eq!(stats["bindings"]["renewed"], 1);
+
+    // Given up, the address means nothing from then, and did before.
+    send_as(
+        &server,
+        "dhcp",
+        "gw dnsmasq-dhcp[1310]",
+        "DHCPRELEASE(br0) 10.0.4.17 aa:bb:cc:00:11:22",
+    )
+    .await;
+    let started = std::time::Instant::now();
+    loop {
+        let bound = rows(&server, "SELECT \"to\" FROM bindings ORDER BY time").await;
+        if bound.len() == 2 {
+            assert_eq!(bound[1]["to"], Value::Null);
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{bound:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // Stopped without a word and started again, what the address meant
+    // is known as before: from what was kept, and the log given again.
+    server.abort();
+    let server = start(config(data.path(), packs.path())).await.unwrap();
+    let (_, meant) = get(&server, "/v1/graph/meant?name=address:10.0.4.17").await;
+    assert_eq!(meant["history"].as_array().unwrap().len(), 1, "{meant}");
+    assert_eq!(meant["history"][0]["means"], "interface:aa:bb:cc:00:11:22");
+    for (path, says) in [
+        ("/v1/graph/meant", "name: which, as address:10.0.4.17"),
+        (
+            "/v1/graph/meant?name=address:10.0.4.17&at=noon",
+            "at is a date or a time",
+        ),
+    ] {
+        let (status, body) = get(&server, path).await;
+        assert_eq!(status, 400, "{path}");
+        assert!(body.to_string().contains(says), "{path}: {body}");
+    }
     server.shutdown().await.unwrap();
 }

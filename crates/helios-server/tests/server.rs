@@ -1834,6 +1834,7 @@ async fn an_agent_asks_through_the_model_context_protocol() {
             "propose_detection",
             "graph_neighbours",
             "graph_between",
+            "graph_meant",
             "list_proposals",
             "get_proposal",
         ]

@@ -1,0 +1,30 @@
+title: The address a DHCP server lent an interface
+description: >
+  From the server granting an address until the client gives it up, another
+  interface is granted it, or a day passes with the grant not said again.
+  Neither server says in its log how long a lease is for; a client renews
+  at half of it, and each renewal is a grant, so a lease of two days or
+  less is said again before the day is out. The interface is named by its
+  hardware address, which is the server's own account. The name a client
+  calls itself is not what the address is said to mean: a client may call
+  itself anything.
+kind: binding
+reads: dhcp
+where:
+  lease:
+    class_uid: 4004
+    activity_id:
+      - 5
+      - 7
+  condition: lease
+name:
+  kind: address
+  is: src_endpoint.ip
+means:
+  kind: interface
+  is: src_endpoint.mac
+lasts: 1d
+ends:
+  of: activity_id
+  is:
+    - 7

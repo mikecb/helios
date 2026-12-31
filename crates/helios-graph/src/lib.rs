@@ -8,6 +8,7 @@
 //! as rows of the table [`EDGES`]. [`Graph`] is those rows held in memory
 //! to be walked: a projection of the table, and never the record.
 
+pub mod bindings;
 mod graph;
 mod table;
 
@@ -15,6 +16,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub use bindings::{BINDINGS, Bindings, Change, MOST_BOUND, Meaning};
 pub use graph::{
     Between, Direction, Graph, MOST_EDGES, Neighbour, Neighbours, Said, Stats, Window,
 };
@@ -43,10 +45,13 @@ pub enum Kind {
     Key,
     /// Something that answers requests, by its name.
     Service,
+    /// A network interface, by its hardware (MAC) address: what a network
+    /// knows a machine by, whatever the machine calls itself.
+    Interface,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Address,
         Kind::Host,
         Kind::User,
@@ -56,6 +61,7 @@ impl Kind {
         Kind::File,
         Kind::Key,
         Kind::Service,
+        Kind::Interface,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -69,6 +75,7 @@ impl Kind {
             Kind::File => "file",
             Kind::Key => "key",
             Kind::Service => "service",
+            Kind::Interface => "interface",
         }
     }
 
@@ -162,8 +169,9 @@ impl Outcome {
 /// what a sender wrote, and a sender may write anything.
 pub const LONGEST_NAME: usize = 512;
 
-/// A thing an event names. Written `host:web-1`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// A thing an event names. Written `host:web-1`, and kept as that.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Entity {
     pub kind: Kind,
     pub name: String,
@@ -187,6 +195,8 @@ impl Entity {
         }
         let mut name = match kind {
             Kind::Host | Kind::Domain | Kind::Address => name.to_lowercase(),
+            // However it is written: aa-bb-cc-00-11-22 is aa:bb:cc:00:11:22.
+            Kind::Interface => name.to_lowercase().replace('-', ":"),
             _ => name.to_string(),
         };
         if name.len() > LONGEST_NAME {
@@ -225,6 +235,20 @@ impl Entity {
     }
 }
 
+impl TryFrom<String> for Entity {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Entity, String> {
+        Entity::parse(&text)
+    }
+}
+
+impl From<Entity> for String {
+    fn from(entity: Entity) -> String {
+        entity.to_string()
+    }
+}
+
 impl fmt::Display for Entity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}", self.kind.as_str(), self.name)
@@ -256,6 +280,16 @@ mod tests {
                 .contains("names nothing")
         );
         assert_eq!(Entity::new(Kind::Host, " . "), None);
+        assert_eq!(
+            Entity::new(Kind::Interface, "AA-BB-CC-00-11-22")
+                .unwrap()
+                .to_string(),
+            "interface:aa:bb:cc:00:11:22"
+        );
+        assert_eq!(
+            Entity::parse("interface:AA:BB:CC:00:11:22").unwrap().name,
+            "aa:bb:cc:00:11:22"
+        );
     }
 
     #[test]

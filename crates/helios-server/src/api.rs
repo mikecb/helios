@@ -74,6 +74,7 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/derivations", get(derivations))
         .route("/v1/graph/neighbours", get(graph_neighbours))
         .route("/v1/graph/between", get(graph_between))
+        .route("/v1/graph/meant", get(graph_meant))
         .route("/feeds/v1/{feed}/snapshot", get(feed_snapshot))
         .route("/feeds/v1/{feed}/changes", get(feed_changes))
         .route("/v1/detections/{pack}/{rule}/enable", post(enable))
@@ -194,6 +195,17 @@ async fn graph_between(State(api): State<Api>, axum::extract::Query(given): Aske
             .graph
             .between(values[0], values[1], values[2], values[3])
     });
+    match answered {
+        Ok(found) => Json(found).into_response(),
+        Err(why) => error(StatusCode::BAD_REQUEST, &why),
+    }
+}
+
+/// `GET /v1/graph/meant?name=address:10.0.4.17&at=2026-12-29T09:30:00Z`:
+/// what a name meant at a time (DESIGN 5.3). Now, where no time is given.
+async fn graph_meant(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+    let answered = asked(&given, &["name", "at"])
+        .and_then(|values| crate::graph::meant(&api.core.derivations, values[0], values[1]));
     match answered {
         Ok(found) => Json(found).into_response(),
         Err(why) => error(StatusCode::BAD_REQUEST, &why),
@@ -960,6 +972,7 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
     stats["feed_lines"] = load(&s.feed_lines).into();
     stats["feed_failures"] = load(&s.feed_failures).into();
     stats["graph"] = api.core.graph.stats();
+    stats["bindings"] = api.core.derivations.bound();
     stats
 }
 

@@ -373,6 +373,33 @@ Helios has seen and from Nomos's history, which can be read as of any date.
 - Resolution is recorded on the event as entity ids with the binding used, so it can
   be explained and, when a binding is corrected, redone.
 
+**As built** (step 5). A binding is a file in a pack, with the pack's derivations:
+which events, the kind of thing the name is and the column that holds it, the kind
+of entity it means and the column that holds that, how long it lasts where nothing
+says again, and which events end it. Every binding says into one record of what
+names mean, kept with the derivations' state and so across a restart, and every
+change of what a name means is a row of the table `bindings`: the name, what it
+means from then or that it means nothing, until when, and the binding that says so.
+
+- **Resolved on the edge, not on the event.** An interaction asks, as it writes an
+  edge, what each end meant when the first of the edge's events happened, follows
+  that to the end (an address to an interface, and in time an interface to a host),
+  and writes the edge of what it found with the name beside it (`subject_was`,
+  `object_was`). Events are not rewritten: they say what the log said.
+- **Once.** A binding heard of after the edge was written does not change the edge.
+  The name is kept on the row so that it can be done again; nothing does it yet.
+- **The network's word, not the client's.** The `dhcp` pack binds an address to the
+  interface's hardware address, which is the server's own account, and not to the
+  name the client gave, which is the client's. `interface` is a kind of entity for
+  this. Which machine an interface is comes from Nomos, which holds hardware
+  addresses, and is the next thing built.
+- **An ending is its holder's.** An event that ends a binding and says of what ends
+  it only if that is what the name means: an address given up by an interface that
+  does not have it is still the one's that does.
+- **Three days in memory.** What a name meant is forgotten three days after it
+  stopped, which is past the longest an edge can wait to be written. The table has
+  the rest.
+
 ## 6. Derived events
 
 A log line is rarely the thing anyone cares about. What happened is "Jo signed in
@@ -1977,8 +2004,8 @@ Licence: MIT, as the siblings.
    baselines. Alerts and cases. The triage and tuning agents. Referrals to Horae.
    The `usage` feed to Nomos.
    *In progress. Built: interactions in packs, edge summaries in a table and in
-   memory, and the neighbourhood and first-seen questions (7.1). Next: bindings
-   and Nomos's feeds.*
+   memory, and the neighbourhood and first-seen questions (7.1); bindings in packs,
+   kept as a table, and edges resolved by them (5.3). Next: Nomos's feeds.*
 6. **Graph patterns.** Rego, path questions, the anti-join with Nomos. Outcomes on
    edges, exploration and decoy patterns, where a case could go next. Requests for
    containment.
@@ -2087,6 +2114,8 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | What a deviation is judged by | Its own key's hour of the week, by Horae's rule: three buckets beyond four spreads, the spread no less than chance. Learnt from only as far as the edge, a burst only once over, and a shift settled after a week (6.6) | 2026-12-31 |
 | Edge events | Not written. An interaction writes one row an edge a minute, and the events are where they were (7.1) | 2026-12-31 |
 | What an interaction is | A derivation of a closed kind, in a pack, on the aggregate's operator; kinds, predicates and outcomes are closed sets (7.1) | 2026-12-31 |
+| Where resolution is recorded | On the edge, with the name it was resolved from, and not on the event (5.3) | 2026-12-31 |
+| What a leased address means | The interface, by its hardware address: the server's account, not the name the client gave (5.3) | 2026-12-31 |
 | What is published in `events` | What a derivation says to, with `publish: true`. Lines are written as events are made and a repeated or earlier telling is not written, so at-least-once tellings are published once (13.2) | 2026-12-31 |
 | What `series` is of | Each dataset by the hour, by time of receipt, and each key of a published rate. Not each sender: those are too many (13.2) | 2026-12-31 |
 | Helios's own outage and a rate | The buckets Helios was stopped for are not judged or learnt from (6.6) | 2026-12-31 |
