@@ -195,6 +195,90 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "list_detections",
+            description: "The detections there are: every rule of every pack, by its pack \
+                and its name (`sshd/root_login_accepted`). For each: its title, severity and \
+                ATT&CK techniques, whether it is on, the datasets here it runs on and those \
+                it is for and cannot run on with why, the newest replay of it, and how many \
+                signals it has made since Helios started. A dataset no detection runs on is \
+                one nothing watches.",
+            input: object(
+                json!({"dataset": {"type": "string",
+                "description": "Only the detections that run on this dataset"}}),
+                &[],
+            ),
+        },
+        Tool {
+            name: "get_detection",
+            description: "One detection in full: what list_detections says of it, and the \
+                rule itself as its pack holds it. Read a rule before proposing another like \
+                it, or a change to it.",
+            input: object(
+                json!({"id": {"type": "string",
+                "description": "Its pack and its name, as list_detections gives it"}}),
+                &["id"],
+            ),
+        },
+        Tool {
+            name: "replay_rule",
+            description: "Runs a Sigma rule over the events Helios has stored, and says what \
+                it would have found: how many events it read and how many it fired on, by \
+                dataset, by day and by source, with a few of the events whole. Nothing is \
+                kept and nothing is turned on. Use it to find out what a rule does here \
+                before proposing it: a rule that fires on every event, or on none where you \
+                expected some, is not yet the rule you meant. It also says where the rule \
+                cannot run, and why: a rule written for another product reads fields this \
+                dataset may not have. A rule for the OCSF columns of a dataset names \
+                `product: helios` and the dataset as `service`; describe_table gives the \
+                columns.",
+            input: object(
+                json!({
+                    "rule": {"type": "string", "description": "The rule, as Sigma YAML"},
+                    "hours": {"type": "integer", "minimum": 1, "maximum": 720,
+                        "description": "How far back to read, by the events' own times. A day if not given"},
+                }),
+                &["rule"],
+            ),
+        },
+        Tool {
+            name: "propose_detection",
+            description: "Proposes a detection: one Sigma rule for the pack of a dataset, \
+                with the records that test it. You change nothing by this. Helios runs the \
+                rule over your cases, and then over the events it has stored of the last \
+                week, and the answer holds what both found. A rule that does not parse, \
+                cannot run on the dataset, or does not do on its cases what you said it \
+                would is refused with the reason, and you may propose again. What you say of \
+                your own rule is not evidence; the cases and the replay are. A case is a \
+                record as it arrived, taken unaltered from sample_records or query where you \
+                can, with whether the rule should fire on it. There must be at least one it \
+                fires on and one it does not, and the ones worth having are the near misses.",
+            input: object(
+                json!({
+                    "dataset": {"type": "string", "description": "The dataset whose pack the rule goes in"},
+                    "name": {"type": "string",
+                        "description": "The rule's name in its pack, 1 to 64 of a-z 0-9 _: what it finds, as `root_login_accepted`"},
+                    "rule": {"type": "string", "description": "The rule, as Sigma YAML: one rule"},
+                    "cases": {
+                        "type": "array", "minItems": 2, "maxItems": 50,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string", "description": "What this record is there to show"},
+                                "record": {"description": "The record as it arrived: text, or for a JSON record the JSON itself"},
+                                "format": {"type": "string", "enum": ["json", "syslog", "text"]},
+                                "fires": {"type": "boolean", "description": "Whether the rule should fire on it"},
+                            },
+                            "required": ["name", "record", "fires"],
+                            "additionalProperties": false,
+                        },
+                    },
+                    "rationale": {"type": "string",
+                        "description": "What it finds and why that matters, what would set it off innocently, and what you are unsure of"},
+                }),
+                &["dataset", "name", "rule", "cases", "rationale"],
+            ),
+        },
+        Tool {
             name: "list_proposals",
             description: "The proposals there are, newest first: what each would change, who                 proposed it, its tier (`adds` takes nothing away from what is seen; `changes`                 alters or takes away something) and where it stands.",
             input: object(
@@ -267,6 +351,10 @@ pub(crate) async fn call_as(
         "get_mapping" => get_mapping(api, arguments).await,
         "propose_mapping" => propose_mapping(api, by, arguments).await,
         "propose_source" => propose_source(api, by, arguments).await,
+        "list_detections" => list_detections(api, arguments),
+        "get_detection" => get_detection(api, arguments),
+        "replay_rule" => replay_rule(api, arguments).await,
+        "propose_detection" => propose_detection(api, by, arguments).await,
         "list_proposals" => list_proposals(api, arguments),
         "get_proposal" => get_proposal(api, arguments),
         _ => unreachable!("every tool listed is run here"),
@@ -641,6 +729,127 @@ async fn get_mapping(api: &Api, arguments: &Arguments) -> Result<Value, Failed> 
         Ok(Err(e)) => Err(failed("failed", format!("{e:#}"))),
         Err(e) => Err(failed("failed", e.to_string())),
     }
+}
+
+/// A detection as a model is told of it. Its title is its author's words.
+fn detection_json(one: &crate::detect::Listed) -> Value {
+    json!({
+        "id": one.id,
+        "pack": one.pack,
+        "untrusted_title": one.title,
+        "severity": one.severity,
+        "techniques": one.techniques,
+        "version": one.version,
+        "on": one.enabled,
+        "decided": one.decided,
+        "replayed": one.replayed,
+        "runs_on": one.runs_on,
+        "cannot_run_on": one.cannot_run_on,
+        "signals_since_start": one.signals,
+    })
+}
+
+fn list_detections(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+    let dataset = text(arguments, "dataset")?;
+    let all = api.core.detections.list();
+    let found: Vec<Value> = all
+        .iter()
+        .filter(|one| dataset.is_none_or(|d| one.runs_on.iter().any(|on| on == d)))
+        .map(detection_json)
+        .collect();
+    // What nothing watches is the other half of the answer.
+    let watched: std::collections::BTreeSet<&str> = all
+        .iter()
+        .filter(|one| one.enabled)
+        .flat_map(|one| one.runs_on.iter().map(String::as_str))
+        .collect();
+    let routes = api.core.routes.read().unwrap().clone();
+    let unwatched: Vec<&str> = routes
+        .targets
+        .iter()
+        .map(|target| target.dataset.as_str())
+        .filter(|name| !watched.contains(name))
+        .collect();
+    Ok(json!({ "detections": found, "datasets_no_detection_is_on_for": unwatched }))
+}
+
+fn get_detection(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+    let id = required(arguments, "id")?;
+    let none = || {
+        failed(
+            "not_found",
+            format!("no pack has a detection {id:?}; list_detections gives those there are"),
+        )
+    };
+    let all = api.core.detections.list();
+    let one = all.iter().find(|one| one.id == id).ok_or_else(none)?;
+    let (rule, cases) = api.core.detections.text(id).ok_or_else(none)?;
+    let mut found = detection_json(one);
+    found["rule"] = rule.into();
+    found["cases"] = cases.into();
+    Ok(found)
+}
+
+async fn replay_rule(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+    let source = required(arguments, "rule")?;
+    let hours = number(arguments, "hours", 24, 720)? as i64;
+    if source.len() > 16 << 10 {
+        return Err(failed("invalid_arguments", "a rule is at most 16384 bytes"));
+    }
+    let rule = match helios_detect::parse(source) {
+        Ok(mut rules) if rules.len() == 1 => rules.remove(0),
+        Ok(rules) => {
+            return Err(failed(
+                "invalid_arguments",
+                format!(
+                    "one rule is replayed at a time, and this is {}",
+                    rules.len()
+                ),
+            ));
+        }
+        Err(why) => return Err(failed("invalid_arguments", why)),
+    };
+    let detection = std::sync::Arc::new(helios_detect::Detection::of(
+        "a rule in no pack".to_string(),
+        source,
+        &rule,
+    ));
+    let to = helios_types::now_micros();
+    let from = to - hours * 3_600_000_000;
+    use crate::replay::NotReplayed;
+    match crate::replay::replay(api, detection, false, &rule, from, to).await {
+        Ok(report) => Ok(report.for_a_model()),
+        Err(NotReplayed::Cannot(why)) => Err(failed("cannot_run", why)),
+        Err(NotReplayed::Busy) => Err(failed(
+            "busy",
+            "as many queries are running as may; ask again",
+        )),
+        Err(NotReplayed::OutOfTime(why)) => Err(failed("out_of_time", why)),
+        Err(NotReplayed::Failed(e)) => Err(failed("failed", format!("{e:#}"))),
+    }
+}
+
+/// Proposes a detection as `by`.
+pub(crate) async fn propose_detection(
+    api: &Api,
+    by: &str,
+    arguments: &Arguments,
+) -> Result<Value, Failed> {
+    let asked = serde_json::from_value(Value::Object(arguments.clone()))
+        .map_err(|e| failed("invalid_arguments", e.to_string()))?;
+    let proposal = api.proposals.propose_detection(api, by, asked).await?;
+    let mut said = serde_json::to_value(&proposal).map_err(|e| failed("failed", e.to_string()))?;
+    said["next"] = match proposal.state {
+        crate::proposals::State::Refused => {
+            "refused: read `why`, and propose again if you can mend it".into()
+        }
+        crate::proposals::State::Accepted => {
+            "applied without waiting, since it only adds sight: the detection is on".into()
+        }
+        _ => "waiting for a person to accept or reject it; there is nothing more for you to do"
+            .into(),
+    };
+    Ok(said)
 }
 
 fn list_proposals(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {

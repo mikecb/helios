@@ -78,13 +78,31 @@ fn count(value: &Value) -> String {
 }
 
 fn show(report: &Value, kept: bool) {
-    let list = |name: &str| report[name].as_array().cloned().unwrap_or_default();
     println!(
         "{} ({}), version {}",
         plain(report["detection"].as_str().unwrap_or("a rule in no pack")),
         plain(text(&report["title"])),
         text(&report["version"]),
     );
+    found(report);
+    println!("it took {:.1} s", report["seconds"].as_f64().unwrap_or(0.0));
+    if kept {
+        println!(
+            "The replay is kept. `helios detection enable {}` turns it on.",
+            text(&report["detection"])
+        );
+    }
+}
+
+/// What a replay found, as a person reads it. The report is as the API
+/// gives it, or as a proposal keeps it, where what senders chose is under
+/// names that say so.
+pub(crate) fn found(report: &Value) {
+    let list = |name: &str| report[name].as_array().cloned().unwrap_or_default();
+    let either = |one: &Value, name: &str| match &one[name] {
+        Value::Null => one[format!("untrusted_{name}").as_str()].clone(),
+        found => found.clone(),
+    };
     println!(
         "over events from {} to {}",
         text(&report["from"]),
@@ -135,7 +153,8 @@ fn show(report: &Value, kept: bool) {
         if sources.len() == 10 { " or more" } else { "" },
     );
     for one in &sources {
-        let name = match text(&one["source"]) {
+        let name = either(one, "source");
+        let name = match name.as_str().unwrap_or("") {
             "" => "(none named)",
             name => name,
         };
@@ -146,12 +165,15 @@ fn show(report: &Value, kept: bool) {
             count(&one["events"])
         );
     }
-    let samples = list("samples");
+    let samples = match list("samples") {
+        samples if samples.is_empty() => list("untrusted_samples"),
+        samples => samples,
+    };
     if !samples.is_empty() {
         println!("for example:");
     }
     for one in &samples {
-        let event = &one["event"];
+        let event = &either(one, "event");
         // The record as it came says most in the least room.
         let shown = match event["raw_data"].as_str() {
             Some(raw) => raw.to_string(),
@@ -161,15 +183,8 @@ fn show(report: &Value, kept: bool) {
         println!(
             "  {} {} {}",
             text(&one["time"]),
-            plain(one["source"].as_str().unwrap_or("-")),
+            plain(either(one, "source").as_str().unwrap_or("-")),
             shown.replace('\n', " ")
-        );
-    }
-    println!("it took {:.1} s", report["seconds"].as_f64().unwrap_or(0.0));
-    if kept {
-        println!(
-            "The replay is kept. `helios detection enable {}` turns it on.",
-            text(&report["detection"])
         );
     }
 }

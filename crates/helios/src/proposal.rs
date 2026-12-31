@@ -164,7 +164,34 @@ async fn decide(client: &Client, decision: Decision, which: &str) -> Result<()> 
 fn show(proposal: &Value) {
     println!("{}", line(proposal));
     let said = &proposal["source"];
-    if said.is_object() {
+    let detection = &proposal["detection"];
+    if detection.is_object() {
+        let techniques: Vec<&str> = detection["techniques"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        println!(
+            "a detection, {}: {} ({}{}{}){}",
+            text(&detection["id"]),
+            plain(text(&detection["untrusted_title"])),
+            text(&detection["severity"]),
+            if techniques.is_empty() { "" } else { ", " },
+            techniques.join(" "),
+            if detection["replaces"] == true {
+                "\nIT REPLACES the rule of that name the pack has"
+            } else {
+                ""
+            },
+        );
+        println!("\n{}", text(&proposal["why"]));
+        println!(
+            "\nIts replay, as Helios ran it. The rule did as each of its {} cases says.",
+            detection["cases"]
+        );
+        crate::replay::found(&detection["replay"]);
+    } else if said.is_object() {
         println!(
             "a description of the source {:?}",
             plain(text(&said["untrusted_source"]))
@@ -265,8 +292,48 @@ fn show(proposal: &Value) {
             println!("  {verdict:<12} {}", text(&sample["name"]));
         }
     }
+    let rules: Vec<&Value> = proposal["trial"]["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    if !rules.is_empty() {
+        println!("\nThe pack's rules, over their own cases with this mapping:");
+    }
+    for rule in rules {
+        let failures: Vec<&str> = rule["failures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let verdict = if failures.is_empty() { "ok" } else { "FAILS" };
+        println!("  {verdict:<6} {}", text(&rule["name"]));
+        for failure in failures {
+            println!("         {}", plain(failure));
+        }
+    }
     let files = &proposal["pack_files"];
     if !files.is_object() {
+        return;
+    }
+    if detection.is_object() {
+        println!("\nCases:");
+        for case in files["cases"].as_array().into_iter().flatten() {
+            let fires = if case["fires"] == true {
+                "fires"
+            } else {
+                "quiet"
+            };
+            println!("  {fires:<6} {}", plain(text(&case["name"])));
+        }
+        println!("\n--- the rule\n{}", plain(text(&files["rule"])));
+        println!(
+            "Accepting it puts the rule in the pack {} and turns the detection on. The cases \
+             in full: helios proposal show {} --json",
+            text(&proposal["pack"]),
+            text(&proposal["id"])
+        );
         return;
     }
     println!("\n--- pack.toml\n{}", text(&files["pack.toml"]));

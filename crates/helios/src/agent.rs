@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 
@@ -43,14 +43,20 @@ enum AgentCommand {
     },
     /// Ask for a run now. It reads and proposes; it decides nothing.
     Run {
-        /// `schema`, for a dataset's mapping, or `onboarding`, for what a
-        /// source is.
+        /// `schema`, for a dataset's mapping; `onboarding`, for what a
+        /// source is; or `detection`, for a rule to watch a dataset with.
         role: String,
-        /// The dataset: the one to map, or the one the source is heard in.
+        /// The dataset: the one to map or to watch, or the one the source
+        /// is heard in.
         dataset: String,
         /// The source, as coverage names it. For onboarding.
         #[arg(long)]
         source: Option<String>,
+        /// A file for the detection role to go by: a report of a threat, or
+        /// a rule written for another product. It is given to the model as
+        /// text from outside, not as instructions.
+        #[arg(long)]
+        brief: Option<std::path::PathBuf>,
         /// Return once it is started, and do not wait for it to end.
         #[arg(long)]
         no_wait: bool,
@@ -217,12 +223,20 @@ pub async fn run(args: AgentArgs) -> Result<()> {
             role,
             dataset,
             source,
+            brief,
             no_wait,
         } => {
+            let brief = match brief {
+                Some(path) => Some(
+                    std::fs::read_to_string(&path)
+                        .with_context(|| format!("reading {}", path.display()))?,
+                ),
+                None => None,
+            };
             let started = client
                 .post(
                     "/v1/agents/runs",
-                    json!({"role": role, "dataset": dataset, "source": source}),
+                    json!({"role": role, "dataset": dataset, "source": source, "brief": brief}),
                 )
                 .await?;
             let Some(id) = started["id"].as_str() else {

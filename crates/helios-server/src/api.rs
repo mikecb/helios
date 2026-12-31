@@ -291,6 +291,7 @@ pub(crate) fn summary(proposal: &Proposal) -> serde_json::Value {
         "pack": proposal.pack,
         "version": proposal.version,
         "untrusted_source": proposal.source.as_ref().map(|s| s.untrusted_source.as_str()),
+        "detection": proposal.detection.as_ref().map(|d| d.id.as_str()),
         "by": proposal.by,
         "state": proposal.state,
         "tier": proposal.tier,
@@ -660,6 +661,8 @@ struct RunAsked {
     role: String,
     dataset: String,
     source: Option<String>,
+    /// For the detection role: what to go by.
+    brief: Option<String>,
 }
 
 /// `POST /v1/agents/runs`: a person asks for a run. It is started and goes
@@ -668,7 +671,7 @@ async fn start_run(State(api): State<Api>, body: Bytes) -> Response {
     let Ok(asked) = serde_json::from_slice::<RunAsked>(&body) else {
         return error(
             StatusCode::BAD_REQUEST,
-            r#"expected {"role": "schema", "dataset": "..."} or {"role": "onboarding", "dataset": "...", "source": "..."}"#,
+            r#"expected {"role": "schema", "dataset": "..."}, {"role": "onboarding", "dataset": "...", "source": "..."} or {"role": "detection", "dataset": "...", "brief": "..."}"#,
         );
     };
     let Some(agents) = &api.agents else {
@@ -677,7 +680,7 @@ async fn start_run(State(api): State<Api>, body: Bytes) -> Response {
     let Some(role) = helios_agents::role(&asked.role) else {
         return error(
             StatusCode::BAD_REQUEST,
-            "the roles are onboarding and schema",
+            "the roles are onboarding, schema and detection",
         );
     };
     let task = crate::agents::Task {
@@ -685,6 +688,7 @@ async fn start_run(State(api): State<Api>, body: Bytes) -> Response {
         dataset: asked.dataset,
         source: asked.source,
         reason: "a person asked for this run".to_string(),
+        brief: asked.brief,
     };
     match agents.start(&api, task, crate::agents::ASKED) {
         Ok(kept) => (StatusCode::ACCEPTED, Json(crate::agents::summary(&kept))).into_response(),

@@ -1826,6 +1826,10 @@ async fn an_agent_asks_through_the_model_context_protocol() {
             "propose_mapping",
             "get_mapping",
             "propose_source",
+            "list_detections",
+            "get_detection",
+            "replay_rule",
+            "propose_detection",
             "list_proposals",
             "get_proposal",
         ]

@@ -58,8 +58,37 @@ pub const SCHEMA: Role = Role {
     ],
 };
 
+/// Writes a rule for what a dataset should be watched for.
+pub const DETECTION: Role = Role {
+    name: "detection",
+    by: "agent:detection",
+    system: concat!(
+        include_str!("ground.md"),
+        include_str!("detection.md"),
+        include_str!("../../../packs/README.md"),
+        "\n## An example: a rule of the pack `sshd`, and its cases\n\n```yaml\n",
+        include_str!("../../../packs/sshd/rules/root_login_accepted.yml"),
+        "```\n\n```json\n",
+        include_str!("../../../packs/sshd/rules/root_login_accepted.json"),
+        "```\n",
+    ),
+    tools: &[
+        "list_datasets",
+        "describe_table",
+        "get_coverage",
+        "sample_records",
+        "query",
+        "list_detections",
+        "get_detection",
+        "replay_rule",
+        "list_proposals",
+        "get_proposal",
+        "propose_detection",
+    ],
+};
+
 /// Every role there is.
-pub const ROLES: [&Role; 2] = [&ONBOARDING, &SCHEMA];
+pub const ROLES: [&Role; 3] = [&ONBOARDING, &SCHEMA, &DETECTION];
 
 /// The role of that name.
 pub fn role(name: &str) -> Option<&'static Role> {
