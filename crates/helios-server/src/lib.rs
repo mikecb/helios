@@ -201,7 +201,11 @@ pub async fn start(config: Config) -> Result<Running> {
             "a commit had not reached the disk when Helios stopped; the table is back at the one before it, and the log gives its rows again"
         );
     }
-    let route::Packs { wanted, rules } = match config.packs.clone() {
+    let route::Packs {
+        wanted,
+        rules,
+        attacks,
+    } = match config.packs.clone() {
         Some(dir) => tokio::task::spawn_blocking(move || route::load_packs(&dir))
             .await?
             .context("loading the packs")?,
@@ -224,7 +228,7 @@ pub async fn start(config: Config) -> Result<Running> {
         );
     }
     let routes = route::of_tables(&store, &wanted).await?;
-    detections.take_up(&rules, &routes);
+    detections.take_up(&rules, &attacks, &routes);
     let ocsf = helios_ocsf::schema(helios_ocsf::CURRENT).context("the current OCSF")?;
     let core = Arc::new(process::Core {
         store,
@@ -255,7 +259,7 @@ pub async fn start(config: Config) -> Result<Running> {
             Ok(()) => {
                 let before = core.routes.read().unwrap().clone();
                 let routes = route::of_packs(&core.store, &before, &wanted).await?;
-                core.detections.take_up(&rules, &routes);
+                core.detections.take_up(&rules, &attacks, &routes);
                 *core.routes.write().unwrap() = Arc::new(routes);
             }
             Err(e) => tracing::error!(

@@ -1,0 +1,58 @@
+{
+  "title": "One address tried a list of user names, one login each",
+  "description": "A client that knows sshd cuts off whoever tries too often: it makes one attempt on a connection, for a name it does not know to exist, and comes back a minute later with the next. No connection of it is cut off.",
+  "techniques": [
+    "T1110.003"
+  ],
+  "out_of_reach": "Each record is one failed login for a name that does not exist, which a host on the internet logs thousands of times a day. What marks this is how many names one address tried, which is a count over events and not a property of any one (DESIGN 6).",
+  "records": [
+    {
+      "record": "<38>Dec 31 04:10:00 web-1 sshd[900]: Invalid user admin from 198.51.100.44 port 5100"
+    },
+    {
+      "record": "<38>Dec 31 04:10:00 web-1 sshd[900]: Failed password for invalid user admin from 198.51.100.44 port 5100 ssh2"
+    },
+    {
+      "record": "<38>Dec 31 04:11:01 web-1 sshd[901]: Invalid user oracle from 198.51.100.44 port 5101"
+    },
+    {
+      "record": "<38>Dec 31 04:11:01 web-1 sshd[901]: Failed password for invalid user oracle from 198.51.100.44 port 5101 ssh2"
+    },
+    {
+      "record": "<38>Dec 31 04:12:02 web-1 sshd[902]: Invalid user test from 198.51.100.44 port 5102"
+    },
+    {
+      "record": "<38>Dec 31 04:12:02 web-1 sshd[902]: Failed password for invalid user test from 198.51.100.44 port 5102 ssh2"
+    },
+    {
+      "record": "<38>Dec 31 04:13:03 web-1 sshd[903]: Invalid user ubuntu from 198.51.100.44 port 5103"
+    },
+    {
+      "record": "<38>Dec 31 04:13:03 web-1 sshd[903]: Failed password for invalid user ubuntu from 198.51.100.44 port 5103 ssh2"
+    },
+    {
+      "record": "<38>Dec 31 04:14:04 web-1 sshd[904]: Invalid user postgres from 198.51.100.44 port 5104"
+    },
+    {
+      "record": "<38>Dec 31 04:14:04 web-1 sshd[904]: Failed password for invalid user postgres from 198.51.100.44 port 5104 ssh2"
+    },
+    {
+      "record": "<38>Dec 31 04:15:05 web-1 sshd[905]: Invalid user git from 198.51.100.44 port 5105"
+    },
+    {
+      "record": "<38>Dec 31 04:15:05 web-1 sshd[905]: Failed password for invalid user git from 198.51.100.44 port 5105 ssh2"
+    },
+    {
+      "record": "<38>Dec 31 04:16:00 web-1 sshd[906]: Invalid user deploy1 from 198.51.100.44 port 5106"
+    },
+    {
+      "record": "<38>Dec 31 04:16:00 web-1 sshd[906]: Failed password for invalid user deploy1 from 198.51.100.44 port 5106 ssh2"
+    },
+    {
+      "record": "<38>Dec 31 04:17:01 web-1 sshd[907]: Invalid user ftpuser from 198.51.100.44 port 5107"
+    },
+    {
+      "record": "<38>Dec 31 04:17:01 web-1 sshd[907]: Failed password for invalid user ftpuser from 198.51.100.44 port 5107 ssh2"
+    }
+  ]
+}

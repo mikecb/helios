@@ -30,6 +30,21 @@ pub struct Trial {
     /// of rules.
     #[serde(default)]
     pub rules: Vec<TriedRule>,
+    /// What the pack's rules made of its planted attacks, with these
+    /// mappings. Filled in as `rules` is.
+    #[serde(default)]
+    pub attacks: Vec<TriedAttack>,
+}
+
+/// What became of one of a pack's planted attacks.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TriedAttack {
+    /// The attack's file, without its ending.
+    pub name: String,
+    /// The pack's rules that fire on any of its records.
+    pub caught_by: Vec<String>,
+    /// What is wrong: a rule it says must catch it that does not.
+    pub failures: Vec<String>,
 }
 
 /// What became of one of a pack's rules.
@@ -214,6 +229,7 @@ pub fn try_pack(pack: &Pack, against: Option<&Pack>, recent: &[Record]) -> Resul
         pack: pack.name.clone(),
         datasets,
         rules: Vec::new(),
+        attacks: Vec::new(),
     })
 }
 

@@ -80,6 +80,8 @@ pub const DETECTION: Role = Role {
         "query",
         "list_detections",
         "get_detection",
+        "list_attacks",
+        "get_attack",
         "replay_rule",
         "list_proposals",
         "get_proposal",

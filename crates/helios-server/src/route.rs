@@ -155,11 +155,19 @@ pub struct KeptRule {
     pub rule: helios_detect::PackRule,
 }
 
+/// A planted attack some pack has, mapped as that pack maps.
+#[derive(Clone)]
+pub struct KeptAttack {
+    pub pack: String,
+    pub attack: helios_detect::PackAttack,
+}
+
 /// What the packs hold.
 #[derive(Default)]
 pub struct Packs {
     pub wanted: Vec<Wanted>,
     pub rules: Vec<KeptRule>,
+    pub attacks: Vec<KeptAttack>,
 }
 
 impl Wanted {
@@ -239,8 +247,15 @@ pub fn load_packs(dir: &Path) -> Result<Packs> {
 
     let mut wanted: Vec<Wanted> = Vec::new();
     let mut rules = Vec::new();
+    let mut attacks = Vec::new();
     let mut tables: HashMap<String, String> = HashMap::new();
     for pack in packs {
+        let planted = helios_detect::attack::load(&pack)
+            .map_err(|why| anyhow!("the planted attacks of the pack {}: {why}", pack.name))?;
+        attacks.extend(planted.into_iter().map(|attack| KeptAttack {
+            pack: pack.name.clone(),
+            attack,
+        }));
         let kept = helios_detect::pack::load(&pack)
             .map_err(|why| anyhow!("the rules of the pack {}: {why}", pack.name))?;
         rules.extend(kept.into_iter().map(|rule| KeptRule {
@@ -275,7 +290,11 @@ pub fn load_packs(dir: &Path) -> Result<Packs> {
             });
         }
     }
-    Ok(Packs { wanted, rules })
+    Ok(Packs {
+        wanted,
+        rules,
+        attacks,
+    })
 }
 
 /// Whether the tables there are differ from the ones wanted in where records

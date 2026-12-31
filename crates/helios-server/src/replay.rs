@@ -59,6 +59,11 @@ pub struct Report {
     /// The sources with signals, the most first.
     pub sources: Vec<FromSource>,
     pub samples: Vec<Sample>,
+    /// What it makes of each planted attack the packs hold for its
+    /// datasets: stored events say how often it would fire, and these say
+    /// whether it would have fired on what it is for. They are not among
+    /// the events and signals counted above.
+    pub planted: Vec<crate::detect::OfPlanted>,
     pub seconds: f64,
 }
 
@@ -425,6 +430,7 @@ pub(crate) async fn replay(
         sources_heard,
         sources,
         samples: all.samples,
+        planted: api.core.detections.planted(rule),
         seconds: started.elapsed().as_secs_f64(),
     })
 }

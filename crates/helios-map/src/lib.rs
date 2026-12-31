@@ -13,4 +13,6 @@ pub use pack::{
     Dataset, Measured, Pack, SAMPLE_RECEIVED_AT, Sample, SampleResult, Sigma, SigmaSource,
     events_as_json,
 };
-pub use trial::{Change, Effect, Example, Trial, Tried, TriedRule, TriedSample, try_pack};
+pub use trial::{
+    Change, Effect, Example, Trial, Tried, TriedAttack, TriedRule, TriedSample, try_pack,
+};

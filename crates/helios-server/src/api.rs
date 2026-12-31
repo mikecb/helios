@@ -70,6 +70,7 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/proposals/{id}/reject", post(reject))
         .route("/v1/sources", get(sources))
         .route("/v1/detections", get(detections))
+        .route("/v1/attacks", get(attacks))
         .route("/v1/detections/{pack}/{rule}/enable", post(enable))
         .route("/v1/detections/{pack}/{rule}/disable", post(disable))
         .route("/v1/detections/{pack}/{rule}/replay", post(replay_one))
@@ -200,6 +201,7 @@ pub(crate) async fn run_sql(api: &Api, sql: &str, max_rows: usize) -> Result<Ran
             coverage_table(&api.core),
             sources_table(&api.sources),
             detections_table(&api.core),
+            attacks_table(&api.core),
         ];
         let mut stream =
             helios_query::query_with(&api.core.store, all, &beside, sql, &memory).await?;
@@ -386,6 +388,12 @@ async fn reject(State(api): State<Api>, Path(id): Path<String>, body: Bytes) -> 
 /// `GET /v1/detections`: every rule the packs hold, and whether it runs.
 async fn detections(State(api): State<Api>) -> Response {
     Json(json!({ "detections": api.core.detections.list() })).into_response()
+}
+
+/// `GET /v1/attacks`: every planted attack the packs hold, and the
+/// detections that see it.
+async fn attacks(State(api): State<Api>) -> Response {
+    Json(json!({ "attacks": api.core.detections.attacks() })).into_response()
 }
 
 /// `POST /v1/detections/{pack}/{rule}/enable`: a person turns a detection
@@ -583,6 +591,17 @@ pub(crate) fn detections_table(core: &Arc<Core>) -> helios_query::Reckoned {
         name: "detections".to_string(),
         schema: crate::detect::schema(),
         rows: Arc::new(move || crate::detect::table(&core.detections.list())),
+    }
+}
+
+/// The table `attacks`: the planted attacks the packs hold, and which
+/// detections see each.
+pub(crate) fn attacks_table(core: &Arc<Core>) -> helios_query::Reckoned {
+    let core = core.clone();
+    helios_query::Reckoned {
+        name: "attacks".to_string(),
+        schema: crate::detect::attacks_schema(),
+        rows: Arc::new(move || crate::detect::attacks_table(&core.detections.attacks())),
     }
 }
 

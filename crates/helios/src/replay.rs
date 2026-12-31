@@ -187,6 +187,27 @@ pub(crate) fn found(report: &Value) {
             shown.replace('\n', " ")
         );
     }
+    let planted = list("planted");
+    if !planted.is_empty() {
+        let caught = planted.iter().filter(|one| one["fired"] != 0).count();
+        println!(
+            "of the {} planted attacks for what it runs on, it would catch {caught}:",
+            planted.len()
+        );
+    }
+    for one in &planted {
+        let verdict = if one["fired"] == 0 {
+            "missed"
+        } else {
+            "caught"
+        };
+        println!(
+            "  {verdict}  {:<44} {} of {} records",
+            text(&one["attack"]),
+            one["fired"],
+            one["records"]
+        );
+    }
 }
 
 pub async fn run(args: ReplayArgs) -> Result<()> {

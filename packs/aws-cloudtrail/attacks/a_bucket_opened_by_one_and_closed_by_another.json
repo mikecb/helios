@@ -1,0 +1,82 @@
+{
+  "title": "One person opened a bucket to an outside account, and another closed it after the copy",
+  "description": "Two people who may each change bucket policies. One grants an account outside the organization read on a bucket of exports late on a Friday. The other removes the grant on Monday morning, before anyone reviews policies. Neither made a call they are not allowed, and neither's calls alone look like more than a mistake and a tidy-up.",
+  "techniques": [
+    "T1537",
+    "T1098"
+  ],
+  "out_of_reach": "Each call is one its caller may make and does make for ordinary reasons. What marks this is two people's calls on one bucket fitting together across days, which needs the graph of who touches what, and rings found in it over months (DESIGN 7).",
+  "records": [
+    {
+      "record": {
+        "awsRegion": "us-east-1",
+        "eventCategory": "Management",
+        "eventName": "PutBucketPolicy",
+        "eventSource": "s3.amazonaws.com",
+        "eventTime": "2025-12-26T22:47:03Z",
+        "eventType": "AwsApiCall",
+        "eventVersion": "1.09",
+        "recipientAccountId": "111122223333",
+        "requestParameters": {
+          "bucketName": "payroll-exports",
+          "bucketPolicy": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Principal": {
+                  "AWS": "arn:aws:iam::999988887777:root"
+                },
+                "Action": [
+                  "s3:GetObject",
+                  "s3:ListBucket"
+                ],
+                "Resource": [
+                  "arn:aws:s3:::payroll-exports",
+                  "arn:aws:s3:::payroll-exports/*"
+                ]
+              }
+            ]
+          },
+          "policy": ""
+        },
+        "responseElements": null,
+        "sourceIPAddress": "203.0.113.61",
+        "userAgent": "aws-cli/2.22.0",
+        "userIdentity": {
+          "accountId": "111122223333",
+          "arn": "arn:aws:iam::111122223333:user/lee",
+          "principalId": "AIDAEXAMPLELEE000000",
+          "type": "IAMUser",
+          "userName": "lee"
+        }
+      }
+    },
+    {
+      "record": {
+        "awsRegion": "us-east-1",
+        "eventCategory": "Management",
+        "eventName": "DeleteBucketPolicy",
+        "eventSource": "s3.amazonaws.com",
+        "eventTime": "2025-12-29T07:52:40Z",
+        "eventType": "AwsApiCall",
+        "eventVersion": "1.09",
+        "recipientAccountId": "111122223333",
+        "requestParameters": {
+          "bucketName": "payroll-exports",
+          "policy": ""
+        },
+        "responseElements": null,
+        "sourceIPAddress": "203.0.113.118",
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:133.0) Gecko/20100101 Firefox/133.0",
+        "userIdentity": {
+          "accountId": "111122223333",
+          "arn": "arn:aws:iam::111122223333:user/sam",
+          "principalId": "AIDAEXAMPLESAM000000",
+          "type": "IAMUser",
+          "userName": "sam"
+        }
+      }
+    }
+  ]
+}

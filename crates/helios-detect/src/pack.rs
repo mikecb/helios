@@ -54,6 +54,17 @@ pub struct PackRule {
     pub cases: Vec<Case>,
 }
 
+impl PackRule {
+    /// What the rule is called in its pack: its file's name without the
+    /// ending.
+    pub fn name(&self) -> String {
+        Path::new(&self.file)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.file.clone())
+    }
+}
+
 /// What a rule's tests found.
 #[derive(Debug)]
 pub struct RuleResult {

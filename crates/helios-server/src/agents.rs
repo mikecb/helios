@@ -175,6 +175,10 @@ pub struct Seen<'a> {
     /// detection is waiting for.
     pub watched: &'a BTreeSet<String>,
     pub waiting_detections: &'a BTreeSet<String>,
+    /// For a dataset, the planted attacks with records of it that no
+    /// detection there is would catch, on or off, and that do not say they
+    /// are out of a rule's reach.
+    pub uncaught: &'a BTreeMap<String, Vec<String>>,
     pub runs: &'a [Brief],
     /// What each mapping had done when it was last seen working, and has now.
     pub before: &'a BTreeMap<String, Counted>,
@@ -297,10 +301,45 @@ pub fn due(seen: &Seen<'_>) -> Vec<Task> {
             *lately_heard.entry(dataset).or_default() += row.records;
         }
     }
+    // A planted attack that nothing there is would catch is a gap somebody
+    // wrote down. One an existing rule would catch, were it on, is not this
+    // role's: turning a rule on is a person's to do.
+    let mut missed: Vec<(u64, Task)> = seen
+        .uncaught
+        .iter()
+        .filter(|(dataset, attacks)| {
+            !attacks.is_empty()
+                && lately_heard.contains_key(&dataset[..])
+                && !seen.waiting_detections.contains(*dataset)
+                && !lately("detection", dataset, None)
+        })
+        .map(|(dataset, attacks)| {
+            let task = Task {
+                role: "detection",
+                dataset: dataset.clone(),
+                source: None,
+                reason: match attacks.len() {
+                    1 => format!(
+                        "no detection there is would catch the planted attack {}",
+                        attacks[0]
+                    ),
+                    n => format!(
+                        "no detection there is would catch the planted attack {}, nor {} \
+                         more of this dataset's",
+                        attacks[0],
+                        n - 1
+                    ),
+                },
+                brief: None,
+            };
+            (attacks.len() as u64, task)
+        })
+        .collect();
     let mut unwatched: Vec<(u64, Task)> = lately_heard
         .into_iter()
         .filter(|(dataset, records)| {
             *records >= WATCHED_RECORDS
+                && !seen.uncaught.get(*dataset).is_some_and(|a| !a.is_empty())
                 && !seen.watched.contains(*dataset)
                 && !seen.waiting_detections.contains(*dataset)
                 && !lately("detection", dataset, None)
@@ -320,13 +359,20 @@ pub fn due(seen: &Seen<'_>) -> Vec<Task> {
         })
         .collect();
 
-    for list in [&mut broken, &mut unmapped, &mut unnamed, &mut unwatched] {
+    for list in [
+        &mut broken,
+        &mut unmapped,
+        &mut unnamed,
+        &mut missed,
+        &mut unwatched,
+    ] {
         list.sort_by_key(|a| std::cmp::Reverse(a.0));
     }
     broken
         .into_iter()
         .chain(unmapped)
         .chain(unnamed)
+        .chain(missed)
         .chain(unwatched)
         .map(|(_, task)| task)
         .collect()
@@ -756,6 +802,17 @@ impl Agents {
             .filter(|one| one.enabled)
             .flat_map(|one| one.runs_on)
             .collect();
+        let mut uncaught: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for attack in api.core.detections.attacks() {
+            if attack.out_of_reach.is_none()
+                && attack.caught_by.is_empty()
+                && attack.would_be_caught_by.is_empty()
+            {
+                for dataset in attack.datasets {
+                    uncaught.entry(dataset).or_default().push(attack.id.clone());
+                }
+            }
+        }
         // What a mapping is measured against moves on while it works, and
         // stays where it was once it does not: so a mapping found failing
         // when a run could not be started is still found failing later.
@@ -780,6 +837,7 @@ impl Agents {
             waiting_datasets: &waiting_datasets,
             watched: &watched,
             waiting_detections: &waiting_detections,
+            uncaught: &uncaught,
             runs: &runs,
             before: &before,
             counted: &counted,
@@ -937,6 +995,7 @@ mod tests {
         /// said, so that a test of other work is not about this.
         watched: Option<BTreeSet<String>>,
         waiting_detections: BTreeSet<String>,
+        uncaught: BTreeMap<String, Vec<String>>,
         runs: Vec<Brief>,
         before: BTreeMap<String, Counted>,
         counted: BTreeMap<String, Counted>,
@@ -953,6 +1012,7 @@ mod tests {
                 waiting_datasets: &self.waiting_datasets,
                 watched: self.watched.as_ref().unwrap_or(&self.mapped),
                 waiting_detections: &self.waiting_detections,
+                uncaught: &self.uncaught,
                 runs: &self.runs,
                 before: &self.before,
                 counted: &self.counted,
@@ -1068,6 +1128,7 @@ mod tests {
             waiting_datasets: &world.waiting_datasets,
             watched: &world.mapped,
             waiting_detections: &world.waiting_detections,
+            uncaught: &world.uncaught,
             runs: &[],
             before: &world.before,
             counted: &world.counted,
@@ -1113,6 +1174,7 @@ mod tests {
             waiting_datasets: &world.waiting_datasets,
             watched: &BTreeSet::new(),
             waiting_detections: &world.waiting_detections,
+            uncaught: &world.uncaught,
             runs: &[],
             before: &world.before,
             counted: &world.counted,
@@ -1142,6 +1204,51 @@ mod tests {
         for row in &mut world.coverage {
             row.last_heard = NOW - 2 * DAY;
         }
+        assert_eq!(world.due(), []);
+    }
+
+    #[test]
+    fn a_planted_attack_nothing_would_catch_is_work() {
+        let mut world = World::default();
+        world.mapped.insert("sshd".into());
+        world.coverage = vec![row("sshd", "web-1", "reporting", 30)];
+        world.named.insert(("sshd".into(), "web-1".into()));
+        // A detection is on for it, so it is not unwatched; and few records
+        // have come, which does not matter to this.
+        assert_eq!(world.due(), []);
+        world.uncaught.insert(
+            "sshd".into(),
+            vec!["sshd/keys_added".into(), "sshd/tunnel".into()],
+        );
+        assert_eq!(world.due(), [task("detection", "sshd", None)]);
+        // Once, where nothing watches it either.
+        world.watched = Some(BTreeSet::new());
+        world.coverage = vec![row("sshd", "web-1", "reporting", 3000)];
+        assert_eq!(world.due(), [task("detection", "sshd", None)]);
+        let found = due(&Seen {
+            now: NOW,
+            coverage: &world.coverage,
+            mapped: &world.mapped,
+            named: &world.named,
+            waiting_sources: &world.waiting_sources,
+            waiting_datasets: &world.waiting_datasets,
+            watched: &BTreeSet::new(),
+            waiting_detections: &world.waiting_detections,
+            uncaught: &world.uncaught,
+            runs: &[],
+            before: &world.before,
+            counted: &world.counted,
+        });
+        assert_eq!(
+            found[0].reason,
+            "no detection there is would catch the planted attack sshd/keys_added, nor 1 \
+             more of this dataset's"
+        );
+        // Not while a proposed detection waits, nor within a week of a look.
+        world.waiting_detections.insert("sshd".into());
+        assert_eq!(world.due(), []);
+        world.waiting_detections.clear();
+        world.runs = vec![ran("detection", "sshd", None, 6 * DAY)];
         assert_eq!(world.due(), []);
     }
 

@@ -428,8 +428,9 @@ async fn a_detection_is_proposed_tried_replayed_accepted_and_turned_on() {
 
     // Proposing under a name the pack has is replacing a rule: sight may be
     // lost, so it waits whatever Helios is set to, and says so.
-    let narrower = NO_SUCH_USER.replace("class_uid: 3002", "src_endpoint.ip: 203.0.113.9");
-    let again = client.propose("no_such_user", &narrower, cases()).await;
+    let other = NO_SUCH_USER.replace("    class_uid: 3002\n", "");
+    assert_ne!(other, NO_SUCH_USER);
+    let again = client.propose("no_such_user", &other, cases()).await;
     assert_eq!(
         (again["state"].clone(), again["tier"].clone()),
         (json!("waiting"), json!("changes")),
@@ -510,6 +511,9 @@ async fn a_new_detection_is_turned_on_unseen_only_where_its_replay_was_quiet() {
 async fn a_proposed_mapping_keeps_its_pack_s_rules_and_says_which_it_would_break() {
     let (data, packs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let pack = packs_with_sshd(packs.path());
+    // Without its planted attacks, which are the next test's: what is shown
+    // here is a rule's own cases.
+    std::fs::remove_dir_all(pack.join("attacks")).unwrap();
     let server = start(config(data.path(), packs.path())).await.unwrap();
     let client = Client::new(&server);
     client.sshd("web-1", &LINES).await;
@@ -594,5 +598,296 @@ async fn a_proposed_mapping_keeps_its_pack_s_rules_and_says_which_it_would_break
     assert_eq!(on["runs_on"], json!(["sshd"]));
     client.sshd("web-1", &LINES[..1]).await;
     client.wait_for("signals", 1).await;
+    server.shutdown().await.unwrap();
+}
+
+/// The sshd pack's mapping and samples, as `propose_mapping` takes them.
+fn sshd_mapping(pack: &Path, mapping: String) -> Value {
+    let samples: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(pack.join("samples/sshd.json")).unwrap()).unwrap();
+    let samples: Vec<Value> = samples
+        .into_iter()
+        .map(|mut sample| {
+            sample.as_object_mut().unwrap().remove("event");
+            sample
+        })
+        .collect();
+    json!({
+        "dataset": "sshd",
+        "description": "OpenSSH server",
+        "rationale": "As it was.",
+        "format": "syslog",
+        "mapping": mapping,
+        "samples": samples,
+        "personal": ["user.name", "src_endpoint.ip"],
+        "index": ["user.name", "src_endpoint.ip"],
+        "syslog_app": ["sshd", "sshd-session"],
+    })
+}
+
+#[tokio::test]
+async fn what_would_lose_a_planted_attack_is_refused_before_a_person_sees_it() {
+    let (data, packs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let pack = packs_with_sshd(packs.path());
+    // An attack of this estate's own, which names no rule that must catch
+    // it: root gets in with a key, from somewhere else.
+    let with_a_key = "<38>Dec 31 05:00:11 web-1 sshd[990]: Accepted publickey for root from \
+                      192.0.2.77 port 4250 ssh2: ED25519 SHA256:abc";
+    std::fs::write(
+        pack.join("attacks/root_with_a_key.json"),
+        json!({"title": "Root got in with a key", "techniques": ["T1078.003"],
+            "records": [{"record": with_a_key}]})
+        .to_string(),
+    )
+    .unwrap();
+    let server = start(config(data.path(), packs.path())).await.unwrap();
+    let client = Client::new(&server);
+    client.sshd("web-1", &LINES).await;
+    client.wait_for("sshd", 4).await;
+
+    // The planted attacks, and what would see each. Nothing is on.
+    let (status, all) = client.get("/v1/attacks").await;
+    assert_eq!(status, 200, "{all}");
+    let attacks = all["attacks"].as_array().unwrap();
+    let ids: Vec<&str> = attacks.iter().map(|a| a["id"].as_str().unwrap()).collect();
+    assert_eq!(
+        ids,
+        [
+            "sshd/key_used_from_a_new_address",
+            "sshd/names_guessed_one_at_a_time",
+            "sshd/root_password_guessed",
+            "sshd/root_with_a_key",
+        ]
+    );
+    let guessed = &attacks[2];
+    assert_eq!(guessed["caught_by"], json!([]));
+    assert_eq!(
+        guessed["would_be_caught_by"],
+        json!(["sshd/root_login_accepted", "sshd/too_many_attempts"])
+    );
+    assert_eq!(
+        (&guessed["records"], &guessed["datasets"]),
+        (&json!(7), &json!(["sshd"]))
+    );
+    assert!(
+        attacks[0]["out_of_reach"]
+            .as_str()
+            .unwrap()
+            .contains("usual for each user")
+    );
+    assert_eq!(attacks[0]["would_be_caught_by"], json!([]));
+    // The same over MCP, with the records an attack left under a name that
+    // says whose words they are.
+    let (listed, failed) = client
+        .tool("list_attacks", json!({"dataset": "sshd"}))
+        .await;
+    assert!(!failed, "{listed}");
+    assert_eq!(listed["attacks"].as_array().unwrap().len(), 4);
+    let (none, _) = client
+        .tool("list_attacks", json!({"dataset": "door"}))
+        .await;
+    assert_eq!(none["attacks"], json!([]));
+    let (one, failed) = client
+        .tool("get_attack", json!({"id": "sshd/root_with_a_key"}))
+        .await;
+    assert!(!failed, "{one}");
+    assert_eq!(one["untrusted_records"], json!([with_a_key]));
+    assert!(one["records"].is_number());
+    let (missing, failed) = client.tool("get_attack", json!({"id": "sshd/none"})).await;
+    assert!(failed);
+    assert_eq!(missing["error"], "not_found");
+
+    // A replay says what a rule makes of the planted attacks, beside what
+    // it found in what is stored.
+    let (replayed, failed) = client
+        .tool("replay_rule", json!({"rule": NO_SUCH_USER}))
+        .await;
+    assert!(!failed, "{replayed}");
+    let planted = replayed["planted"].as_array().unwrap();
+    assert_eq!(planted.len(), 4);
+    assert_eq!(
+        planted[1],
+        json!({"attack": "sshd/names_guessed_one_at_a_time",
+            "title": "One address tried a list of user names, one login each",
+            "records": 16, "fired": 16})
+    );
+    assert_eq!(planted[2]["fired"], 0);
+    // Stored events and signals do not count the planted ones.
+    assert_eq!(
+        (&replayed["events"], &replayed["signals"]),
+        (&json!(4), &json!(1))
+    );
+
+    // A rule put in the place of one that is off loses nothing anyone had:
+    // it waits as a change, though it would miss the key.
+    let narrower = std::fs::read_to_string(pack.join("rules/root_login_accepted.yml"))
+        .unwrap()
+        .replace(
+            "    user.name: root\n",
+            "    user.name: root\n    src_endpoint.ip: 203.0.113.9\n",
+        );
+    assert!(narrower.contains("203.0.113.9"));
+    let root_cases = json!([
+        {"name": "root gets in from there", "record": format!("<38>Dec 31 03:00:02 web-1 sshd[814]: {}", LINES[0]), "fires": true},
+        {"name": "jo gets in", "record": format!("<38>Dec 31 03:00:02 web-1 sshd[814]: {}", LINES[1]), "fires": false},
+    ]);
+    let while_off = client
+        .propose("root_login_accepted", &narrower, root_cases.clone())
+        .await;
+    assert_eq!(
+        (while_off["state"].clone(), while_off["tier"].clone()),
+        (json!("waiting"), json!("changes")),
+        "{while_off}"
+    );
+    assert!(
+        while_off["why"].as_str().unwrap().contains(
+            "of the 4 planted attacks for what it runs on it catches 1: sshd/root_password_guessed"
+        ),
+        "{while_off}"
+    );
+    let (status, _) = client
+        .decide(while_off["id"].as_str().unwrap(), "reject")
+        .await;
+    assert_eq!(status, 200);
+
+    // Turned on, the rule there is sees both attacks, and they are listed
+    // as caught.
+    let replay = json!({"from": "2000-01-01T00:00:00Z", "to": "2100-01-01T00:00:00Z", "by": "sam"});
+    let (status, report) = client
+        .post("/v1/detections/sshd/root_login_accepted/replay", replay)
+        .await;
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(
+        report["planted"][3],
+        json!({"attack": "sshd/root_with_a_key",
+        "title": "Root got in with a key", "records": 1, "fired": 1})
+    );
+    let (status, _) = client
+        .post(
+            "/v1/detections/sshd/root_login_accepted/enable",
+            json!({"by": "sam", "note": ""}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let rows = client
+        .query("SELECT attack, caught_by, would_be_caught_by, out_of_reach IS NULL AS in_reach FROM attacks ORDER BY attack")
+        .await;
+    assert_eq!(
+        rows[2],
+        json!({"attack": "sshd/root_password_guessed", "caught_by": ["sshd/root_login_accepted"],
+            "would_be_caught_by": ["sshd/too_many_attempts"], "in_reach": true})
+    );
+    assert_eq!(rows[3]["caught_by"], json!(["sshd/root_login_accepted"]));
+    assert_eq!(rows[0]["in_reach"], false);
+
+    // As a person reads them.
+    let url = format!("http://{}", server.http);
+    let shown = tokio::task::spawn_blocking(move || {
+        let output = Command::new(HELIOS)
+            .args(["attack", "list", "--url", &url])
+            .env_remove("HELIOS_TOKEN")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    })
+    .await
+    .unwrap();
+    assert!(
+        shown.contains("caught  sshd/root_password_guessed"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(
+            "        caught by sshd/root_login_accepted\n        and would be by \
+             sshd/too_many_attempts, which is off"
+        ),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("beyond  sshd/key_used_from_a_new_address"),
+        "{shown}"
+    );
+    assert!(
+        shown.ends_with(
+            "4 planted attacks: 2 caught by a detection that is on, 0 that one could catch \
+             and none does\n"
+        ),
+        "{shown}"
+    );
+
+    // Now the same narrower rule would take away sight of the key, which
+    // the rule that is on has: refused, and nobody is asked.
+    let lost = client
+        .propose("root_login_accepted", &narrower, root_cases.clone())
+        .await;
+    assert_eq!(lost["state"], "refused", "{lost}");
+    assert_eq!(
+        lost["why"],
+        "the planted attack sshd/root_with_a_key would be lost: sshd/root_login_accepted \
+         catches it now, and with this no detection that is on would"
+    );
+    assert!(lost["tier"].is_null());
+    // One that stops catching what its pack says it must is refused on
+    // that, whatever is on.
+    let elsewhere = narrower.replace("203.0.113.9", "192.0.2.77");
+    let with_a_key_cases = json!([
+        {"name": "root gets in with the key", "record": with_a_key, "fires": true},
+        {"name": "jo gets in", "record": format!("<38>Dec 31 03:00:02 web-1 sshd[814]: {}", LINES[1]), "fires": false},
+    ]);
+    let lost = client
+        .propose("root_login_accepted", &elsewhere, with_a_key_cases)
+        .await;
+    assert_eq!(lost["state"], "refused", "{lost}");
+    assert_eq!(
+        lost["why"],
+        "the planted attack sshd/root_password_guessed would be lost: it is to be caught by \
+         root_login_accepted, which fires on none of its records"
+    );
+    // A new rule beside it loses nothing.
+    let beside = client.propose("no_such_user", NO_SUCH_USER, cases()).await;
+    assert_eq!(beside["state"], "waiting", "{beside}");
+
+    // A mapping with which the rule no longer sees either attack is
+    // refused too. The same mapping again is not, and the pack that takes
+    // the old one's place still has its attacks.
+    let mapping = std::fs::read_to_string(pack.join("sshd.vrl")).unwrap();
+    let (breaks, failed) = client
+        .tool(
+            "propose_mapping",
+            sshd_mapping(&pack, format!("{mapping}\n.status_id = 99\n")),
+        )
+        .await;
+    assert!(!failed, "{breaks}");
+    assert_eq!(breaks["state"], "refused", "{breaks}");
+    let why = breaks["why"].as_str().unwrap();
+    assert!(
+        why.contains("the planted attack sshd/root_password_guessed would be lost: it is to be caught by root_login_accepted"),
+        "{why}"
+    );
+    assert!(
+        why.contains("the planted attack sshd/root_with_a_key would be lost: sshd/root_login_accepted catches it now"),
+        "{why}"
+    );
+    let (same, failed) = client
+        .tool("propose_mapping", sshd_mapping(&pack, mapping))
+        .await;
+    assert!(!failed, "{same}");
+    assert_eq!(same["state"], "waiting", "{same}");
+    assert_eq!(same["trial"]["attacks"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        same["trial"]["attacks"][3],
+        json!({"name": "root_with_a_key", "caught_by": ["root_login_accepted"], "failures": []})
+    );
+    let (status, accepted) = client.decide(same["id"].as_str().unwrap(), "accept").await;
+    assert_eq!(status, 200, "{accepted}");
+    assert!(pack.join("attacks/root_with_a_key.json").exists());
+    assert!(pack.join("attacks/root_password_guessed.json").exists());
+    let (_, all) = client.get("/v1/attacks").await;
+    assert_eq!(all["attacks"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        all["attacks"][3]["caught_by"],
+        json!(["sshd/root_login_accepted"])
+    );
     server.shutdown().await.unwrap();
 }

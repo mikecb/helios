@@ -1,0 +1,96 @@
+{
+  "title": "A second access key was made for a user, and the trail was stopped with it",
+  "description": "Whoever holds one user's credentials makes an access key for another user who may do more, and the first thing done with the new key is to stop the trail. What follows is not recorded.",
+  "techniques": [
+    "T1098.001",
+    "T1562.008"
+  ],
+  "caught_by": [
+    "trail_stopped"
+  ],
+  "records": [
+    {
+      "record": {
+        "awsRegion": "us-east-1",
+        "eventCategory": "Management",
+        "eventName": "CreateAccessKey",
+        "eventSource": "iam.amazonaws.com",
+        "eventTime": "2025-12-31T02:58:10Z",
+        "eventType": "AwsApiCall",
+        "eventVersion": "1.09",
+        "recipientAccountId": "111122223333",
+        "requestParameters": {
+          "userName": "ops-admin"
+        },
+        "responseElements": {
+          "accessKey": {
+            "accessKeyId": "AKIAEXAMPLEOPS000002",
+            "createDate": "Dec 31, 2025, 2:58:10 AM",
+            "status": "Active",
+            "userName": "ops-admin"
+          }
+        },
+        "sourceIPAddress": "198.51.100.77",
+        "userAgent": "aws-cli/2.22.0",
+        "userIdentity": {
+          "accountId": "111122223333",
+          "arn": "arn:aws:iam::111122223333:user/jo",
+          "principalId": "AIDAEXAMPLEJO0000000",
+          "type": "IAMUser",
+          "userName": "jo"
+        }
+      }
+    },
+    {
+      "record": {
+        "awsRegion": "us-east-1",
+        "eventCategory": "Management",
+        "eventName": "DescribeTrails",
+        "eventSource": "cloudtrail.amazonaws.com",
+        "eventTime": "2025-12-31T03:00:41Z",
+        "eventType": "AwsApiCall",
+        "eventVersion": "1.09",
+        "readOnly": true,
+        "recipientAccountId": "111122223333",
+        "requestParameters": {
+          "trailNameList": []
+        },
+        "responseElements": null,
+        "sourceIPAddress": "198.51.100.77",
+        "userAgent": "aws-cli/2.22.0",
+        "userIdentity": {
+          "accountId": "111122223333",
+          "arn": "arn:aws:iam::111122223333:user/ops-admin",
+          "principalId": "AIDAEXAMPLEOPS-ADMIN",
+          "type": "IAMUser",
+          "userName": "ops-admin"
+        }
+      }
+    },
+    {
+      "record": {
+        "awsRegion": "us-east-1",
+        "eventCategory": "Management",
+        "eventName": "StopLogging",
+        "eventSource": "cloudtrail.amazonaws.com",
+        "eventTime": "2025-12-31T03:01:00Z",
+        "eventType": "AwsApiCall",
+        "eventVersion": "1.09",
+        "recipientAccountId": "111122223333",
+        "requestParameters": {
+          "name": "management"
+        },
+        "responseElements": null,
+        "sourceIPAddress": "198.51.100.77",
+        "userAgent": "aws-cli/2.22.0",
+        "userIdentity": {
+          "accountId": "111122223333",
+          "arn": "arn:aws:iam::111122223333:user/ops-admin",
+          "principalId": "AIDAEXAMPLEOPS-ADMIN",
+          "type": "IAMUser",
+          "userName": "ops-admin"
+        }
+      }
+    }
+  ]
+}

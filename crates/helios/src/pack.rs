@@ -137,6 +137,16 @@ fn tried(args: &Try) -> Result<helios_map::Trial> {
     // The pack's rules, each over its own cases as these mappings make
     // them: a mapping that moves a field a rule reads shows here.
     let kept = helios_detect::pack::load(&pack).map_err(|why| anyhow!(why))?;
+    // And its planted attacks: which of them its rules still catch.
+    let planted = helios_detect::attack::load(&pack).map_err(|why| anyhow!(why))?;
+    trial.attacks = helios_detect::attack::test(&kept, &planted)
+        .into_iter()
+        .map(|result| helios_map::TriedAttack {
+            name: result.name,
+            caught_by: result.caught_by.into_iter().map(|(rule, _)| rule).collect(),
+            failures: result.failures,
+        })
+        .collect();
     trial.rules = helios_detect::pack::test(&pack, &kept)
         .into_iter()
         .map(|result| helios_map::TriedRule {
@@ -177,6 +187,7 @@ fn test(args: Test) -> Result<()> {
     let mut failed = 0;
     let mut samples = 0;
     let (mut rules, mut rules_failed) = (0, 0);
+    let (mut attacks, mut attacks_failed) = (0, 0);
     for dir in &args.packs {
         let pack = Pack::load(dir)?;
         println!("{} {} (OCSF {})", pack.name, pack.version, pack.ocsf);
@@ -243,10 +254,52 @@ fn test(args: Test) -> Result<()> {
                 rules_failed += 1;
             }
         }
+        let planted = helios_detect::attack::load(&pack).map_err(|why| anyhow!(why))?;
+        if !planted.is_empty() {
+            println!("  planted attacks: {}", planted.len());
+        }
+        for result in helios_detect::attack::test(&kept, &planted) {
+            attacks += 1;
+            // An attack nothing catches is a gap written down, and not a
+            // failure: only a rule that was to catch it and does not is.
+            let verdict = match (&result.out_of_reach, result.caught_by.is_empty()) {
+                _ if !result.passed() => "FAILED",
+                (_, false) => "caught",
+                (Some(_), true) => "beyond",
+                (None, true) => "MISSED",
+            };
+            let by: Vec<String> = result
+                .caught_by
+                .iter()
+                .map(|(rule, fired)| format!("{rule} on {fired}"))
+                .collect();
+            println!(
+                "    {verdict:<6}  {}: {} ({} records{}{})",
+                result.name,
+                result.title,
+                result.records,
+                if by.is_empty() { "" } else { "; " },
+                by.join(", ")
+            );
+            match (&result.out_of_reach, result.caught_by.is_empty()) {
+                (Some(why), true) => println!("        out of reach: {why}"),
+                (None, true) => println!("        no rule of this pack fires on any of it"),
+                _ => {}
+            }
+            for failure in &result.failures {
+                println!("        {failure}");
+            }
+            if !result.passed() {
+                attacks_failed += 1;
+            }
+        }
     }
-    if failed > 0 || rules_failed > 0 {
-        bail!("{failed} of {samples} samples and {rules_failed} of {rules} rules failed");
+    if failed > 0 || rules_failed > 0 || attacks_failed > 0 {
+        bail!(
+            "{failed} of {samples} samples, {rules_failed} of {rules} rules and \
+             {attacks_failed} of {attacks} planted attacks failed"
+        );
     }
-    println!("{samples} samples and {rules} rules passed");
+    println!("{samples} samples, {rules} rules and {attacks} planted attacks passed");
     Ok(())
 }
