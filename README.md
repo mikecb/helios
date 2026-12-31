@@ -173,6 +173,46 @@ never the whole filter. They are Helios's own: another engine reading the table
 does not see them and loses nothing but the speed. `word_files_asked` and
 `word_files_skipped` in `/v1/stats` say how much is being saved.
 
+### Who is being heard from
+
+"No failed sign-ins last night" is a fact only if the machine that would have
+reported them was being heard from. So Helios keeps, for every dataset and every
+source that sends to it, when it was first and last heard, how much it sends, how
+far behind its own clock its records arrive, which classes of event it produces,
+and the longest it has been quiet. It is a table like the others, worked out when
+read:
+
+```sql
+SELECT dataset, source, state, quiet_seconds, silent_after_seconds
+FROM coverage WHERE state = 'silent'
+
+SELECT source, records_last_day, usual_per_day, lag_seconds
+FROM coverage WHERE dataset = 'sshd' AND class_uid = 3002
+```
+
+`GET /v1/coverage` gives the same rows without SQL. There is a row for each class
+of event a source produces (`class_uid` is null for records kept as they came),
+with what is known of the source as a whole repeated on each.
+
+A source is `silent` when it has been quiet for twice the longest it was quiet in
+the last fourteen days, and for ten minutes at the least. The rule is learned
+from the source itself, because sources differ: a firewall that says nothing for
+ten minutes is down, and a backup job that says nothing for a day is on time. A
+source that is quiet every night is not silent every night; it is silent when a
+night runs to two. A source heard for under an hour is `new` and not judged.
+Helios looks every minute, logs a warning when a source goes silent, and counts
+them in `/v1/stats` (`silent_sources`, of `coverage_sources`).
+
+What a source is called is what the sender calls it: the host in a syslog line,
+`?source=` over HTTP, the resource in OTLP. One not heard for thirty days is
+forgotten. At most 50,000 are kept, since a sender chooses the name; past that,
+new ones are counted together as `(others)`.
+
+It is written to `coverage.json` in the data directory every minute and at a
+clean stop, and reckoned from the times records were received, which the log
+keeps. After a crash, records that had reached a table since the last write are
+missing from the counts, a minute's worth at most; nothing else is.
+
 ### Keeping it small
 
 Every flush writes a file for each hour of event time it holds, so an hour of a
@@ -255,6 +295,10 @@ syslog in. A pack that does not load stops Helios starting, and says why.
   range. `has_word` and a column's whole value are what the indexes answer.
 - The word filters are asked a file at a time. At millions of files they will
   need a summary for each hour or day, asked first (DESIGN 8.2).
+- Coverage knows sources by the name they send under, not yet as systems
+  Nomos knows, and has no list of who ought to be sending: it finds a source
+  that stopped, not one that never started. A source going silent is logged
+  and counted, and is not yet an event of its own.
 - Records that arrived before their dataset had a pack are not made events
   afterwards.
 - `events` has only the columns every event has. Asking every source at once for

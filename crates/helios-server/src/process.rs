@@ -21,6 +21,7 @@ use helios_types::{Format, Record, now_micros};
 use helios_wal::{Wal, WalError};
 use tokio::sync::{Notify, mpsc, watch};
 
+use crate::coverage::{self, Coverage};
 use crate::route::{Routes, Target};
 
 #[derive(Default)]
@@ -58,6 +59,10 @@ pub struct ServerStats {
     /// The same, summed over every segment processed, for a mean.
     pub sum_receipt_to_queryable_micros: AtomicU64,
     pub processed_segments: AtomicU64,
+    /// The sources known, and those of them that have gone silent, as of
+    /// the last look.
+    pub coverage_sources: AtomicU64,
+    pub silent_sources: AtomicU64,
 }
 
 pub struct Core {
@@ -67,6 +72,8 @@ pub struct Core {
     /// The columns every event has, for queries over all of them.
     pub every_event: arrow::datatypes::Fields,
     pub wal: Wal,
+    /// Who is being heard from.
+    pub coverage: Coverage,
     pub stats: ServerStats,
     pub time_bounds: TimeBounds,
     pub flush_bytes: usize,
@@ -177,7 +184,7 @@ impl Core {
         let oldest = records.iter().map(|r| r.received_at).min();
         let count = records.len() as u64;
 
-        let (batches, errors) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (batches, errors, heard) = tokio::task::spawn_blocking(move || -> Result<_> {
             let parsed = parse_all(&routes, records);
             let errors = parsed.iter().filter(|(_, p, _)| p.error.is_some()).count() as u64;
 
@@ -197,24 +204,34 @@ impl Core {
                 }
             }
 
+            // Who each row came from is counted as the rows are made.
+            let mut heard = HashMap::new();
             let mut batches = Vec::new();
             if !plain.0.is_empty() {
                 let batch = build_batch(&schema, &plain.0, &plain.1, bounds)?;
+                let made = std::slice::from_ref(&batch);
+                coverage::gather(&mut heard, None, plain.0.iter(), made)?;
                 batches.push((RECORDS.to_string(), batch));
             }
             for (target, rows) in routes.targets.iter().zip(mapped) {
                 if !rows.is_empty() {
                     let made = map_all(target, &rows, bounds)
                         .with_context(|| format!("mapping the dataset {}", target.dataset))?;
+                    let of = rows.iter().map(|(record, _)| record);
+                    coverage::gather(&mut heard, Some(&target.dataset), of, &made)?;
                     batches.extend(made.into_iter().map(|b| (target.table.clone(), b)));
                 }
             }
-            Ok((batches, errors))
+            Ok((batches, errors, heard))
         })
         .await?
         .with_context(|| format!("building rows from log segment {seq}"))?;
         let rows = batches.iter().map(|(_, b)| b.num_rows()).sum();
         self.store.append(Some(seq), batches)?;
+        // A segment replayed after a crash may have been counted before it.
+        if committed.is_none() || self.coverage.through() < Some(seq) {
+            self.coverage.hear(seq, heard);
+        }
 
         self.stats
             .processed_records
@@ -285,6 +302,41 @@ impl Core {
             // it is short, and half of it is not a state to leave.
             let _ = self.tidy(&retention).await;
         }
+    }
+
+    /// Looks at who is being heard from, says who has gone silent, and
+    /// writes down what is known, now and then until told to stop.
+    pub async fn watch_sources(self: Arc<Self>, every: Duration, mut stop: watch::Receiver<bool>) {
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = stop.changed() => return,
+            }
+            self.check_sources(now_micros()).await;
+        }
+    }
+
+    /// One look, as of `now`.
+    pub async fn check_sources(self: &Arc<Self>, now: i64) -> coverage::Checked {
+        let found = self.coverage.check(now);
+        self.stats
+            .coverage_sources
+            .store(found.sources, Ordering::Relaxed);
+        self.stats
+            .silent_sources
+            .store(found.silent, Ordering::Relaxed);
+        for (dataset, source, quiet_seconds) in &found.went_silent {
+            tracing::warn!(dataset, source, quiet_seconds, "a source has gone silent");
+        }
+        let core = self.clone();
+        match tokio::task::spawn_blocking(move || core.coverage.save()).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => tracing::error!("what is known of sources was not written: {e:#}"),
+            Err(e) => tracing::error!("what is known of sources was not written: {e}"),
+        }
+        found
     }
 
     pub async fn compact(&self, compaction: &Compaction) -> Result<Compacted> {

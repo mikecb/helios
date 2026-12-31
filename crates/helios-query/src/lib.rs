@@ -10,6 +10,7 @@
 mod committed;
 mod functions;
 mod needles;
+mod reckoned;
 
 use std::sync::Arc;
 
@@ -25,6 +26,8 @@ use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::prelude::{SessionConfig, SessionContext};
 use helios_store::Store;
 
+pub use reckoned::Reckoned;
+
 /// The table of every event, whatever its dataset.
 pub const EVENTS: &str = "events";
 
@@ -39,7 +42,21 @@ pub async fn query(
     sql: &str,
     limits: &Limits,
 ) -> Result<SendableRecordBatchStream> {
+    query_with(store, events, &[], sql, limits).await
+}
+
+/// [`query`], with tables beside the store's that are worked out when read.
+pub async fn query_with(
+    store: &Store,
+    events: &Fields,
+    reckoned: &[Reckoned],
+    sql: &str,
+    limits: &Limits,
+) -> Result<SendableRecordBatchStream> {
     let ctx = context(store, events, limits).await?;
+    for table in reckoned {
+        ctx.register_table(table.name.as_str(), Arc::new(table.clone()))?;
+    }
     let read_only = SQLOptions::new()
         .with_allow_ddl(false)
         .with_allow_dml(false)

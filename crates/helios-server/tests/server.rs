@@ -1612,3 +1612,108 @@ async fn a_power_cut_between_a_commit_and_its_sync_loses_nothing_and_duplicates_
     assert_eq!(client.stats().await["stepped_back"], 0);
     server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn who_is_being_heard_from_is_known_queried_and_kept() {
+    const HOUR: i64 = 3_600_000_000;
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+
+    // Two hosts' sshd by syslog, which finds the mapping; and a dataset with
+    // no mapping from two sources that name themselves.
+    client.syslog(&server, &[ACCEPTED, FAILED]).await;
+    for source in ["collector-a", "collector-b"] {
+        let response = client
+            .post(
+                &format!("/v1/ingest/app?source={source}"),
+                "{\"n\":1}\n{\"n\":2}\n".to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+    }
+    client.wait_for_counts(2, 4).await;
+
+    // As a table, beside the others.
+    let rows = client
+        .query(
+            "SELECT dataset, source, state, class_uid, class_records, records, \
+             last_heard >= first_heard AS ordered, quiet_seconds < 60 AS just_now \
+             FROM coverage ORDER BY dataset, source",
+        )
+        .await;
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows[0]["dataset"], "app");
+    assert_eq!(rows[0]["source"], "collector-a");
+    assert_eq!(rows[0]["class_uid"], Value::Null);
+    assert_eq!(rows[0]["records"], 2);
+    assert_eq!(rows[1]["source"], "collector-b");
+    // The events of sshd, by the class its mapping gave them.
+    assert_eq!(rows[2]["dataset"], "sshd");
+    assert_eq!(rows[2]["class_uid"], 3002);
+    assert_eq!(rows[2]["class_records"], 2);
+    for row in &rows {
+        assert_eq!(row["state"], "new");
+        assert_eq!(row["ordered"], true);
+        assert_eq!(row["just_now"], true);
+    }
+    // Joined to what it describes, like any table.
+    let joined = client
+        .query(
+            "SELECT c.source, count(*) AS n FROM records r JOIN coverage c \
+             ON r.dataset = c.dataset AND r.source = c.source GROUP BY c.source ORDER BY c.source",
+        )
+        .await;
+    assert_eq!(joined.len(), 2);
+    assert_eq!(joined[0]["n"], 2);
+
+    // And over HTTP without SQL: the same rows.
+    let mut request = client.http.get(format!("{}/v1/coverage", client.base));
+    if let Some(token) = &client.token {
+        request = request.bearer_auth(token);
+    }
+    let text = request.send().await.unwrap().text().await.unwrap();
+    let listed: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(listed.len(), 3);
+    assert_eq!(listed[2]["dataset"], "sshd");
+    assert_eq!(listed[2]["state"], "new");
+
+    // Nothing is silent that has only just been heard, however long passes:
+    // an hour of being heard comes before any judgement.
+    let now = helios_types::now_micros();
+    let (found, _) = server.coverage(now + 48 * HOUR).await;
+    assert_eq!((found.sources, found.silent), (3, 0));
+    let stats = client.stats().await;
+    assert_eq!(stats["coverage_sources"], 3);
+    assert_eq!(stats["silent_sources"], 0);
+
+    // A crash loses none of it: what was written is read, and what the log
+    // gives again is counted once.
+    server.abort();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    let rows = client
+        .query("SELECT dataset, source, records FROM coverage ORDER BY dataset, source")
+        .await;
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    for row in &rows {
+        assert_eq!(row["records"], 2, "{row}");
+    }
+
+    // More from one of them is added to what was known, across a clean stop.
+    client.syslog(&server, &[FAILED]).await;
+    client.wait_for_counts(3, 4).await;
+    server.shutdown().await.unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    let rows = client
+        .query("SELECT records FROM coverage WHERE dataset = 'sshd'")
+        .await;
+    assert_eq!(rows[0]["records"], 3);
+    server.shutdown().await.unwrap();
+}
