@@ -6,12 +6,15 @@ license.workspace = true
 
 [dependencies]
 helios-ingest.workspace = true
+helios-map.workspace = true
+helios-ocsf.workspace = true
 helios-parse.workspace = true
 helios-query.workspace = true
 helios-store.workspace = true
 helios-types.workspace = true
 helios-wal.workspace = true
 anyhow.workspace = true
+arrow.workspace = true
 axum.workspace = true
 datafusion.workspace = true
 futures.workspace = true

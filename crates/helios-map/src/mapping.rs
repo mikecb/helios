@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use helios_ocsf::{Class, Schema, Storage};
 use helios_parse::Parsed;
-use helios_types::{Format, Record, TIME_OUT_OF_RANGE, TimeBounds};
+use helios_types::{Record, TIME_OUT_OF_RANGE, TimeBounds};
 use vrl::compiler::runtime::{Runtime, Terminate};
 use vrl::compiler::state::ExternalEnv;
 use vrl::compiler::{CompileConfig, Program, TargetValue, TimeZone, compile_with_external};
@@ -140,6 +140,12 @@ impl std::fmt::Debug for Mapping {
 }
 
 impl Mapping {
+    /// The mapping for a dataset that has a table and no mapping any more:
+    /// every record is a Base Event, with what the parser found in `unmapped`.
+    pub fn base_events(ocsf_version: &str) -> Result<Mapping, String> {
+        Mapping::compile(".class_uid = 0", ocsf_version)
+    }
+
     /// Compiles a mapping against one version of OCSF. The error is the
     /// compiler's own account, with the lines at fault.
     ///
@@ -340,7 +346,7 @@ impl<'m> Mapper<'m> {
             // The record is kept as it was parsed, in no class, with the reason.
             Err(why) => {
                 notes.push(format!("mapping: {why}"));
-                (ObjectMap::new(), fields(record, parsed), false)
+                (ObjectMap::new(), fields(parsed), false)
             }
         };
 
@@ -415,7 +421,7 @@ impl<'m> Mapper<'m> {
     /// Runs the program. `Ok` is the event it left, `.record` and all.
     fn run(&mut self, record: &Record, parsed: &Parsed) -> Result<ObjectMap, String> {
         let mut event = ObjectMap::new();
-        event.insert("record".into(), Value::Object(fields(record, parsed)));
+        event.insert("record".into(), Value::Object(fields(parsed)));
         let timestamp = |micros: i64| {
             chrono::DateTime::from_timestamp_micros(micros).map_or(Value::Null, Value::Timestamp)
         };
@@ -604,18 +610,39 @@ impl<'m> Mapper<'m> {
     }
 }
 
-/// The fields the parser found in a record, as the program is given them:
-/// the object itself for a JSON record, the parts of a syslog message, and
-/// nothing for text nobody has parsed.
-fn fields(record: &Record, parsed: &Parsed) -> ObjectMap {
-    let text = match (record.format, &parsed.fields) {
-        (_, Some(fields)) => fields.as_bytes(),
-        (Format::Json, None) if parsed.error.is_none() => &record.body[..],
-        _ => return ObjectMap::new(),
-    };
-    match serde_json::from_slice::<Value>(text) {
-        Ok(Value::Object(fields)) => fields,
-        _ => ObjectMap::new(),
+/// The fields the parser found, as the program is given them.
+fn fields(parsed: &Parsed) -> ObjectMap {
+    match &parsed.fields {
+        Some(fields) => fields
+            .iter()
+            .map(|(name, value)| (name.as_str().into(), from_json(value)))
+            .collect(),
+        None => ObjectMap::new(),
+    }
+}
+
+/// A JSON value as VRL holds one. The parsers stop at a depth, so this may
+/// recurse.
+fn from_json(value: &serde_json::Value) -> Value {
+    use serde_json::Value as Json;
+    match value {
+        Json::Null => Value::Null,
+        Json::Bool(b) => Value::Boolean(*b),
+        Json::Number(n) => match (n.as_i64(), n.as_f64()) {
+            (Some(i), _) => Value::Integer(i),
+            // A whole number too large for 64 bits signed, or a fraction. JSON
+            // has no NaN, so there is always a float to give.
+            (None, Some(f)) => Value::from_f64_or_zero(f),
+            (None, None) => Value::Null,
+        },
+        Json::String(s) => Value::from(s.as_str()),
+        Json::Array(elements) => Value::Array(elements.iter().map(from_json).collect()),
+        Json::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(name, value)| (name.as_str().into(), from_json(value)))
+                .collect(),
+        ),
     }
 }
 

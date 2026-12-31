@@ -23,7 +23,7 @@ pub fn parse(body: &[u8]) -> Parsed {
             };
         }
     };
-    let Value::Object(map) = &value else {
+    let Value::Object(map) = value else {
         return Parsed {
             error: Some("json record is not an object".to_string()),
             ..Parsed::default()
@@ -32,7 +32,7 @@ pub fn parse(body: &[u8]) -> Parsed {
     let time = TIME_KEYS.iter().find_map(|k| map.get(*k).and_then(time_of));
     Parsed {
         time,
-        fields: None,
+        fields: Some(map),
         error: None,
     }
 }
@@ -66,7 +66,7 @@ mod tests {
             let p = parse(body.as_bytes());
             assert_eq!(p.time, Some(T), "{body}");
             assert_eq!(p.error, None);
-            assert_eq!(p.fields, None);
+            assert!(p.fields.is_some());
         }
     }
 
@@ -79,7 +79,8 @@ mod tests {
     #[test]
     fn no_time_is_not_an_error() {
         let p = parse(br#"{"msg":"hello","time":null}"#);
-        assert_eq!(p, Parsed::default());
+        assert_eq!((p.time, &p.error), (None, &None));
+        assert_eq!(p.fields.unwrap()["msg"], "hello");
     }
 
     #[test]

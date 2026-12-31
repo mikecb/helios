@@ -15,7 +15,7 @@ pub fn parse(body: &[u8], received_at: i64) -> Parsed {
         fields.insert("message".into(), Value::from(text));
         return Parsed {
             time: None,
-            fields: Some(Value::Object(fields).to_string()),
+            fields: Some(fields),
             error: Some("syslog message has no priority".to_string()),
         };
     };
@@ -28,7 +28,7 @@ pub fn parse(body: &[u8], received_at: i64) -> Parsed {
     };
     Parsed {
         time,
-        fields: Some(Value::Object(fields).to_string()),
+        fields: Some(fields),
         error: None,
     }
 }
@@ -199,7 +199,7 @@ mod tests {
     const NOW: i64 = 1_798_632_000_000_000;
 
     fn fields(p: &Parsed) -> Value {
-        serde_json::from_str(p.fields.as_ref().unwrap()).unwrap()
+        Value::Object(p.fields.clone().unwrap())
     }
 
     #[test]

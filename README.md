@@ -18,17 +18,19 @@ records to OCSF events exist and are tested, and are not yet run on what arrives
 ## What runs today
 
 Records come in over HTTP and syslog, are written to a write-ahead log before they
-are acknowledged, and can be queried with SQL within a fraction of a second. About
-once a minute they are committed to an Apache Iceberg table of Parquet files on
-local disk, with a SQLite catalog beside it. There is no schema yet beyond what the
-parser finds, no index, no compaction, no rules and no graph.
+are acknowledged, and can be queried with SQL within a fraction of a second. A
+record whose dataset has a mapping becomes an [OCSF](https://schema.ocsf.io) event
+in a table of that dataset's own; the rest are kept as they came. About once a
+minute everything is committed to Apache Iceberg tables of Parquet files on local
+disk, with a SQLite catalog beside them. There is no index yet, no compaction, no
+rules and no graph.
 
 ```bash
 cargo build --release
 ```
 
 ```bash
-./target/release/helios serve --data-dir ./data --syslog-udp 127.0.0.1:5514 --syslog-tcp 127.0.0.1:5514
+./target/release/helios serve --data-dir ./data --packs ./packs --syslog-udp 127.0.0.1:5514 --syslog-tcp 127.0.0.1:5514
 ```
 
 Send it something, one JSON object to a line, into a dataset you name:
@@ -38,13 +40,18 @@ curl -sS --data-binary @events.jsonl 'http://127.0.0.1:8760/v1/ingest/okta'
 ```
 
 ```bash
-logger --server 127.0.0.1 --port 5514 --udp 'Failed password for root from 203.0.113.9'
+logger --server 127.0.0.1 --port 5514 --udp --tag sshd 'Failed password for root from 203.0.113.9 port 4242 ssh2'
 ```
 
-And ask:
+And ask. What `okta` sent is records, since nothing here has a mapping for it; what
+sshd wrote is events:
 
 ```bash
-./target/release/helios query "SELECT time, dataset, json_get(raw, 'actor.name') AS who FROM events WHERE raw LIKE '%FAILURE%' ORDER BY time DESC LIMIT 20"
+./target/release/helios query "SELECT time, dataset, json_get(raw, 'actor.name') AS who FROM records WHERE raw LIKE '%FAILURE%' ORDER BY time DESC LIMIT 20"
+```
+
+```bash
+./target/release/helios query "SELECT time, \"user\".name, src_endpoint.ip FROM sshd WHERE status_id = 2 ORDER BY time DESC LIMIT 20"
 ```
 
 ### In
@@ -63,11 +70,36 @@ that cannot be read as its format is kept anyway, with the reason beside it.
 ### Out
 
 `POST /v1/query` takes one SQL statement (DataFusion's dialect) and returns JSON
-Lines. Queries can only read. One table, `events`:
+Lines. Queries can only read. The tables:
+
+| Table | |
+|---|---|
+| one for each dataset with a mapping, named for it (`sshd`) | Its events, with every OCSF attribute its mapping fills. `.` and `-` in a dataset's name are `_` in its table's |
+| `events` | Every event from all of those, with the dataset and the columns every event has |
+| `records` | The records of datasets with no mapping, as they came |
+
+Every event has these columns, and `events` has these and `dataset`:
 
 | Column | |
 |---|---|
 | `time` | When it happened, by the record's own account; when it was received, if the record does not say or says something more than 400 days old or a day ahead |
+| `class_uid`, `class_name`, `category_uid`, `category_name` | What kind of event it is, in OCSF's terms |
+| `activity_id`, `activity_name`, `type_uid`, `type_name`, `severity_id`, `severity` | What happened, and how much it matters |
+| `raw_data` | The record as received |
+| `unmapped` | Whatever of the record its mapping did not take, as JSON |
+| `metadata.logged_time`, `metadata.log_source`, `metadata.log_format` | When Helios received it, from whom, and how it was read |
+| `metadata.debug` | Anything that went wrong on the way. Null for an event that came through cleanly |
+| `metadata.version` | The version of OCSF the event is in |
+
+A dataset's own table has these and what its mapping fills: `user.name`,
+`src_endpoint.ip`, `status_id` and so on for `sshd`. `user` is a word SQL keeps, so
+it is written in quotes wherever it comes: `"user".name`, `actor."user".uid`.
+
+`records` has:
+
+| Column | |
+|---|---|
+| `time` | As above |
 | `received_at` | When Helios received it |
 | `dataset`, `source`, `format` | Where it was put, who sent it, and `json`, `syslog` or `text` |
 | `raw` | The record as received |
@@ -75,8 +107,10 @@ Lines. Queries can only read. One table, `events`:
 | `error` | Why the record could not be read, or why its own time was not used |
 | `raw_bytes` | The exact bytes, only where they were not UTF-8 |
 
-`json_get(text, 'a.b.0.c')` reaches into `raw` or `fields`. `GET /v1/stats` reports
-what was received, refused, buffered and flushed.
+`json_get(text, 'a.b.0.c')` reaches into `raw`, `fields` or `unmapped`.
+`GET /v1/stats` reports what was received, refused, buffered and flushed, and for
+each mapped dataset how many records its mapping made events of and how many it
+could not.
 
 ### Guarding it
 
@@ -102,14 +136,22 @@ field nobody mapped is never lost; a mapping that fails on a record costs that
 record its class and nothing else. [packs/README.md](packs/README.md) is how to
 write one.
 
-`helios serve` does not use packs yet: records still land as phase 1 stored them.
-That is the next piece.
+`helios serve --packs <directory>` uses every pack in the directory. Their mappings
+run inside Helios, so the directory should hold only packs you have read. A dataset
+gets its table the first time Helios starts with a pack for it, and from then on
+its records are events. What arrived before stays in `records`. A syslog message
+finds its pack by the program that wrote it, whichever dataset the listener puts
+syslog in. A pack that does not load stops Helios starting, and says why.
 
 ### What it does not do yet
 
 - Files are never compacted and snapshots never expired, so a store that runs for
   months collects small files and metadata. That is step 2.
 - A search for a string reads every row in the time range. Indexes are step 2.
+- Records that arrived before their dataset had a pack are not made events
+  afterwards.
+- `events` has only the columns every event has. Asking every source at once for
+  `user.name` is not built yet; ask each dataset's table.
 - RFC 3164 syslog times carry no zone or year: UTC and the nearest year are assumed.
 - The write-ahead log and the table are on local disk; object storage comes with
   scale-out.
@@ -186,14 +228,16 @@ builder or the flush; not yet profiled), not by the machine.
   steady load and about a second at worst when the machine is saturated. With one
   record and an idle server it is 58 ms, of which 50 is the wait to share a log
   write with others (`--linger-ms`).
-- **Needle search.** Finding one string in 5 million events (2.4 GB raw) took 2.7 s,
-  and in 10 million 5.4 s: about 0.9 GB of raw log a second, in a straight line,
-  because there is no index and the table is read as a single stream. Naming the
-  dataset cut it to a third. That is seconds for days of a home's logs and not for
-  thirty, so the indexes of step 2 are needed at home scale too, not only at 20 TB.
-- **Reaching into JSON.** A filter on two `json_get` calls took 8 s over 5 million
-  events, three times the cost of the string search, since each call parses the
-  record. This is what a schema is for.
+- **Needle search.** Finding one string in 5 million records (2.4 GB raw) takes
+  0.6 s: about 4 GB of raw log a second on four cores, reading every row, because
+  there is no index. Naming the dataset cuts it to 0.23 s. Step 1 took 2.7 s for
+  the same search, reading the table as a single stream; step 2 reads it on every
+  core (DESIGN 8.1). That is still time in proportion to the data, so the indexes
+  of step 2 are needed all the same.
+- **Reaching into JSON.** A filter on two `json_get` calls takes 3.5 s over 5 million
+  records, six times the cost of the string search, since each call parses the
+  record. This is what a schema is for: the same question of 2 million mapped
+  events, `"user".name = … AND status_id = 2`, takes 25 ms.
 - **Restart.** 70 ms after a clean stop. After `kill -9` with 800,000 acknowledged
   records not yet in the table (208 MB of log), 0.7 s, with every record present
   once.
@@ -203,6 +247,16 @@ builder or the flush; not yet profiled), not by the machine.
   expressions, parsed, mapped to OCSF and built into columns. Parsing the same
   lines alone is over a million a second, so mapping is by far the dearest thing
   done to a record. It divides across cores. DESIGN 5.2 has where the time goes.
+
+- **Mapping on the way in.** `helios bench --sshd` against `helios serve --packs`:
+  2 million sshd lines of 107 bytes became OCSF events at 177,000 a second, with
+  3.3 of the four cores busy. That is 18 microseconds of a core for each line,
+  against 1.6 for the same line kept as it came: mapping is eleven times the cost
+  of everything else done to a record, and one core maps about 0.5 TB a day of
+  lines this short.
+  Receipt to queryable was 0.54 s at that rate. An event is larger than its line:
+  the names OCSF gives things, and the line itself kept in `raw_data`, came to 48
+  bytes an event stored against 20 for the line alone.
 
 Not measured: real logs, syslog at a rate, a run of hours (so nothing is known
 about many small files or a long history of snapshots), and reads from a cold disk.

@@ -1,18 +1,20 @@
-//! Building Arrow batches of events from parsed records.
+//! Building Arrow batches for the tables: of records from parsed records,
+//! and of events from columns built by name.
 
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use arrow::array::{
-    ArrayRef, AsArray, BinaryBuilder, RecordBatch, StringBuilder, TimestampMicrosecondArray,
+    Array, ArrayRef, AsArray, BinaryBuilder, ListArray, RecordBatch, RecordBatchOptions,
+    StringBuilder, StructArray, TimestampMicrosecondArray, new_null_array,
 };
 use arrow::compute::{SortColumn, cast, concat_batches, lexsort_to_indices, take_record_batch};
-use arrow::datatypes::{DataType, SchemaRef, TimeUnit, TimestampMicrosecondType};
+use arrow::datatypes::{DataType, Field, Fields, SchemaRef, TimeUnit, TimestampMicrosecondType};
 use helios_parse::Parsed;
-use helios_types::{Record, TIME_OUT_OF_RANGE, TimeBounds};
+use helios_types::{Format, Record, TIME_OUT_OF_RANGE, TimeBounds};
 
-/// Builds one batch in the events table's schema. `records` and `parsed` run in
-/// step.
+/// Builds one batch in the schema of the table of records. `records` and
+/// `parsed` run in step.
 pub fn build_batch(
     schema: &SchemaRef,
     records: &[Record],
@@ -57,7 +59,11 @@ pub fn build_batch(
                 raw_bytes.append_value(&r.body);
             }
         }
-        fields.append_option(p.fields.as_deref());
+        // A JSON record's fields are the record, which `raw` already holds.
+        match r.format {
+            Format::Json => fields.append_null(),
+            _ => fields.append_option(p.fields_json()),
+        }
         error.append_option(why.as_deref());
     }
 
@@ -94,16 +100,98 @@ pub fn build_batch(
     Ok(RecordBatch::try_new(schema.clone(), columns)?)
 }
 
-/// Joins the buffered batches and orders them by dataset, then event time, so
-/// that each file is sorted on the columns queries most often filter by.
+/// Joins the buffered batches and orders them by event time, and in the
+/// table of records by dataset first, so that each file is sorted on what
+/// queries most often filter by.
 pub fn sort_for_write(schema: &SchemaRef, batches: &[RecordBatch]) -> Result<Vec<RecordBatch>> {
     let all = concat_batches(schema, batches)?;
-    let column = |name: &str| -> Result<SortColumn> {
-        Ok(SortColumn {
-            values: all.column(schema.index_of(name)?).clone(),
+    let by: Vec<SortColumn> = ["dataset", "time"]
+        .iter()
+        .filter_map(|name| schema.index_of(name).ok())
+        .map(|index| SortColumn {
+            values: all.column(index).clone(),
             options: None,
         })
-    };
-    let order = lexsort_to_indices(&[column("dataset")?, column("time")?], None)?;
+        .collect();
+    let order = lexsort_to_indices(&by, None)?;
     Ok(vec![take_record_batch(&all, &order)?])
+}
+
+/// Arranges columns built by name into a batch for a table: in the table's
+/// order at every depth, carrying the table's own fields, and null where the
+/// table has a column these do not.
+///
+/// What builds events knows the names and types of its columns. The table
+/// also numbers them, and keeps them in the order they were added.
+pub fn conform(fields: &Fields, columns: &[ArrayRef], schema: &SchemaRef) -> Result<RecordBatch> {
+    let rows = columns.first().map_or(0, |c| c.len());
+    let arranged = arrange(fields, columns, schema.fields(), rows, "")?;
+    Ok(RecordBatch::try_new_with_options(
+        schema.clone(),
+        arranged,
+        &RecordBatchOptions::new().with_row_count(Some(rows)),
+    )?)
+}
+
+fn arrange(
+    fields: &Fields,
+    columns: &[ArrayRef],
+    wanted: &Fields,
+    rows: usize,
+    parent: &str,
+) -> Result<Vec<ArrayRef>> {
+    for field in fields {
+        if wanted.find(field.name()).is_none() {
+            bail!("the table has no column {parent}{}", field.name());
+        }
+    }
+    wanted
+        .iter()
+        .map(|want| match fields.find(want.name()) {
+            Some((at, _)) => fit(&columns[at], want, &format!("{parent}{}", want.name())),
+            None if want.is_nullable() => Ok(new_null_array(want.data_type(), rows)),
+            None => bail!("nothing was given for the column {parent}{}", want.name()),
+        })
+        .collect()
+}
+
+/// One column as the table's field `want` has it.
+fn fit(column: &ArrayRef, want: &Field, path: &str) -> Result<ArrayRef> {
+    Ok(match (column.data_type(), want.data_type()) {
+        (DataType::Struct(fields), DataType::Struct(wanted)) => {
+            let from = column.as_struct();
+            let children = arrange(
+                fields,
+                from.columns(),
+                wanted,
+                from.len(),
+                &format!("{path}."),
+            )?;
+            Arc::new(StructArray::try_new(
+                wanted.clone(),
+                children,
+                from.nulls().cloned(),
+            )?)
+        }
+        (DataType::List(_), DataType::List(element)) => {
+            let from = column.as_list::<i32>();
+            let values = fit(from.values(), element, path)?;
+            Arc::new(ListArray::try_new(
+                element.clone(),
+                from.offsets().clone(),
+                values,
+                from.nulls().cloned(),
+            )?)
+        }
+        // A zone is a label on the same numbers; see `build_batch`.
+        (
+            DataType::Timestamp(TimeUnit::Microsecond, _),
+            DataType::Timestamp(TimeUnit::Microsecond, zone),
+        ) => {
+            let times = column.as_primitive::<TimestampMicrosecondType>().clone();
+            Arc::new(times.with_timezone_opt(zone.clone()))
+        }
+        (has, wanted) if has == wanted => column.clone(),
+        (has, wanted) => bail!("the column {path} is {wanted} in the table and was built as {has}"),
+    })
 }

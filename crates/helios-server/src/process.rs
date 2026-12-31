@@ -1,16 +1,25 @@
-//! Processing: log segments to parsed events in the store, and flushing.
+//! Processing: log segments to rows in the store's tables, and flushing.
+//!
+//! Each record is parsed, sent to its table (see `route`), and there made a
+//! row: an event, by its dataset's mapping, or a plain record where its
+//! dataset has none.
 
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
+use arrow::array::RecordBatch;
 use helios_ingest::Segment;
+use helios_map::{Mapper, STACK_BYTES};
 use helios_parse::{Parsed, parse};
-use helios_store::{Store, TimeBounds, build_batch};
-use helios_types::{Record, now_micros};
+use helios_store::{RECORDS, Store, TimeBounds, build_batch, conform};
+use helios_types::{Format, Record, now_micros};
 use helios_wal::{Wal, WalError};
 use tokio::sync::{Notify, mpsc, watch};
+
+use crate::route::{Routes, Target};
 
 #[derive(Default)]
 pub struct ServerStats {
@@ -35,6 +44,10 @@ pub struct ServerStats {
 
 pub struct Core {
     pub store: Arc<Store>,
+    /// Where records go. Set once the log has been replayed, and not after.
+    pub routes: RwLock<Arc<Routes>>,
+    /// The columns every event has, for queries over all of them.
+    pub every_event: arrow::datatypes::Fields,
     pub wal: Wal,
     pub stats: ServerStats,
     pub time_bounds: TimeBounds,
@@ -46,24 +59,38 @@ impl Core {
     /// Replays log segments the table does not cover. Returns the number the
     /// next new segment should take.
     pub async fn recover(&self) -> Result<u64> {
-        let committed = self.store.committed_wal_seq();
+        // What each table has committed of the log. A crash between a commit
+        // and the removal of the segments it covered leaves them behind, and
+        // a segment may be in one table and not yet in another, so a table is
+        // given a segment's records only if it does not have them.
+        let committed: HashMap<String, Option<u64>> = self
+            .store
+            .tables()
+            .into_iter()
+            .map(|t| (t.name, t.wal_seq))
+            .collect();
         let wal = self.wal.clone();
-        let pending = tokio::task::spawn_blocking(move || -> Result<Vec<u64>, WalError> {
-            // A crash between a commit and the removal of the segments it
-            // covered leaves them behind. They are already in the table.
-            if let Some(seq) = committed {
-                wal.remove_through(seq)?;
-            }
-            wal.segments()
-        })
-        .await??;
+        let pending = tokio::task::spawn_blocking(move || wal.segments()).await??;
 
-        let mut last = committed.unwrap_or(0);
+        // Numbers are never used twice, even where every segment is gone.
+        let mut last = committed.values().flatten().copied().max().unwrap_or(0);
+        // The segments at the front of the log that gave no table anything:
+        // every record of theirs was already committed.
+        let mut held_through = None;
+        let mut all_held_so_far = true;
         for seq in pending {
             let wal = self.wal.clone();
             match tokio::task::spawn_blocking(move || wal.read(seq)).await? {
                 Ok(records) => {
-                    self.append(Segment { seq, records }).await?;
+                    let rows = self
+                        .append(Segment { seq, records }, Some(&committed))
+                        .await?;
+                    if rows == 0 && all_held_so_far {
+                        held_through = Some(seq);
+                        last = last.max(seq);
+                        continue;
+                    }
+                    all_held_so_far = false;
                     self.stats.replayed_segments.fetch_add(1, Ordering::Relaxed);
                     // A long log must not be held in memory whole.
                     if self.store.buffered().bytes >= self.flush_bytes {
@@ -82,6 +109,12 @@ impl Core {
             }
             last = last.max(seq);
         }
+        if let Some(seq) = held_through {
+            let wal = self.wal.clone();
+            tokio::task::spawn_blocking(move || wal.remove_through(seq))
+                .await?
+                .context("removing log segments the tables already hold")?;
+        }
         Ok(last + 1)
     }
 
@@ -89,7 +122,7 @@ impl Core {
     pub async fn process(self: Arc<Self>, mut segments: mpsc::Receiver<Segment>) {
         while let Some(segment) = segments.recv().await {
             let seq = segment.seq;
-            if let Err(e) = self.append(segment).await {
+            if let Err(e) = self.append(segment, None).await {
                 // Going on would let a later commit cover this segment and
                 // remove it from the log. Stopping leaves it there to replay.
                 tracing::error!(seq, error = %e, "could not process a log segment; stopping");
@@ -104,19 +137,66 @@ impl Core {
         }
     }
 
-    async fn append(&self, segment: Segment) -> Result<()> {
+    /// Makes a segment's records rows and appends them, all at once.
+    /// `committed`, when replaying, is what each table already has of the
+    /// log: a table is not given a segment it has.
+    async fn append(
+        &self,
+        segment: Segment,
+        committed: Option<&HashMap<String, Option<u64>>>,
+    ) -> Result<usize> {
         let Segment { seq, records } = segment;
-        let (schema, bounds) = (self.store.schema(), self.time_bounds);
+        let routes = self.routes.read().unwrap().clone();
+        let has =
+            |table: &str| committed.is_some_and(|c| c.get(table).copied().flatten() >= Some(seq));
+        let skip_records = has(RECORDS);
+        let skip: Vec<bool> = routes.targets.iter().map(|t| has(&t.table)).collect();
+        let schema = self
+            .store
+            .schema(RECORDS)
+            .context("the table of records is always there")?;
+        let bounds = self.time_bounds;
         let oldest = records.iter().map(|r| r.received_at).min();
         let count = records.len() as u64;
-        let (batch, errors) = tokio::task::spawn_blocking(move || {
-            let parsed = parse_all(&records);
-            let errors = parsed.iter().filter(|p| p.error.is_some()).count() as u64;
-            build_batch(&schema, &records, &parsed, bounds).map(|b| (b, errors))
+
+        let (batches, errors) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let parsed = parse_all(&routes, records);
+            let errors = parsed.iter().filter(|(_, p, _)| p.error.is_some()).count() as u64;
+
+            // Each record to its table, keeping the order they came in.
+            let mut plain: (Vec<Record>, Vec<Parsed>) = Default::default();
+            let mut mapped: Vec<Vec<(Record, Parsed)>> =
+                routes.targets.iter().map(|_| Vec::new()).collect();
+            for (record, parsed, target) in parsed {
+                match target.or_else(|| routes.for_syslog(&record, &parsed)) {
+                    Some(at) if skip[at] => {}
+                    Some(at) => mapped[at].push((record, parsed)),
+                    None if skip_records => {}
+                    None => {
+                        plain.0.push(record);
+                        plain.1.push(parsed);
+                    }
+                }
+            }
+
+            let mut batches = Vec::new();
+            if !plain.0.is_empty() {
+                let batch = build_batch(&schema, &plain.0, &plain.1, bounds)?;
+                batches.push((RECORDS.to_string(), batch));
+            }
+            for (target, rows) in routes.targets.iter().zip(mapped) {
+                if !rows.is_empty() {
+                    let made = map_all(target, &rows, bounds)
+                        .with_context(|| format!("mapping the dataset {}", target.dataset))?;
+                    batches.extend(made.into_iter().map(|b| (target.table.clone(), b)));
+                }
+            }
+            Ok((batches, errors))
         })
         .await?
-        .with_context(|| format!("building events from log segment {seq}"))?;
-        self.store.append(batch, Some(seq));
+        .with_context(|| format!("building rows from log segment {seq}"))?;
+        let rows = batches.iter().map(|(_, b)| b.num_rows()).sum();
+        self.store.append(Some(seq), batches)?;
 
         self.stats
             .processed_records
@@ -137,7 +217,7 @@ impl Core {
                 .processed_segments
                 .fetch_add(1, Ordering::Relaxed);
         }
-        Ok(())
+        Ok(rows)
     }
 
     /// Flushes on a timer and whenever the buffer fills, until told to stop.
@@ -159,7 +239,22 @@ impl Core {
         }
     }
 
-    /// Commits the buffer to the table, then removes the log it covers.
+    /// Writes everything the log holds to its tables, so that none of it is
+    /// left to be replayed. Fails if anything remains.
+    pub async fn empty_the_log(&self) -> Result<()> {
+        self.flush().await?;
+        let wal = self.wal.clone();
+        let left = tokio::task::spawn_blocking(move || wal.segments()).await??;
+        if !left.is_empty() {
+            bail!(
+                "{} log segments could not be written to their tables",
+                left.len()
+            );
+        }
+        Ok(())
+    }
+
+    /// Commits what is buffered to the tables, then removes the log it covers.
     pub async fn flush(&self) -> Result<()> {
         let started = Instant::now();
         let flushed = match self.store.flush().await {
@@ -201,23 +296,100 @@ impl Core {
     }
 }
 
+/// How many records are worth a thread of their own.
+const WORTH_A_THREAD: usize = 1024;
+
+fn threads_for(records: usize) -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    cores.min(records.div_ceil(WORTH_A_THREAD)).max(1)
+}
+
 /// Parses a segment's records, across the machine's cores when there are
-/// enough of them to be worth it.
-fn parse_all(records: &[Record]) -> Vec<Parsed> {
-    let one = |r: &Record| parse(r.format, &r.body, r.received_at);
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    if threads < 2 || records.len() < 4096 {
-        return records.iter().map(one).collect();
+/// enough of them to be worth it. With each comes the target its dataset
+/// has, if it has one: a dataset's pack may say how its records are read,
+/// whatever they arrived as.
+fn parse_all(routes: &Routes, records: Vec<Record>) -> Vec<(Record, Parsed, Option<usize>)> {
+    let one = |mut record: Record| {
+        let target = routes.for_dataset(&record.dataset);
+        if let Some(format) = target.and_then(|at| routes.targets[at].format) {
+            record.format = format;
+        }
+        let mut parsed = parse(record.format, &record.body, record.received_at);
+        // A JSON record bound for the table of records is kept as its text,
+        // and nothing reads its fields again. Let go of them here, on the
+        // thread that made them, and not a segment's worth at a time later.
+        if target.is_none() && record.format == Format::Json {
+            parsed.fields = None;
+        }
+        (record, parsed, target)
+    };
+    let threads = threads_for(records.len() / 4);
+    if threads < 2 {
+        return records.into_iter().map(one).collect();
     }
     let chunk = records.len().div_ceil(threads);
+    let mut parts = Vec::new();
+    let mut rest = records;
+    while rest.len() > chunk {
+        let tail = rest.split_off(chunk);
+        parts.push(std::mem::replace(&mut rest, tail));
+    }
+    parts.push(rest);
     std::thread::scope(|scope| {
-        let handles: Vec<_> = records
-            .chunks(chunk)
-            .map(|part| scope.spawn(move || part.iter().map(one).collect::<Vec<_>>()))
+        let handles: Vec<_> = parts
+            .into_iter()
+            .map(|part| scope.spawn(move || part.into_iter().map(one).collect::<Vec<_>>()))
             .collect();
         handles
             .into_iter()
             .flat_map(|h| h.join().expect("a parser panicked"))
+            .collect()
+    })
+}
+
+/// Maps one dataset's records to events in its table's shape, across the
+/// machine's cores, and counts what became of them.
+///
+/// Always on threads of its own: a mapping needs more stack than a thread
+/// ordinarily has (see [`STACK_BYTES`]).
+fn map_all(
+    target: &Target,
+    rows: &[(Record, Parsed)],
+    bounds: TimeBounds,
+) -> Result<Vec<RecordBatch>> {
+    let one = |part: &[(Record, Parsed)]| -> Result<RecordBatch> {
+        let mut mapper = Mapper::new(&target.mapping, &target.columns, bounds);
+        let (mut mapped, mut noted, mut unplaced) = (0, 0, 0);
+        for (record, parsed) in part {
+            let said = mapper.map(record, parsed);
+            mapped += said.mapped as u64;
+            noted += said.error.is_some() as u64;
+            unplaced += said.unplaced as u64;
+        }
+        let counts = &target.counts;
+        counts.mapped.fetch_add(mapped, Ordering::Relaxed);
+        counts
+            .base_events
+            .fetch_add(part.len() as u64 - mapped, Ordering::Relaxed);
+        counts.with_notes.fetch_add(noted, Ordering::Relaxed);
+        counts.unplaced.fetch_add(unplaced, Ordering::Relaxed);
+        let fields = mapper.fields().clone();
+        conform(&fields, &mapper.finish(), &target.schema)
+    };
+    let chunk = rows.len().div_ceil(threads_for(rows.len()));
+    std::thread::scope(|scope| {
+        let handles = rows
+            .chunks(chunk)
+            .map(|part| {
+                std::thread::Builder::new()
+                    .stack_size(STACK_BYTES)
+                    .spawn_scoped(scope, move || one(part))
+            })
+            .collect::<std::io::Result<Vec<_>>>()
+            .context("starting a thread to map on")?;
+        handles
+            .into_iter()
+            .map(|h| h.join().map_err(|_| anyhow!("a mapping thread panicked"))?)
             .collect()
     })
 }
@@ -239,9 +411,9 @@ mod tests {
                 body: format!(r#"{{"ts":{}}}"#, 1_798_632_000 + n).into(),
             })
             .collect();
-        let parsed = parse_all(&records);
-        assert_eq!(parsed.len(), records.len());
-        for (n, p) in parsed.iter().enumerate() {
+        let parsed = parse_all(&Routes::default(), records);
+        assert_eq!(parsed.len(), 10_000);
+        for (n, (_, p, _)) in parsed.iter().enumerate() {
             assert_eq!(p.time, Some((1_798_632_000 + n as i64) * 1_000_000));
         }
     }

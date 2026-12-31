@@ -120,6 +120,31 @@ impl Columns {
         Ok(())
     }
 
+    /// The columns a table already has, read back from its Arrow fields. A
+    /// field that is not an OCSF attribute in this version is left out: it is
+    /// not something a mapping can fill, and reads as null.
+    pub fn from_fields(schema: &Schema, fields: &Fields) -> Columns {
+        fn walk(schema: &Schema, fields: &Fields, path: &mut Vec<String>, into: &mut Columns) {
+            for field in fields {
+                path.push(field.name().clone());
+                let inside = match field.data_type() {
+                    DataType::List(element) => element.data_type(),
+                    other => other,
+                };
+                match inside {
+                    DataType::Struct(children) => walk(schema, children, path, into),
+                    _ => {
+                        let _ = into.add(schema, path);
+                    }
+                }
+                path.pop();
+            }
+        }
+        let mut columns = Columns::default();
+        walk(schema, fields, &mut Vec::new(), &mut columns);
+        columns
+    }
+
     /// Adds every column of `other`. Columns are only ever added: a table
     /// that has held an attribute keeps its column.
     pub fn merge(&mut self, other: &Columns) {
@@ -279,6 +304,25 @@ mod tests {
         assert_eq!(a.paths(), ["status_id", "user.name", "user.uid"]);
         a.merge(&Columns::default());
         assert_eq!(a.paths().len(), 3);
+    }
+
+    #[test]
+    fn columns_are_read_back_from_a_tables_fields() {
+        let s = schema(CURRENT).unwrap();
+        let mut columns = Columns::base(s);
+        for path in [
+            vec!["user", "name"],
+            vec!["observables", "name"],
+            vec!["src_endpoint", "location", "coordinates"],
+            vec!["api", "request", "data"],
+        ] {
+            columns.add(s, &path).unwrap();
+        }
+        // In whatever order the table keeps them, with whatever else it has.
+        let mut fields: Vec<_> = columns.fields().iter().cloned().collect();
+        fields.reverse();
+        fields.push(Arc::new(Field::new("not_ocsf", DataType::Utf8, true)));
+        assert_eq!(Columns::from_fields(s, &fields.into()), columns);
     }
 
     #[test]

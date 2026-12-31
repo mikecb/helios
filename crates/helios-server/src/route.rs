@@ -1,0 +1,337 @@
+//! Which table a record goes to, and by which mapping.
+//!
+//! A dataset with a mapping has a table of events of its own. A record
+//! belongs to one by the dataset it arrived in, or, for a syslog message that
+//! arrived in a dataset with no mapping, by the program that wrote it: a
+//! syslog listener hears many programs on one port.
+//!
+//! Where a record goes must not change while the log still holds records
+//! that have been routed. A table knows which of a log segment's records it
+//! has by the segment's number alone, so a record replayed to a different
+//! table than it first went to would be kept twice. So the routes are part of
+//! each table: the dataset it holds and the programs it takes are its own
+//! properties, the log is replayed by the routes the tables record, and only
+//! when the log is empty are new tables made and routes changed.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use anyhow::{Context, Result, anyhow, bail};
+use arrow::datatypes::{Fields, SchemaRef};
+use helios_map::{Columns, Mapping, Pack, STACK_BYTES};
+use helios_parse::Parsed;
+use helios_store::{RESERVED, Store, TableInfo};
+use helios_types::{Format, Record};
+use serde::Serialize;
+
+/// The table property listing the programs whose syslog messages a table
+/// takes, separated by commas.
+pub const SYSLOG_APP_PROPERTY: &str = "helios.syslog-app";
+/// The table property holding the version of OCSF a table's columns are of.
+pub const OCSF_PROPERTY: &str = "helios.ocsf";
+
+/// One dataset's events: where they go and how they are made.
+pub struct Target {
+    pub table: String,
+    pub dataset: String,
+    /// How the dataset's records are read, where not as they arrive.
+    pub format: Option<Format>,
+    pub mapping: Arc<Mapping>,
+    /// The table's columns, as what builds events knows them.
+    pub columns: Columns,
+    /// The table's columns, as the table knows them.
+    pub schema: SchemaRef,
+    pub apps: Vec<String>,
+    pub counts: Arc<Counts>,
+}
+
+/// What has happened to one dataset's records since start.
+#[derive(Default)]
+pub struct Counts {
+    /// Events the mapping made.
+    pub mapped: AtomicU64,
+    /// Records the mapping could not make an event of, kept as Base Events.
+    pub base_events: AtomicU64,
+    /// Events with something noted as having gone wrong.
+    pub with_notes: AtomicU64,
+    /// Events with values that had no column.
+    pub unplaced: AtomicU64,
+}
+
+#[derive(Serialize)]
+pub struct CountsSnapshot {
+    pub table: String,
+    pub mapped: u64,
+    pub base_events: u64,
+    pub with_notes: u64,
+    pub unplaced: u64,
+}
+
+#[derive(Default)]
+pub struct Routes {
+    pub targets: Vec<Arc<Target>>,
+    by_dataset: HashMap<String, usize>,
+    by_app: HashMap<String, usize>,
+}
+
+impl Routes {
+    /// The target a record arriving in this dataset has, if it has one.
+    pub fn for_dataset(&self, dataset: &str) -> Option<usize> {
+        self.by_dataset.get(dataset).copied()
+    }
+
+    /// The target of a syslog message whose dataset has none, by the program
+    /// that wrote it.
+    pub fn for_syslog(&self, record: &Record, parsed: &Parsed) -> Option<usize> {
+        if record.format != Format::Syslog || self.by_app.is_empty() {
+            return None;
+        }
+        let app = parsed.fields.as_ref()?.get("app")?.as_str()?;
+        self.by_app.get(app).copied()
+    }
+
+    pub fn counts(&self) -> BTreeMap<String, CountsSnapshot> {
+        let load = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        self.targets
+            .iter()
+            .map(|t| {
+                let snapshot = CountsSnapshot {
+                    table: t.table.clone(),
+                    mapped: load(&t.counts.mapped),
+                    base_events: load(&t.counts.base_events),
+                    with_notes: load(&t.counts.with_notes),
+                    unplaced: load(&t.counts.unplaced),
+                };
+                (t.dataset.clone(), snapshot)
+            })
+            .collect()
+    }
+
+    fn push(&mut self, target: Target) -> Result<()> {
+        let at = self.targets.len();
+        for app in &target.apps {
+            if let Some(other) = self.by_app.insert(app.clone(), at) {
+                bail!(
+                    "syslog messages from {app} are claimed by both the datasets {} and {}",
+                    self.targets[other].dataset,
+                    target.dataset
+                );
+            }
+        }
+        self.by_dataset.insert(target.dataset.clone(), at);
+        self.targets.push(Arc::new(target));
+        Ok(())
+    }
+}
+
+/// A dataset some pack has a mapping for.
+#[derive(Clone)]
+pub struct Wanted {
+    pub dataset: String,
+    pub format: Option<Format>,
+    pub mapping: Arc<Mapping>,
+    pub apps: Vec<String>,
+}
+
+impl Wanted {
+    fn ocsf(&self) -> &str {
+        &self.mapping.schema().version
+    }
+}
+
+/// The name of a dataset's table. A dataset's name may hold `.` and `-`,
+/// which SQL would need quoted in a table's.
+pub fn table_name(dataset: &str) -> String {
+    dataset.replace(['.', '-'], "_")
+}
+
+/// Loads every pack under `dir`: each directory in it that holds a
+/// `pack.toml`. These are mappings whoever runs Helios put there, which is
+/// what makes them approved (DESIGN 5.2).
+pub fn load_packs(dir: &Path) -> Result<Vec<Wanted>> {
+    let mut dirs = Vec::new();
+    for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let path = entry?.path();
+        if path.join("pack.toml").is_file() {
+            dirs.push(path);
+        }
+    }
+    dirs.sort();
+    // VRL's compiler recurses with the program's nesting.
+    let packs = std::thread::Builder::new()
+        .stack_size(STACK_BYTES)
+        .spawn(move || {
+            dirs.iter()
+                .map(|d| Pack::load(d))
+                .collect::<Result<Vec<_>>>()
+        })?
+        .join()
+        .map_err(|_| anyhow!("compiling the mappings panicked"))??;
+
+    let mut wanted: Vec<Wanted> = Vec::new();
+    let mut tables: HashMap<String, String> = HashMap::new();
+    for pack in packs {
+        for dataset in pack.datasets {
+            let table = table_name(&dataset.name);
+            if RESERVED.contains(&table.as_str()) {
+                bail!(
+                    "the pack {} has a mapping for a dataset named {}, which is a name Helios keeps",
+                    pack.name,
+                    dataset.name
+                );
+            }
+            if let Some(other) = tables.insert(table.clone(), dataset.name.clone()) {
+                bail!(
+                    "the datasets {other} and {} would both have the table {table}",
+                    dataset.name
+                );
+            }
+            for warning in dataset.mapping.warnings() {
+                tracing::warn!(pack = pack.name, dataset = dataset.name, "{warning}");
+            }
+            wanted.push(Wanted {
+                dataset: dataset.name,
+                format: dataset.format,
+                mapping: Arc::new(dataset.mapping),
+                apps: dataset.syslog_app,
+            });
+        }
+    }
+    Ok(wanted)
+}
+
+/// Whether the tables there are differ from the ones wanted in where records
+/// go: a dataset with a mapping and no table yet, or a table that takes
+/// different programs' syslog messages than its pack now says.
+pub fn changes(store: &Store, wanted: &[Wanted]) -> bool {
+    let tables = store.tables();
+    wanted.iter().any(|w| {
+        match tables
+            .iter()
+            .find(|t| t.dataset.as_deref() == Some(&w.dataset))
+        {
+            Some(table) => apps_of(table) != w.apps,
+            None => true,
+        }
+    })
+}
+
+fn apps_of(table: &TableInfo) -> Vec<String> {
+    match table.properties.get(SYSLOG_APP_PROPERTY) {
+        Some(list) if !list.is_empty() => list.split(',').map(str::to_string).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The routes of the tables there are, each with the mapping its dataset now
+/// has, and with whatever columns that mapping newly fills added to it.
+/// Nothing about where a record goes is changed: each table takes the
+/// programs it took.
+pub async fn of_tables(store: &Store, wanted: &[Wanted]) -> Result<Routes> {
+    let mut routes = Routes::default();
+    for table in store.tables() {
+        let Some(dataset) = table.dataset.clone() else {
+            continue;
+        };
+        let was = table.properties.get(OCSF_PROPERTY).cloned();
+        let mut now = match wanted.iter().find(|w| w.dataset == dataset) {
+            Some(w) => {
+                if was.as_deref().is_some_and(|was| was != w.ocsf()) {
+                    bail!(
+                        "the table {} holds OCSF {} and the mapping for {dataset} is for {}; \
+                         moving a table to another version is not something Helios does yet",
+                        table.name,
+                        was.unwrap_or_default(),
+                        w.ocsf()
+                    );
+                }
+                w.clone()
+            }
+            None => {
+                // Its pack is gone. The table stays, and so does the route:
+                // the dataset's records are kept as events that say only
+                // what the parser found.
+                tracing::warn!(
+                    dataset,
+                    "no pack has a mapping for this dataset any more; its records are kept as Base Events"
+                );
+                let ocsf = was.unwrap_or_else(|| helios_ocsf::CURRENT.to_string());
+                Wanted {
+                    dataset,
+                    format: None,
+                    mapping: Arc::new(Mapping::base_events(&ocsf).map_err(|e| anyhow!(e))?),
+                    apps: Vec::new(),
+                }
+            }
+        };
+        now.apps = apps_of(&table);
+        let counts = Arc::new(Counts::default());
+        routes.push(target(store, &table.name, now, Some(&table.schema), counts).await?)?;
+    }
+    Ok(routes)
+}
+
+/// The routes the packs ask for: the tables there are, each now taking the
+/// programs its pack says, and a new table for each dataset that has a
+/// mapping and no table. Only for when the log is empty.
+pub async fn of_packs(store: &Store, before: &Routes, wanted: &[Wanted]) -> Result<Routes> {
+    let mut routes = Routes::default();
+    for was in &before.targets {
+        let now = Wanted {
+            dataset: was.dataset.clone(),
+            format: was.format,
+            mapping: was.mapping.clone(),
+            // A table whose pack is gone keeps the programs it took.
+            apps: match wanted.iter().find(|w| w.dataset == was.dataset) {
+                Some(w) => w.apps.clone(),
+                None => was.apps.clone(),
+            },
+        };
+        let counts = was.counts.clone();
+        routes.push(target(store, &was.table, now, Some(&was.schema), counts).await?)?;
+    }
+    for w in wanted {
+        if before.for_dataset(&w.dataset).is_none() {
+            let table = table_name(&w.dataset);
+            let counts = Arc::new(Counts::default());
+            routes.push(target(store, &table, w.clone(), None, counts).await?)?;
+        }
+    }
+    Ok(routes)
+}
+
+async fn target(
+    store: &Store,
+    table: &str,
+    wanted: Wanted,
+    has: Option<&SchemaRef>,
+    counts: Arc<Counts>,
+) -> Result<Target> {
+    let ocsf = wanted.mapping.schema();
+    let mut columns = Columns::base(ocsf);
+    if let Some(has) = has {
+        columns.merge(&Columns::from_fields(ocsf, has.fields()));
+    }
+    columns.merge(wanted.mapping.columns());
+    let fields: Fields = columns.fields();
+    let properties = HashMap::from([
+        (OCSF_PROPERTY.to_string(), wanted.ocsf().to_string()),
+        (SYSLOG_APP_PROPERTY.to_string(), wanted.apps.join(",")),
+    ]);
+    let schema = store
+        .ensure_table(table, &wanted.dataset, &fields, properties)
+        .await
+        .with_context(|| format!("the table for the dataset {}", wanted.dataset))?;
+    Ok(Target {
+        table: table.to_string(),
+        dataset: wanted.dataset,
+        format: wanted.format,
+        mapping: wanted.mapping,
+        columns,
+        schema,
+        apps: wanted.apps,
+        counts,
+    })
+}

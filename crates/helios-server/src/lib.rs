@@ -9,10 +9,11 @@
 
 mod api;
 mod process;
+mod route;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -29,6 +30,11 @@ pub use process::ServerStats;
 pub struct Config {
     /// Everything Helios keeps lives under here.
     pub data_dir: PathBuf,
+    /// A directory of packs: the mappings that make events of records. Each
+    /// dataset one of them maps has a table of its own. They are compiled
+    /// and run in this process, so what is put here is what whoever runs
+    /// Helios has read and approved (DESIGN 5.2).
+    pub packs: Option<PathBuf>,
     pub http: SocketAddr,
     pub syslog_udp: Option<SocketAddr>,
     pub syslog_tcp: Option<SocketAddr>,
@@ -76,6 +82,7 @@ impl Config {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         Self {
             data_dir: data_dir.into(),
+            packs: None,
             http: SocketAddr::from(([127, 0, 0, 1], 8760)),
             syslog_udp: None,
             syslog_tcp: None,
@@ -128,10 +135,22 @@ pub async fn start(config: Config) -> Result<Running> {
             .await
             .context("opening the store")?,
     );
+    let wanted = match config.packs.clone() {
+        Some(dir) => tokio::task::spawn_blocking(move || route::load_packs(&dir))
+            .await?
+            .context("loading the packs")?,
+        None => Vec::new(),
+    };
+    // First the tables there are, each taking what it took: the log is
+    // replayed by the routes its records were first sent by.
+    let routes = route::of_tables(&store, &wanted).await?;
+    let ocsf = helios_ocsf::schema(helios_ocsf::CURRENT).context("the current OCSF")?;
     let wal_dir = config.data_dir.join("wal");
     let wal = tokio::task::spawn_blocking(move || Wal::open(wal_dir)).await??;
     let core = Arc::new(process::Core {
         store,
+        routes: RwLock::new(Arc::new(routes)),
+        every_event: helios_map::Columns::base(ocsf).fields(),
         wal,
         stats: ServerStats::default(),
         time_bounds: config.time_bounds,
@@ -142,6 +161,33 @@ pub async fn start(config: Config) -> Result<Running> {
         .recover()
         .await
         .context("replaying the write-ahead log")?;
+    // Then what the packs now ask for, if that differs, once nothing in the
+    // log was sent by the old routes. If the log cannot be emptied (a table
+    // that cannot be written to), Helios runs as it did, by the routes the
+    // tables record, and tries again at its next start: a new pack waiting
+    // is better than no records taken.
+    if route::changes(&core.store, &wanted) {
+        match core.empty_the_log().await {
+            Ok(()) => {
+                let before = core.routes.read().unwrap().clone();
+                let routes = route::of_packs(&core.store, &before, &wanted).await?;
+                *core.routes.write().unwrap() = Arc::new(routes);
+            }
+            Err(e) => tracing::error!(
+                "the packs ask for tables or routes that are not there, and they cannot be \
+                 made until what the log holds is written: {e:#}. Carrying on as before; \
+                 it is tried again at the next start"
+            ),
+        }
+    }
+    for target in &core.routes.read().unwrap().targets {
+        tracing::info!(
+            dataset = target.dataset,
+            table = target.table,
+            columns = target.columns.paths().len(),
+            "events"
+        );
+    }
 
     let (segments_tx, segments_rx) = mpsc::channel(4);
     let (ingest, writer) = helios_ingest::start(

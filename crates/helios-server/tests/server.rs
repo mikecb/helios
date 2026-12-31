@@ -62,7 +62,7 @@ impl Client {
     }
 
     async fn count(&self, filter: &str) -> i64 {
-        self.query(&format!("SELECT count(*) AS n FROM events {filter}"))
+        self.query(&format!("SELECT count(*) AS n FROM records {filter}"))
             .await[0]["n"]
             .as_i64()
             .unwrap()
@@ -113,7 +113,7 @@ async fn ingest_query_flush_and_restart() {
 
     // Visible before any flush, with the bad line kept and explained.
     let rows = client
-        .query("SELECT raw, error, time FROM events ORDER BY received_at, raw")
+        .query("SELECT raw, error, time FROM records ORDER BY received_at, raw")
         .await;
     assert_eq!(rows.len(), 3);
     let bad: Vec<_> = rows.iter().filter(|r| !r["error"].is_null()).collect();
@@ -181,7 +181,7 @@ async fn a_crash_loses_nothing_acknowledged_and_duplicates_nothing() {
     assert_eq!(client.count("").await, 5);
     assert_eq!(client.stats().await["replayed_segments"], 2);
     let ns: Vec<String> = client
-        .query("SELECT json_get(raw, 'n') AS n FROM events ORDER BY 1")
+        .query("SELECT json_get(raw, 'n') AS n FROM records ORDER BY 1")
         .await
         .iter()
         .map(|r| r["n"].as_str().unwrap().to_string())
@@ -334,7 +334,7 @@ async fn syslog_over_udp_and_tcp() {
         .query(
             "SELECT json_get(fields, 'host') AS host, json_get(fields, 'app') AS app, \
              json_get(fields, 'message') AS message, json_get(fields, 'severity') AS severity, \
-             source, format, error FROM events ORDER BY time",
+             source, format, error FROM records ORDER BY time",
         )
         .await;
     let hosts: Vec<_> = rows.iter().map(|r| r["host"].as_str().unwrap()).collect();
@@ -376,7 +376,7 @@ async fn splunk_collector_events() {
     client.wait_for("", 3).await;
 
     let rows = client
-        .query("SELECT dataset, source, json_get(raw, 'event.status') AS status, time FROM events ORDER BY dataset")
+        .query("SELECT dataset, source, json_get(raw, 'event.status') AS status, time FROM records ORDER BY dataset")
         .await;
     assert_eq!(rows[0]["dataset"], "hec");
     assert_eq!(rows[1]["dataset"], "main");
@@ -441,8 +441,8 @@ async fn requests_that_are_refused() {
     for sql in [
         "DROP VIEW events",
         "CREATE TABLE t AS SELECT 1",
-        "SELECT nope FROM events",
-        "COPY events TO '/tmp/x.csv'",
+        "SELECT nope FROM records",
+        "COPY records TO '/tmp/x.csv'",
     ] {
         let response = client.post("/v1/query", sql).send().await.unwrap();
         assert_eq!(response.status(), 400, "{sql}");
@@ -457,7 +457,7 @@ async fn requests_that_are_refused() {
         .unwrap();
     client.wait_for("", 3).await;
     let response = client
-        .post("/v1/query", "SELECT raw FROM events")
+        .post("/v1/query", "SELECT raw FROM records")
         .send()
         .await
         .unwrap();
@@ -467,7 +467,7 @@ async fn requests_that_are_refused() {
     let json = client
         .post(
             "/v1/query",
-            r#"{"sql":"SELECT source, format FROM events LIMIT 1"}"#,
+            r#"{"sql":"SELECT source, format FROM records LIMIT 1"}"#,
         )
         .header("content-type", "application/json")
         .send()
@@ -581,4 +581,414 @@ async fn the_buffer_flushes_itself_when_it_fills_or_time_passes() {
     }
     assert_eq!(client.stats().await["flushed_rows"], 1);
     server.shutdown().await.unwrap();
+}
+
+// What follows is about events: datasets with a mapping, each in its table.
+
+/// The packs Helios ships with.
+fn packs() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs")
+}
+
+fn with_packs(dir: &Path) -> Config {
+    let mut config = config(dir);
+    config.packs = Some(packs());
+    config.syslog_tcp = Some("127.0.0.1:0".parse().unwrap());
+    config
+}
+
+const ACCEPTED: &str =
+    "<38>Dec 31 02:59:58 web-1 sshd[812]: Accepted password for jo from 10.0.0.5 port 51234 ssh2";
+const FAILED: &str =
+    "<38>Dec 31 03:00:02 web-1 sshd[814]: Failed password for root from 203.0.113.9 port 4242 ssh2";
+const CRON: &str = "<78>Dec 31 03:00:04 web-1 CRON[900]: (root) CMD (run-parts /etc/cron.hourly)";
+
+impl Client {
+    async fn count_in(&self, table: &str) -> i64 {
+        self.query(&format!("SELECT count(*) AS n FROM {table}"))
+            .await[0]["n"]
+            .as_i64()
+            .unwrap()
+    }
+
+    /// Waits for what was acknowledged to be in the tables it belongs to.
+    async fn wait_for_counts(&self, events: i64, records: i64) {
+        for _ in 0..200 {
+            if (self.count_in("events").await, self.count("").await) == (events, records) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!(
+            "expected {events} events and {records} records, found {} and {}",
+            self.count_in("events").await,
+            self.count("").await
+        );
+    }
+
+    /// Sends syslog messages to the listener, on one connection.
+    async fn syslog(&self, server: &Running, lines: &[&str]) {
+        let mut tcp = tokio::net::TcpStream::connect(server.syslog_tcp.unwrap())
+            .await
+            .unwrap();
+        tcp.write_all(format!("{}\n", lines.join("\n")).as_bytes())
+            .await
+            .unwrap();
+        tcp.shutdown().await.unwrap();
+    }
+
+    /// Sends lines to a dataset as text, which is how a file of them arrives.
+    async fn lines(&self, dataset: &str, lines: &[&str]) {
+        let body = format!("{}\n", lines.join("\n"));
+        let path = format!("/v1/ingest/{dataset}?format=text");
+        let response = self.post(&path, body).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+    }
+}
+
+#[tokio::test]
+async fn records_of_a_dataset_with_a_mapping_become_events_in_its_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+
+    // A syslog listener hears every program on one port. What sshd wrote
+    // finds sshd's mapping; what cron wrote has none.
+    client.syslog(&server, &[ACCEPTED, CRON]).await;
+    // Sent to the dataset by name, a line is read as the pack says the
+    // dataset's records are, whatever it arrived as.
+    client.lines("sshd", &[FAILED]).await;
+    client.ingest("a", "{\"n\":1}\n").await;
+    client.wait_for_counts(2, 2).await;
+
+    let check = |client: Client| async move {
+        let rows = client
+            .query(
+                "SELECT class_name, activity_name, status_id, \"user\".name AS who, \
+                 src_endpoint.ip AS ip, metadata.log_format AS format, \
+                 metadata.product.name AS product, raw_data \
+                 FROM sshd ORDER BY \"user\".name",
+            )
+            .await;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["class_name"], "Authentication");
+        assert_eq!(rows[0]["activity_name"], "Logon");
+        assert_eq!(rows[0]["status_id"], 1);
+        assert_eq!(rows[0]["who"], "jo");
+        assert_eq!(rows[0]["ip"], "10.0.0.5");
+        assert_eq!(rows[0]["format"], "syslog");
+        assert_eq!(rows[0]["product"], "OpenSSH");
+        assert_eq!(rows[0]["raw_data"], ACCEPTED);
+        assert_eq!(rows[1]["status_id"], 2);
+        assert_eq!(rows[1]["who"], "root");
+        assert_eq!(rows[1]["format"], "syslog");
+        // Every event, whatever its dataset, with what every event has.
+        let rows = client
+            .query("SELECT dataset, type_name, metadata.log_source IS NOT NULL AS sent FROM events")
+            .await;
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(row["dataset"], "sshd");
+            assert_eq!(row["type_name"], "Authentication: Logon");
+            assert_eq!(row["sent"], true);
+        }
+        // What has no mapping is kept as it came.
+        let rows = client
+            .query("SELECT dataset, json_get(fields, 'app') AS app FROM records ORDER BY dataset")
+            .await;
+        assert_eq!(rows[0]["dataset"], "a");
+        assert_eq!(rows[1]["dataset"], "syslog");
+        assert_eq!(rows[1]["app"], "CRON");
+    };
+    check(Client::new(&server)).await;
+    let stats = client.stats().await;
+    assert_eq!(stats["datasets"]["sshd"]["table"], "sshd");
+    assert_eq!(stats["datasets"]["sshd"]["mapped"], 2);
+    assert_eq!(stats["datasets"]["sshd"]["base_events"], 0);
+    assert_eq!(stats["datasets"]["sshd"]["with_notes"], 0);
+
+    // The same once committed, and after a restart.
+    client.post("/v1/flush", "").send().await.unwrap();
+    check(Client::new(&server)).await;
+    assert_eq!(client.stats().await["wal_segments"], 0);
+    server.shutdown().await.unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    check(Client::new(&server)).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_crash_with_rows_for_two_tables_loses_nothing_and_duplicates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    client.syslog(&server, &[ACCEPTED, CRON]).await;
+    client.wait_for_counts(1, 1).await;
+    client.post("/v1/flush", "").send().await.unwrap();
+    // Acknowledged, in the log, never flushed: rows for both tables.
+    client.syslog(&server, &[FAILED, CRON]).await;
+    client.wait_for_counts(2, 2).await;
+    server.abort();
+
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    assert_eq!(
+        (client.count_in("sshd").await, client.count("").await),
+        (2, 2)
+    );
+    assert!(client.stats().await["replayed_segments"].as_u64().unwrap() >= 1);
+
+    // A crash after the commits and before the log is trimmed: the segments
+    // are on disk and each table already has its rows of them.
+    client.post("/v1/flush", "").send().await.unwrap();
+    client.syslog(&server, &[ACCEPTED, CRON, FAILED]).await;
+    client.wait_for_counts(4, 3).await;
+    let wal = dir.path().join("wal");
+    let saved: Vec<(std::path::PathBuf, Vec<u8>)> = std::fs::read_dir(&wal)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = std::fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect();
+    assert!(!saved.is_empty());
+    client.post("/v1/flush", "").send().await.unwrap();
+    assert_eq!(client.stats().await["wal_segments"], 0);
+    server.abort();
+    for (path, bytes) in &saved {
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    assert_eq!(
+        (client.count_in("sshd").await, client.count("").await),
+        (4, 3)
+    );
+    let stats = client.stats().await;
+    assert_eq!(stats["replayed_segments"], 0);
+    assert_eq!(stats["wal_segments"], 0, "what the tables hold is removed");
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pack_waits_while_the_log_cannot_be_emptied_and_records_are_still_taken() {
+    // A store with no packs, a record in the log, and a table of records
+    // that cannot be written to.
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(config(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    client.ingest("app", r#"{"n":1}"#).await;
+    client.wait_for_counts(0, 1).await;
+    client.post("/v1/flush", "").send().await.unwrap();
+    client.ingest("app", r#"{"n":2}"#).await;
+    client.wait_for_counts(0, 2).await;
+    server.abort();
+    let data = dir.path().join("warehouse/helios/records/data");
+    let aside = dir.path().join("aside");
+    std::fs::rename(&data, &aside).unwrap();
+    std::fs::write(&data, b"in the way").unwrap();
+
+    // Started with a pack. The log cannot be emptied, so sshd gets no table
+    // yet; Helios starts all the same and keeps what it is sent.
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    let stats = client.stats().await;
+    assert_eq!(stats["datasets"], serde_json::json!({}));
+    assert_eq!(stats["flush_failures"], 1);
+    client.syslog(&server, &[ACCEPTED]).await;
+    for _ in 0..200 {
+        if client.stats().await["buffered_rows"] == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(client.stats().await["buffered_rows"], 2);
+    server.abort();
+
+    // Put right. Everything is where the routes of the time sent it, once,
+    // and the pack takes what comes after.
+    std::fs::remove_file(&data).unwrap();
+    std::fs::rename(&aside, &data).unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    assert_eq!(
+        (client.count_in("sshd").await, client.count("").await),
+        (0, 3)
+    );
+    assert_eq!(client.stats().await["wal_segments"], 0);
+    client.syslog(&server, &[FAILED]).await;
+    client.wait_for_counts(1, 3).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_flush_that_fails_for_one_table_keeps_the_log_and_duplicates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    client.syslog(&server, &[ACCEPTED, CRON]).await;
+    client.wait_for_counts(1, 1).await;
+    client.post("/v1/flush", "").send().await.unwrap();
+
+    // The table of records cannot be written to: where its files go there
+    // is now a file.
+    let data = dir.path().join("warehouse/helios/records/data");
+    let aside = dir.path().join("aside");
+    assert!(data.is_dir(), "{}", data.display());
+    std::fs::rename(&data, &aside).unwrap();
+    std::fs::write(&data, b"in the way").unwrap();
+
+    // One segment of the log with a row for each table. The flush commits
+    // the event, fails on the record, and says so.
+    client.syslog(&server, &[FAILED, CRON]).await;
+    for _ in 0..200 {
+        if client.stats().await["buffered_rows"] == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let flush = client.post("/v1/flush", "").send().await.unwrap();
+    assert_eq!(flush.status(), 500);
+    let why = flush.text().await.unwrap();
+    assert!(why.contains("flushing the table records"), "{why}");
+    let stats = client.stats().await;
+    assert_eq!(stats["flush_failures"], 1);
+    assert!(
+        stats["wal_segments"].as_u64().unwrap() >= 1,
+        "the log is kept"
+    );
+    // The event is committed. The record is still buffered, and still in
+    // the log.
+    assert_eq!(client.count_in("sshd").await, 2);
+    assert_eq!(stats["buffered_rows"], 1);
+    server.abort();
+
+    // Put right, and started again. The log is replayed: the table of events
+    // has its row of that segment and is not given it twice; the table of
+    // records does not and is.
+    std::fs::remove_file(&data).unwrap();
+    std::fs::rename(&aside, &data).unwrap();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    assert_eq!(
+        (client.count_in("sshd").await, client.count("").await),
+        (2, 2)
+    );
+    assert!(client.stats().await["replayed_segments"].as_u64().unwrap() >= 1);
+    let flush = client.post("/v1/flush", "").send().await.unwrap();
+    assert_eq!(flush.status(), 200);
+    assert_eq!(client.stats().await["wal_segments"], 0);
+    assert_eq!(
+        (client.count_in("sshd").await, client.count("").await),
+        (2, 2)
+    );
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pack_added_later_takes_what_comes_after_and_one_removed_keeps_its_table() {
+    let dir = tempfile::tempdir().unwrap();
+    // No packs yet. What sshd writes is a record like any other, and here it
+    // is still in the log when Helios stops.
+    let mut plain = config(dir.path());
+    plain.syslog_tcp = Some("127.0.0.1:0".parse().unwrap());
+    let server = start(plain.clone()).await.unwrap();
+    let client = Client::new(&server);
+    client.syslog(&server, &[ACCEPTED]).await;
+    client.wait_for("", 1).await;
+    server.abort();
+
+    // Started again with the pack. What the log held was sent to the table of
+    // records when it arrived, and goes there now: where a record goes does
+    // not change while it is in the log. What comes after is an event.
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    assert_eq!(
+        (client.count_in("sshd").await, client.count("").await),
+        (0, 1)
+    );
+    assert_eq!(client.stats().await["wal_segments"], 0);
+    client.syslog(&server, &[FAILED]).await;
+    client.wait_for_counts(1, 1).await;
+    server.shutdown().await.unwrap();
+
+    // Started without the pack. The table is still there and still takes
+    // what sshd writes: as events that say only what the parser found.
+    let server = start(plain).await.unwrap();
+    let client = Client::new(&server);
+    client.syslog(&server, &[ACCEPTED]).await;
+    client.wait_for_counts(2, 1).await;
+    let rows = client
+        .query(
+            "SELECT class_name, \"user\".name AS who, json_get(unmapped, 'app') AS app, raw_data \
+             FROM sshd ORDER BY class_uid",
+        )
+        .await;
+    assert_eq!(rows[0]["class_name"], "Base Event");
+    assert_eq!(rows[0]["who"], Value::Null);
+    assert_eq!(rows[0]["app"], "sshd");
+    assert_eq!(rows[0]["raw_data"], ACCEPTED);
+    assert_eq!(rows[1]["class_name"], "Authentication");
+    assert_eq!(rows[1]["who"], "root");
+    let stats = client.stats().await;
+    assert_eq!(stats["datasets"]["sshd"]["mapped"], 0);
+    assert_eq!(stats["datasets"]["sshd"]["base_events"], 1);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn packs_that_cannot_be_used_stop_helios_starting_and_say_why() {
+    let write = |dir: &Path, name: &str, dataset: &str, mapping: &str| {
+        let pack = dir.join(name);
+        std::fs::create_dir_all(&pack).unwrap();
+        let manifest = format!(
+            "name = \"{name}\"\nversion = \"1\"\nocsf = \"1.9.0\"\n\n\
+             [[dataset]]\nname = \"{dataset}\"\nmapping = \"m.vrl\"\nsyslog_app = [\"door\"]\n"
+        );
+        std::fs::write(pack.join("pack.toml"), manifest).unwrap();
+        std::fs::write(pack.join("m.vrl"), mapping).unwrap();
+    };
+    let refused = |packs: std::path::PathBuf| async move {
+        let data = tempfile::tempdir().unwrap();
+        let mut config = config(data.path());
+        config.packs = Some(packs);
+        match start(config).await {
+            Ok(_) => panic!("started"),
+            Err(e) => format!("{e:#}"),
+        }
+    };
+    let ok = ".class_uid = 3002";
+
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "one", "door", ".class_uid = ");
+    let why = refused(dir.path().to_path_buf()).await;
+    assert!(why.contains("does not compile"), "{why}");
+
+    // Names Helios keeps for itself.
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "one", "events", ok);
+    let why = refused(dir.path().to_path_buf()).await;
+    assert!(why.contains("a name Helios keeps"), "{why}");
+
+    // Two datasets whose tables would have one name.
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "one", "front.door", ok);
+    write(dir.path(), "two", "front-door", ok);
+    let why = refused(dir.path().to_path_buf()).await;
+    assert!(
+        why.contains("would both have the table front_door"),
+        "{why}"
+    );
+
+    // Two datasets claiming one program's syslog messages.
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "one", "front", ok);
+    write(dir.path(), "two", "back", ok);
+    let why = refused(dir.path().to_path_buf()).await;
+    assert!(why.contains("claimed by both"), "{why}");
+
+    let why = refused(dir.path().join("not-there")).await;
+    assert!(why.contains("loading the packs"), "{why}");
 }

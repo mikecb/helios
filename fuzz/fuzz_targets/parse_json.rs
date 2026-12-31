@@ -8,10 +8,16 @@ use serde_json::Value;
 
 fuzz_target!(|body: &[u8]| {
     let parsed = helios_parse::parse(Format::Json, body, 0);
-    let is_object = matches!(serde_json::from_slice::<Value>(body), Ok(Value::Object(_)));
-    assert_eq!(parsed.error.is_none(), is_object);
-    assert_eq!(parsed.fields, None);
-    if !is_object {
-        assert_eq!(parsed.time, None);
+    // The fields are the record's own object, or there are none.
+    match serde_json::from_slice::<Value>(body) {
+        Ok(Value::Object(object)) => {
+            assert_eq!(parsed.error, None);
+            assert_eq!(parsed.fields, Some(object));
+        }
+        _ => {
+            assert!(parsed.error.is_some());
+            assert_eq!(parsed.fields, None);
+            assert_eq!(parsed.time, None);
+        }
     }
 });

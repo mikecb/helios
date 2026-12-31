@@ -8,3 +8,5 @@ name = "sshd"
 format = "syslog"
 mapping = "sshd.vrl"
 personal = ["user.name", "src_endpoint.ip"]
+# OpenSSH 9.8 and later log a session from a process of its own.
+syslog_app = ["sshd", "sshd-session"]

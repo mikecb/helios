@@ -116,7 +116,8 @@ async fn query(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> Respo
         let memory = helios_query::Limits {
             memory_bytes: Some(limits.memory_bytes),
         };
-        let mut stream = helios_query::query(&api.core.store, &sql, &memory).await?;
+        let all = &api.core.every_event;
+        let mut stream = helios_query::query(&api.core.store, all, &sql, &memory).await?;
         let mut out = Vec::new();
         let (mut rows, mut truncated) = (0usize, false);
         while let Some(batch) = stream.next().await {
@@ -218,7 +219,8 @@ async fn stats(State(api): State<Api>) -> Response {
         "buffered_rows": buffered.rows,
         "buffered_bytes": buffered.bytes,
         "wal_segments": wal_segments,
-        "committed_wal_seq": api.core.store.committed_wal_seq(),
+        "committed_wal_seq": api.core.store.tables().iter().filter_map(|t| t.wal_seq).max(),
+        "datasets": api.core.routes.read().unwrap().counts(),
         "replayed_segments": load(&s.replayed_segments),
         "damaged_segments": load(&s.damaged_segments),
         "flushes": load(&s.flushes),
