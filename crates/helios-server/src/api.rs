@@ -435,12 +435,11 @@ async fn switch(api: Api, id: String, body: Bytes, on: bool) -> Response {
     // Between two segments, and not while the packs are being read again:
     // what runs is compiled for the tables there are.
     let _held = api.core.gate.lock().await;
-    let routes = api.core.routes.read().unwrap().clone();
     let now = helios_types::now_micros();
     let decided = api
         .core
         .detections
-        .decide(&routes, &id, on, &decision.by, &decision.note, now);
+        .decide(&id, on, &decision.by, &decision.note, now);
     match decided {
         Ok(listed) => Json(listed).into_response(),
         Err(crate::detect::Refused::Unknown) => error(

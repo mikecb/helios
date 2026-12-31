@@ -221,16 +221,50 @@ impl Core {
         let derive = self.derivations.clone();
         let bounds = self.time_bounds;
         let now = now_micros() - IDLE_SLACK.as_micros() as i64;
-        let made = tokio::task::spawn_blocking(move || derive.close(now, bounds)).await;
+        let running = self.detections.running();
+        let Some(signals_schema) = self.store.schema(SIGNALS) else {
+            tracing::error!("the table of signals is always there, and is not");
+            return;
+        };
+        let made = tokio::task::spawn_blocking(move || {
+            let (mut batches, mut found) = (Vec::new(), Found::default());
+            for told in derive.close(now, bounds) {
+                if let Some(set) = running.set(&told.dataset) {
+                    match set.signals(&told.batch, &signals_schema, now_micros()) {
+                        Ok(Some(signals)) => {
+                            found.signals += signals.num_rows() as u64;
+                            batches.push((SIGNALS.to_string(), signals));
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            found.failures += 1;
+                            tracing::error!(
+                                dataset = told.dataset,
+                                "the signals of a batch of derived events could not be made: {e:#}"
+                            );
+                        }
+                    }
+                }
+                found.derived += told.batch.num_rows() as u64;
+                batches.push((told.table, told.batch));
+            }
+            (batches, found)
+        })
+        .await;
         match made {
-            Ok(made) => {
-                let rows: usize = made.iter().map(|(_, batch)| batch.num_rows()).sum();
+            Ok((made, found)) => {
                 if let Err(e) = self.store.append(None, made) {
                     tracing::error!("derived events could not be kept: {e:#}");
                 } else {
                     self.stats
                         .derived_events
-                        .fetch_add(rows as u64, Ordering::Relaxed);
+                        .fetch_add(found.derived, Ordering::Relaxed);
+                    self.stats
+                        .signals
+                        .fetch_add(found.signals, Ordering::Relaxed);
+                    self.stats
+                        .signal_failures
+                        .fetch_add(found.failures, Ordering::Relaxed);
                 }
             }
             Err(e) => tracing::error!("closing the derivations' windows: {e}"),
@@ -365,10 +399,28 @@ impl Core {
                     .iter()
                     .map(|(dataset, batches)| (dataset.as_str(), batches.as_slice()))
                     .collect();
-                for (table, batch) in derive.segment(seq, &events, newest, bounds) {
-                    if !have.contains(&table) {
-                        found.derived += batch.num_rows() as u64;
-                        batches.push((table, batch));
+                for told in derive.segment(seq, &events, newest, bounds) {
+                    // A rule on what a derivation makes is asked of each
+                    // telling of it, as it is made.
+                    if !skip_signals && let Some(set) = running.set(&told.dataset) {
+                        match set.signals(&told.batch, &signals_schema, now) {
+                            Ok(Some(signals)) => {
+                                found.signals += signals.num_rows() as u64;
+                                batches.push((SIGNALS.to_string(), signals));
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                found.failures += 1;
+                                tracing::error!(
+                                    dataset = told.dataset,
+                                    "the signals of a batch of derived events could not be made: {e:#}"
+                                );
+                            }
+                        }
+                    }
+                    if !have.contains(&told.table) {
+                        found.derived += told.batch.num_rows() as u64;
+                        batches.push((told.table, told.batch));
                     }
                 }
             }
@@ -605,10 +657,11 @@ impl Core {
                 target.counts = before.targets[at].counts.clone();
             }
         }
-        self.detections.take_up(&rules, &attacks, &renewed);
         self.derivations
             .take_up(&self.store, &derivations, &renewed)
             .await?;
+        let made = self.derivations.places();
+        self.detections.take_up(&rules, &attacks, &renewed, &made);
         *self.routes.write().unwrap() = Arc::new(renewed);
         Ok(())
     }

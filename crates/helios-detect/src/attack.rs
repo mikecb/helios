@@ -75,6 +75,9 @@ pub struct InDataset {
     /// columns.
     pub described: Dataset,
     pub events: RecordBatch,
+    /// Whether these are events derived from the records, and not the
+    /// records as mapped.
+    pub derived: bool,
 }
 
 /// An attack of a pack, mapped as the pack maps.
@@ -197,9 +200,14 @@ pub fn of(pack: &Pack, name: String, attack: Attack) -> Result<PackAttack, Strin
             dataset: mapped.name.clone(),
             described: crate::pack::dataset(mapped),
             events: mapped.events(&records).map_err(|why| format!("{why:#}"))?,
+            derived: false,
         });
     }
-    let placed: usize = events.iter().map(|part| part.events.num_rows()).sum();
+    let placed: usize = events
+        .iter()
+        .filter(|part| !part.derived)
+        .map(|part| part.events.num_rows())
+        .sum();
     if placed != attack.records.len() {
         return Err(match pack.datasets.len() {
             1 => format!(

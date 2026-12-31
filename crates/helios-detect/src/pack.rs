@@ -36,11 +36,30 @@ pub struct Case {
     #[serde(default)]
     pub dataset: Option<String>,
     /// The record: text as it is, anything else as JSON.
+    #[serde(default)]
     pub record: Json,
     /// How it is read, if not as its dataset says.
     #[serde(default)]
     pub format: Option<String>,
+    /// Several records in place of one, for a rule on what is made of
+    /// several: the rule fires if it fires on any event they come to.
+    #[serde(default)]
+    pub records: Vec<crate::attack::Left>,
     pub fires: bool,
+}
+
+impl Case {
+    /// The records of the case: its one, or its several.
+    pub fn left(&self) -> Vec<crate::attack::Left> {
+        if !self.records.is_empty() {
+            return self.records.clone();
+        }
+        vec![crate::attack::Left {
+            dataset: self.dataset.clone(),
+            record: self.record.clone(),
+            format: self.format.clone(),
+        }]
+    }
 }
 
 /// A rule of a pack.
@@ -156,12 +175,21 @@ fn load_dir(dir: &Path) -> Result<Vec<PackRule>, String> {
             ));
         }
         let cases_path = path.with_extension("json");
-        let cases = match std::fs::read_to_string(&cases_path) {
+        let cases: Vec<Case> = match std::fs::read_to_string(&cases_path) {
             Ok(text) => serde_json::from_str(&text)
                 .map_err(|e| format!("in {}: {e}", cases_path.display()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(format!("reading {}: {e}", cases_path.display())),
         };
+        for case in &cases {
+            if case.record.is_null() == case.records.is_empty() {
+                return Err(format!(
+                    "in {}: {:?} has a `record` or several `records`, and not both or neither",
+                    cases_path.display(),
+                    case.name
+                ));
+            }
+        }
         rules.push(PackRule {
             file,
             source,
@@ -177,7 +205,9 @@ pub fn test(pack: &Pack, rules: &[PackRule]) -> Vec<RuleResult> {
     rules.iter().map(|rule| test_one(pack, rule)).collect()
 }
 
-fn test_one(pack: &Pack, kept: &PackRule) -> RuleResult {
+/// Runs one rule of a pack over its own cases, on the datasets the pack
+/// has mappings for.
+pub fn test_one(pack: &Pack, kept: &PackRule) -> RuleResult {
     let mut result = RuleResult {
         file: kept.file.clone(),
         title: kept.rule.title.clone(),
@@ -237,17 +267,21 @@ fn test_one(pack: &Pack, kept: &PackRule) -> RuleResult {
             ));
             continue;
         };
-        let sample = Sample {
-            name: case.name.clone(),
-            record: case.record.clone(),
-            format: case.format.clone(),
-            received_at: None,
-            source: None,
-            event: Json::Null,
-        };
-        let batch = mapped
-            .record(&sample)
-            .and_then(|record| mapped.events(&[record]));
+        let records: Result<Vec<_>, _> = case
+            .left()
+            .into_iter()
+            .map(|left| {
+                mapped.record(&Sample {
+                    name: case.name.clone(),
+                    record: left.record,
+                    format: left.format,
+                    received_at: None,
+                    source: None,
+                    event: Json::Null,
+                })
+            })
+            .collect();
+        let batch = records.and_then(|records| mapped.events(&records));
         let batch = match batch {
             Ok(batch) => batch,
             Err(why) => {

@@ -1,0 +1,74 @@
+[
+  {
+    "name": "six names from one address in six minutes",
+    "records": [
+      {
+        "record": "<38>Dec 31 04:10:00 web-1 sshd[910]: Failed password for invalid user admin from 198.51.100.44 port 5100 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:11:00 web-1 sshd[911]: Failed password for invalid user test from 198.51.100.44 port 5101 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:12:00 web-1 sshd[912]: Failed password for invalid user oracle from 198.51.100.44 port 5102 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:13:00 web-1 sshd[913]: Failed password for invalid user postgres from 198.51.100.44 port 5103 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:14:00 web-1 sshd[914]: Failed password for invalid user ubuntu from 198.51.100.44 port 5104 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:15:00 web-1 sshd[915]: Failed password for invalid user ftpuser from 198.51.100.44 port 5105 ssh2"
+      }
+    ],
+    "fires": true
+  },
+  {
+    "name": "one name, six times",
+    "records": [
+      {
+        "record": "<38>Dec 31 04:10:00 web-1 sshd[910]: Failed password for invalid user admin from 198.51.100.44 port 5100 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:11:00 web-1 sshd[911]: Failed password for invalid user admin from 198.51.100.44 port 5101 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:12:00 web-1 sshd[912]: Failed password for invalid user admin from 198.51.100.44 port 5102 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:13:00 web-1 sshd[913]: Failed password for invalid user admin from 198.51.100.44 port 5103 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:14:00 web-1 sshd[914]: Failed password for invalid user admin from 198.51.100.44 port 5104 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:15:00 web-1 sshd[915]: Failed password for invalid user admin from 198.51.100.44 port 5105 ssh2"
+      }
+    ],
+    "fires": false
+  },
+  {
+    "name": "six names, an hour apart",
+    "records": [
+      {
+        "record": "<38>Dec 31 04:10:00 web-1 sshd[900]: Failed password for invalid user admin from 198.51.100.44 port 5100 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 05:10:00 web-1 sshd[901]: Failed password for invalid user test from 198.51.100.44 port 5101 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 06:10:00 web-1 sshd[902]: Failed password for invalid user oracle from 198.51.100.44 port 5102 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 07:10:00 web-1 sshd[903]: Failed password for invalid user postgres from 198.51.100.44 port 5103 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 08:10:00 web-1 sshd[904]: Failed password for invalid user ubuntu from 198.51.100.44 port 5104 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 09:10:00 web-1 sshd[905]: Failed password for invalid user ftpuser from 198.51.100.44 port 5105 ssh2"
+      }
+    ],
+    "fires": false
+  }
+]

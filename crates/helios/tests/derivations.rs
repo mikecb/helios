@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use helios_server::{Config, Running, start};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const HELIOS: &str = env!("CARGO_BIN_EXE_helios");
 
@@ -353,5 +353,73 @@ async fn a_session_begun_before_a_stop_is_ended_after_it() {
     .await[0];
     assert_eq!(ended["status_detail"], "ended");
     assert_eq!(ended["kind"], "span");
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_on_what_a_derivation_makes_fires_as_it_is_made_and_replays_over_what_was() {
+    let data = tempfile::tempdir().unwrap();
+    let packs = tempfile::tempdir().unwrap();
+    packs_with_sshd(packs.path());
+    let server = start(config(data.path(), packs.path())).await.unwrap();
+    let now = chrono::Utc::now();
+    let from = |address: &str| -> Vec<String> {
+        ["admin", "test", "oracle", "postgres", "ubuntu"]
+            .iter()
+            .map(|user| failed(&now, user).replace("203.0.113.9", address))
+            .collect()
+    };
+    let post = |path: &'static str, body: Value| {
+        let url = format!("http://{}{path}", server.http);
+        async move {
+            let response = reqwest::Client::new()
+                .post(url)
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let body: Value = response.json().await.unwrap();
+            (status, body)
+        }
+    };
+
+    // Five names from one address, before any rule is on: an event, and
+    // no signal.
+    send(&server, &from("198.51.100.44")).await;
+    wait_rows(&server, "sshd_names_tried", 1).await;
+    assert!(rows(&server, "SELECT 1 FROM signals").await.is_empty());
+
+    // The rule on that event replays over the table the events are in.
+    let (status, report) = post(
+        "/v1/detections/sshd/many_names_tried/replay",
+        json!({"from": "2000-01-01T00:00:00Z", "to": "2100-01-01T00:00:00Z", "by": "sam"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(report["signals"], 1, "{report}");
+    let (status, on) = post(
+        "/v1/detections/sshd/many_names_tried/enable",
+        json!({"by": "sam", "note": ""}),
+    )
+    .await;
+    assert_eq!(status, 200, "{on}");
+    assert_eq!(on["runs_on"], json!(["sshd.names_tried"]), "{on}");
+
+    // And once on, fires when the next such event is made.
+    send(&server, &from("198.51.100.45")).await;
+    wait_rows(&server, "signals", 1).await;
+    let signal = &rows(
+        &server,
+        "SELECT detection, dataset, severity, event FROM signals",
+    )
+    .await[0];
+    assert_eq!(signal["detection"], "sshd/many_names_tried");
+    assert_eq!(signal["dataset"], "sshd.names_tried");
+    assert_eq!(signal["severity"], "Medium");
+    let event: Value = serde_json::from_str(signal["event"].as_str().unwrap()).unwrap();
+    assert_eq!(event["src_endpoint"]["ip"], "198.51.100.45");
+    assert_eq!(event["helios"]["revision"], 1);
     server.shutdown().await.unwrap();
 }

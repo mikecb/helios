@@ -230,11 +230,12 @@ pub async fn start(config: Config) -> Result<Running> {
         );
     }
     let routes = route::of_tables(&store, &wanted).await?;
-    detections.take_up(&rules, &attacks, &routes);
     // The derivations that read the tables there are, each with what it
     // held when Helios stopped: the log is replayed into that.
     let derivations = Arc::new(derive::Derivations::open(&config.data_dir)?);
     derivations.take_up(&store, &derived, &routes).await?;
+    // Rules after them: a rule may be for what a derivation makes.
+    detections.take_up(&rules, &attacks, &routes, &derivations.places());
     let ocsf = helios_ocsf::schema(helios_ocsf::CURRENT).context("the current OCSF")?;
     let core = Arc::new(process::Core {
         store,
@@ -267,10 +268,11 @@ pub async fn start(config: Config) -> Result<Running> {
             Ok(()) => {
                 let before = core.routes.read().unwrap().clone();
                 let routes = route::of_packs(&core.store, &before, &wanted).await?;
-                core.detections.take_up(&rules, &attacks, &routes);
                 core.derivations
                     .take_up(&core.store, &derived, &routes)
                     .await?;
+                let made = core.derivations.places();
+                core.detections.take_up(&rules, &attacks, &routes, &made);
                 *core.routes.write().unwrap() = Arc::new(routes);
             }
             Err(e) => tracing::error!(

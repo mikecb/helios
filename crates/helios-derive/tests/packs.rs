@@ -18,6 +18,44 @@ fn packs() -> Vec<Pack> {
 }
 
 #[test]
+fn every_rule_kept_here_passes_its_cases_and_some_are_on_derived_events() {
+    let (mut rules, mut on_derived) = (0, 0);
+    for pack in packs() {
+        let derived = helios_derive::pack::load(&pack).unwrap();
+        let made = helios_derive::rules::Derived::of(&pack, &derived);
+        let kept = helios_detect::pack::load(&pack).unwrap();
+        for result in made.test(&pack, &kept) {
+            assert!(
+                result.passed(),
+                "{}/{}: {:#?}",
+                pack.name,
+                result.file,
+                result.failures
+            );
+            rules += 1;
+            let mapped = |name: &String| pack.datasets.iter().any(|d| &d.name == name);
+            on_derived += result.runs_on.iter().any(|(name, _)| !mapped(name)) as usize;
+        }
+        // What the pack says its rules catch, they catch: of the records
+        // or of what the records come to.
+        let planted = made.attacks(&pack).unwrap();
+        for result in helios_detect::attack::test(&kept, &planted) {
+            assert!(
+                result.passed(),
+                "{}/{}: {:#?}",
+                pack.name,
+                result.name,
+                result.failures
+            );
+        }
+    }
+    assert!(
+        rules >= 6 && on_derived >= 1,
+        "{rules} rules, {on_derived} on derived events"
+    );
+}
+
+#[test]
 fn every_derivation_kept_here_passes_its_cases() {
     let mut derivations = 0;
     for pack in packs() {

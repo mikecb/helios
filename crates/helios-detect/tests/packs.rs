@@ -20,7 +20,21 @@ fn packs() -> Vec<Pack> {
 fn every_rule_of_every_pack_passes_its_own_cases() {
     let mut rules = 0;
     for pack in packs() {
-        let kept = pack::load(&pack).unwrap();
+        // A rule on what a derivation makes is tried where derivations
+        // are, in helios-derive: nothing here can make its events.
+        let mapped: Vec<&str> = pack.datasets.iter().map(|d| d.name.as_str()).collect();
+        let kept: Vec<_> = pack::load(&pack)
+            .unwrap()
+            .into_iter()
+            .filter(|kept| {
+                let logsource = &kept.rule.logsource;
+                logsource.product.as_deref() != Some(helios_detect::NATIVE)
+                    || logsource
+                        .service
+                        .as_deref()
+                        .is_some_and(|service| mapped.contains(&service))
+            })
+            .collect();
         for result in pack::test(&pack, &kept) {
             assert!(
                 result.passed(),

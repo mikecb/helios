@@ -311,15 +311,27 @@ pub(crate) async fn replay(
             "the time to replay from must be before the time to replay to".to_string(),
         ));
     }
+    // Every dataset there is: those with a mapping, and those a derivation
+    // makes, whose events are in tables as any others are.
     let routes = api.core.routes.read().unwrap().clone();
+    let mut places: Vec<crate::derive::Place> = routes
+        .targets
+        .iter()
+        .map(|target| crate::derive::Place {
+            dataset: target.dataset.clone(),
+            table: target.table.clone(),
+            described: target.sigma.clone(),
+        })
+        .collect();
+    places.extend(api.core.derivations.places());
     let (mut runs, mut cannot) = (Vec::new(), Vec::new());
-    for target in &routes.targets {
-        if !helios_detect::is_for(rule, &target.sigma) {
+    for target in places {
+        if !helios_detect::is_for(rule, &target.described) {
             continue;
         }
-        let mut matcher = Matcher::new(target.sigma.clone());
+        let mut matcher = Matcher::new(target.described.clone());
         match matcher.add(rule) {
-            Ok(_) => runs.push((target.clone(), Arc::new(matcher))),
+            Ok(_) => runs.push((target, Arc::new(matcher))),
             Err(why) => cannot.push(CannotRun {
                 dataset: target.dataset.clone(),
                 why,

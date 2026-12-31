@@ -1,10 +1,12 @@
 {
   "title": "One address tried a list of user names, one login each",
-  "description": "A client that knows sshd cuts off whoever tries too often: it makes one attempt on a connection, for a name it does not know to exist, and comes back a minute later with the next. No connection of it is cut off.",
+  "description": "A client that knows sshd cuts off whoever tries too often: it makes one attempt on a connection, for a name it does not know to exist, and comes back a minute later with the next. No connection of it is cut off. No one record of it is anything: what marks it is how many names one address tried, which is a count over events, and the rule that catches it is on the event that count makes.",
   "techniques": [
     "T1110.003"
   ],
-  "out_of_reach": "Each record is one failed login for a name that does not exist, which a host on the internet logs thousands of times a day. What marks this is how many names one address tried, which is a count over events and not a property of any one (DESIGN 6).",
+  "caught_by": [
+    "many_names_tried"
+  ],
   "records": [
     {
       "record": "<38>Dec 31 04:10:00 web-1 sshd[900]: Invalid user admin from 198.51.100.44 port 5100"
