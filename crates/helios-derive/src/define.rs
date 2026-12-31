@@ -278,6 +278,11 @@ pub struct Definition {
     /// Which telling of the derived events it reads it takes.
     #[serde(default)]
     pub takes: Takes,
+    /// Whether its events are published in the `events` feed (DESIGN
+    /// 13.2), for Horae to read as things that happened; and for a rate,
+    /// the rate itself in `series`.
+    #[serde(default)]
+    pub publish: bool,
     /// For a sequence: its steps, in the order they must happen.
     #[serde(default)]
     pub steps: Vec<Step>,
@@ -442,6 +447,7 @@ impl Definition {
             ends: None,
             gap: None,
             takes: Takes::Final,
+            publish: false,
             steps,
             change: None,
             beyond: None,

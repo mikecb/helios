@@ -29,8 +29,9 @@ named opens only the files that could hold it. Agents can read all of it and
 propose mappings, and Helios can run two of its own. Rules a person has turned
 on run on events as they arrive and write what they find to a table of signals.
 A pack's derivations make events of their own from groups of those: eight failed
-logins under eight names are one event. Nothing gathers signals into alerts yet,
-and there is no graph.
+logins under eight names are one event. Two [feeds](FEEDS.md) publish what
+happened and what moved for the systems beside Helios. Nothing gathers signals
+into alerts yet, and there is no graph.
 
 ```bash
 cargo build --release
@@ -743,9 +744,34 @@ What to know about it:
 - A rate is judged against its own key's past and nothing else, three buckets
   late, and has been measured only on made-up series
   ([packs/README.md](packs/README.md#a-rate-that-departed) has the numbers).
+  The buckets Helios was stopped for are not judged, so its own outage is not
+  told of as every key going quiet. Something gone `silent` has no such care
+  yet: a key quiet only because Helios was is told of as silent.
 - A fusion's accounts are of one thing by having the same values in the same
   columns. Two logs that name a host differently are not fused until Helios
   knows they are one host (DESIGN 7).
+
+### Feeds
+
+Helios publishes what the systems beside it read, in the shape they all
+publish in ([FEEDS.md](FEEDS.md); DESIGN 13.2). Two feeds so far: `events`,
+the derived events of derivations that say `publish: true`, and `series`, what
+each dataset received an hour and what each key of a published rate did.
+
+```bash
+curl -sS http://127.0.0.1:8760/feeds/v1/events/snapshot
+curl -sS 'http://127.0.0.1:8760/feeds/v1/events/changes?after=1834'
+```
+
+A reader takes a snapshot, keeps the cursor its last line names, and asks for
+the changes after it. What to know about it:
+
+- Nothing reads them yet but a test that reads as the convention says to.
+  Horae reading them is a change to Horae.
+- The six other feeds of DESIGN 13.2 wait for what they would publish: there
+  are no alerts, cases, entities or graph yet.
+- An event's `entities` and `system` are null until Helios binds what it sees
+  to them.
 
 ### What it does not do yet
 

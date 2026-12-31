@@ -21,6 +21,7 @@ key:
   host: dst_endpoint.hostname
 within: 1h
 learn: 1d
+publish: true
 emit: |
   .class_uid = 3002
   .activity_id = 1

@@ -817,6 +817,9 @@ What to know about it:
   about 2 KB. `most` is 1,000 unless said and 20,000 at most; one more key than
   that is left out and counted. A key that sends nothing for two weeks is
   forgotten. `carry` and `measures` are not for it.
+- **Helios being stopped is not a key going quiet.** The buckets it was not
+  listening for, and the one it began again in, are not judged and not learnt
+  from.
 - A departure is of one key against itself. Many unlike things departing
   together, for one cause, is not found here: that is Horae's, which is sent
   these (DESIGN 13.2).
@@ -929,6 +932,20 @@ never saw did not go by the proxy.
 
 No pack kept here has two accounts of one thing yet, so there is no fusion
 among them: the one above is in `crates/helios-derive/tests/fusion.rs`.
+
+### Publishing
+
+```yaml
+publish: true
+```
+
+A derivation that says this has its events published in the `events` feed
+([FEEDS.md](../FEEDS.md)), for the systems beside Helios to read as things that
+happened: a session, a deployment, a restart, a rate that left its usual. Each
+telling of an event is a line, under the event's id. A published rate also has
+what each of its keys did, hour by hour, in the `series` feed. Publish what
+another system would want to know took place, and not the counts that are only
+matter for a rule here.
 
 ### In order
 
