@@ -34,6 +34,22 @@ pub struct Trial {
     /// mappings. Filled in as `rules` is.
     #[serde(default)]
     pub attacks: Vec<TriedAttack>,
+    /// How each of the pack's derivations does on its own cases with these
+    /// mappings. Filled in as `rules` is.
+    #[serde(default)]
+    pub derivations: Vec<TriedDerivation>,
+}
+
+/// What became of one of a pack's derivations.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TriedDerivation {
+    /// The derivation's file, without its ending.
+    pub name: String,
+    pub title: String,
+    pub cases: usize,
+    /// What is wrong with it. Empty where it compiles and every case makes
+    /// the events it says.
+    pub failures: Vec<String>,
 }
 
 /// What became of one of a pack's planted attacks.
@@ -230,6 +246,7 @@ pub fn try_pack(pack: &Pack, against: Option<&Pack>, recent: &[Record]) -> Resul
         datasets,
         rules: Vec::new(),
         attacks: Vec::new(),
+        derivations: Vec::new(),
     })
 }
 

@@ -23,6 +23,7 @@ use helios_wal::{Wal, WalError};
 use tokio::sync::{Notify, mpsc, watch};
 
 use crate::coverage::{self, Coverage};
+use crate::derive::Derivations;
 use crate::detect::Detections;
 use crate::route::{self, Routes, Target};
 
@@ -68,6 +69,8 @@ pub struct ServerStats {
     /// Signals made, and batches of events whose signals could not be.
     pub signals: AtomicU64,
     pub signal_failures: AtomicU64,
+    /// Events the derivations made.
+    pub derived_events: AtomicU64,
 }
 
 pub struct Core {
@@ -80,6 +83,9 @@ pub struct Core {
     /// Held while a segment is made rows, and while the routes are changed,
     /// so that no segment is routed by some of each.
     pub gate: tokio::sync::Mutex<()>,
+    /// Held for the whole of a flush, so that what the derivations hold is
+    /// written in the order it was taken. Taken before `gate`, never after.
+    pub flushing: tokio::sync::Mutex<()>,
     /// The newest log segment made rows.
     pub routed: std::sync::Mutex<Option<u64>>,
     /// The columns every event has, for queries over all of them.
@@ -89,6 +95,8 @@ pub struct Core {
     pub coverage: Coverage,
     /// The detections, and which of them are on.
     pub detections: Detections,
+    /// The derivations, and what each holds.
+    pub derivations: Arc<Derivations>,
     pub stats: ServerStats,
     pub time_bounds: TimeBounds,
     pub flush_bytes: usize,
@@ -122,10 +130,13 @@ impl Core {
             let wal = self.wal.clone();
             match tokio::task::spawn_blocking(move || wal.read(seq)).await? {
                 Ok(records) => {
-                    let rows = self
+                    let (rows, taken) = self
                         .append(Segment { seq, records }, Some(&committed))
                         .await?;
-                    if rows == 0 && all_held_so_far {
+                    // A segment the tables hold and the derivations have
+                    // not taken stays in the log until what they now hold
+                    // of it is kept.
+                    if rows == 0 && !taken && all_held_so_far {
                         held_through = Some(seq);
                         last = last.max(seq);
                         continue;
@@ -162,7 +173,23 @@ impl Core {
 
     /// Takes segments as they become durable until the log writer stops.
     pub async fn process(self: Arc<Self>, mut segments: mpsc::Receiver<Segment>) {
-        while let Some(segment) = segments.recv().await {
+        let mut idle = tokio::time::interval(IDLE_LOOK);
+        idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            // A segment that is waiting is taken before the clock is
+            // looked at: while there are any, the time that has passed for
+            // the derivations is the time of the records they have seen.
+            let segment = tokio::select! {
+                biased;
+                segment = segments.recv() => segment,
+                _ = idle.tick() => {
+                    self.close_windows().await;
+                    continue;
+                }
+            };
+            let Some(segment) = segment else {
+                return;
+            };
             let seq = segment.seq;
             let held = self.gate.lock().await;
             if let Err(e) = self.append(segment, None).await {
@@ -182,14 +209,43 @@ impl Core {
         }
     }
 
+    /// Closes the windows of the derivations that are over by the clock,
+    /// when no segment is waiting to say what time it is. A record received
+    /// is in a segment within the log writer's linger of that, so the clock
+    /// less [`IDLE_SLACK`] is a time everything received by has been taken.
+    async fn close_windows(&self) {
+        if self.derivations.is_empty() {
+            return;
+        }
+        let _held = self.gate.lock().await;
+        let derive = self.derivations.clone();
+        let bounds = self.time_bounds;
+        let now = now_micros() - IDLE_SLACK.as_micros() as i64;
+        let made = tokio::task::spawn_blocking(move || derive.close(now, bounds)).await;
+        match made {
+            Ok(made) => {
+                let rows: usize = made.iter().map(|(_, batch)| batch.num_rows()).sum();
+                if let Err(e) = self.store.append(None, made) {
+                    tracing::error!("derived events could not be kept: {e:#}");
+                } else {
+                    self.stats
+                        .derived_events
+                        .fetch_add(rows as u64, Ordering::Relaxed);
+                }
+            }
+            Err(e) => tracing::error!("closing the derivations' windows: {e}"),
+        }
+    }
+
     /// Makes a segment's records rows and appends them, all at once.
     /// `committed`, when replaying, is what each table already has of the
-    /// log: a table is not given a segment it has.
+    /// log: a table is not given a segment it has. Returns the rows made,
+    /// and whether the derivations took the segment.
     async fn append(
         &self,
         segment: Segment,
         committed: Option<&HashMap<String, Option<u64>>>,
-    ) -> Result<usize> {
+    ) -> Result<(usize, bool)> {
         let Segment { seq, records } = segment;
         let routes = self.routes.read().unwrap().clone();
         let has =
@@ -201,6 +257,25 @@ impl Core {
         // made again; where it has not and a table of events has, the events
         // are made again for the detections alone and not kept twice.
         let skip_signals = has(SIGNALS);
+        // What the derivations hold says which segment it has taken
+        // everything through, and a segment is given to them once. What
+        // they make of it is rows of that segment in their own tables,
+        // which are not given it again where they have it.
+        let derive = self.derivations.clone();
+        let skip_derived =
+            derive.is_empty() || (committed.is_some() && derive.through() >= Some(seq));
+        let read: Vec<bool> = routes
+            .targets
+            .iter()
+            .map(|t| !skip_derived && derive.reads(&t.dataset))
+            .collect();
+        let have: std::collections::HashSet<String> = committed
+            .into_iter()
+            .flatten()
+            .filter(|(_, through)| **through >= Some(seq))
+            .map(|(table, _)| table.clone())
+            .collect();
+        let newest = records.iter().map(|r| r.received_at).max();
         let running = self.detections.running();
         let signals_schema = self
             .store
@@ -227,6 +302,7 @@ impl Core {
                 match target.or_else(|| routes.for_syslog(&record, &parsed)) {
                     Some(at)
                         if skip[at]
+                            && !read[at]
                             && (skip_signals
                                 || running.set(&routes.targets[at].dataset).is_none()) => {}
                     Some(at) => mapped[at].push((record, parsed)),
@@ -248,6 +324,7 @@ impl Core {
                 batches.push((RECORDS.to_string(), batch));
             }
             let mut found = Found::default();
+            let mut taken: Vec<(String, Vec<RecordBatch>)> = Vec::new();
             for (at, (target, rows)) in routes.targets.iter().zip(mapped).enumerate() {
                 if rows.is_empty() {
                     continue;
@@ -274,10 +351,25 @@ impl Core {
                         }
                     }
                 }
+                if read[at] {
+                    taken.push((target.dataset.clone(), made.clone()));
+                }
                 if !skip[at] {
                     let of = rows.iter().map(|(record, _)| record);
                     coverage::gather(&mut heard, Some(&target.dataset), of, &made)?;
                     batches.extend(made.into_iter().map(|b| (target.table.clone(), b)));
+                }
+            }
+            if !skip_derived {
+                let events: Vec<(&str, &[RecordBatch])> = taken
+                    .iter()
+                    .map(|(dataset, batches)| (dataset.as_str(), batches.as_slice()))
+                    .collect();
+                for (table, batch) in derive.segment(seq, &events, newest, bounds) {
+                    if !have.contains(&table) {
+                        found.derived += batch.num_rows() as u64;
+                        batches.push((table, batch));
+                    }
                 }
             }
             Ok((batches, errors, heard, found))
@@ -301,6 +393,9 @@ impl Core {
         self.stats
             .signal_failures
             .fetch_add(found.failures, Ordering::Relaxed);
+        self.stats
+            .derived_events
+            .fetch_add(found.derived, Ordering::Relaxed);
         if let Some(oldest) = oldest {
             let lag = (now_micros() - oldest).max(0) as u64;
             self.stats
@@ -316,7 +411,7 @@ impl Core {
                 .processed_segments
                 .fetch_add(1, Ordering::Relaxed);
         }
-        Ok(rows)
+        Ok((rows, !skip_derived))
     }
 
     /// Flushes on a timer and whenever the buffer fills, until told to stop.
@@ -482,11 +577,14 @@ impl Core {
             wanted,
             rules,
             attacks,
+            derivations,
         } = tokio::task::spawn_blocking(move || route::load_packs(&dir))
             .await?
             .context("loading the packs")?;
+        let _one = self.flushing.lock().await;
         let _held = self.gate.lock().await;
-        self.flush().await?;
+        let kept = (!self.derivations.is_empty()).then(|| self.derivations.keep());
+        self.flush_keeping(kept).await?;
         let routed = *self.routed.lock().unwrap();
         let wal = self.wal.clone();
         let left = tokio::task::spawn_blocking(move || wal.segments()).await??;
@@ -508,6 +606,9 @@ impl Core {
             }
         }
         self.detections.take_up(&rules, &attacks, &renewed);
+        self.derivations
+            .take_up(&self.store, &derivations, &renewed)
+            .await?;
         *self.routes.write().unwrap() = Arc::new(renewed);
         Ok(())
     }
@@ -529,17 +630,67 @@ impl Core {
 
     /// Commits what is buffered to the tables, then removes the log it covers.
     pub async fn flush(&self) -> Result<()> {
+        // What the derivations hold is taken while no segment is half
+        // made: everything it rests on has then been handed to the tables,
+        // and the commit below holds it.
+        let _one = self.flushing.lock().await;
+        let kept = if self.derivations.is_empty() {
+            None
+        } else {
+            let _held = self.gate.lock().await;
+            Some(self.derivations.keep())
+        };
+        self.flush_keeping(kept).await
+    }
+
+    /// The flush itself, for what holds `flushing`. `kept` is what the
+    /// derivations held at a moment no segment was half made, since which
+    /// nothing has been flushed.
+    async fn flush_keeping(&self, kept: Option<helios_derive::Snapshot>) -> Result<()> {
         let started = Instant::now();
         let flushed = match self.store.flush().await {
             Ok(Some(flushed)) => flushed,
-            Ok(None) => return Ok(()),
+            Ok(None) => {
+                // Nothing was waiting, so the tables hold every segment the
+                // derivations had taken. Where those are segments the log
+                // gave again, which made no new rows, they are kept and
+                // dropped here: no flush with rows may follow for a while.
+                if let Some(kept) = kept
+                    && let Some(taken) = kept.through
+                    && self.derivations.saved_through() != Some(taken)
+                {
+                    let derive = self.derivations.clone();
+                    tokio::task::spawn_blocking(move || derive.save(&kept))
+                        .await?
+                        .context("keeping what the derivations hold")?;
+                    let wal = self.wal.clone();
+                    tokio::task::spawn_blocking(move || wal.remove_through(taken))
+                        .await?
+                        .context("removing committed log segments")?;
+                }
+                return Ok(());
+            }
             Err(e) => {
                 self.stats.flush_failures.fetch_add(1, Ordering::Relaxed);
                 tracing::error!(error = %format!("{e:#}"), "flush failed; the events stay buffered and in the log");
                 return Err(e);
             }
         };
-        if let Some(seq) = flushed.wal_seq {
+        // The log is dropped only as far as the derivations have kept what
+        // they hold of it: a segment the tables have and that file does not
+        // is given to the derivations again at the next start.
+        let mut through = flushed.wal_seq;
+        if let Some(kept) = kept {
+            let derive = self.derivations.clone();
+            let taken = kept.through;
+            tokio::task::spawn_blocking(move || derive.save(&kept))
+                .await?
+                .context("keeping what the derivations hold")?;
+            if let Some(taken) = taken {
+                through = through.map(|seq| seq.min(taken));
+            }
+        }
+        if let Some(seq) = through {
             let wal = self.wal.clone();
             tokio::task::spawn_blocking(move || wal.remove_through(seq))
                 .await?
@@ -568,6 +719,13 @@ impl Core {
         Ok(())
     }
 }
+
+/// How often, with no segment to take, the derivations' windows are looked
+/// at for any that are over.
+const IDLE_LOOK: Duration = Duration::from_secs(1);
+/// How far behind the clock that look is, so that a record received is in
+/// a segment taken before the clock is believed past it.
+const IDLE_SLACK: Duration = Duration::from_secs(2);
 
 /// How many records are worth a thread of their own.
 const WORTH_A_THREAD: usize = 1024;
@@ -630,6 +788,7 @@ fn parse_all(routes: &Routes, records: Vec<Record>) -> Vec<(Record, Parsed, Opti
 struct Found {
     signals: u64,
     failures: u64,
+    derived: u64,
 }
 
 fn map_all(

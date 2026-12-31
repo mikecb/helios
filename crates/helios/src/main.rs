@@ -1,6 +1,7 @@
 mod agent;
 mod attack;
 mod bench;
+mod derivation;
 mod detection;
 mod pack;
 mod proposal;
@@ -46,6 +47,9 @@ enum Command {
     /// See the planted attacks a running Helios's packs hold, and which
     /// detections would see each.
     Attack(attack::AttackArgs),
+    /// See the derivations a running Helios's packs hold, and how each is
+    /// doing.
+    Derivation(derivation::DerivationArgs),
     /// Run a detection over what a running Helios has stored, and see what
     /// it would have found.
     Replay(replay::ReplayArgs),
@@ -169,6 +173,7 @@ fn main() -> Result<()> {
             Command::Proposal(args) => proposal::run(args).await,
             Command::Detection(args) => detection::run(args).await,
             Command::Attack(args) => attack::run(args).await,
+            Command::Derivation(args) => derivation::run(args).await,
             Command::Replay(args) => replay::run(args).await,
             Command::Agent(args) => agent::run(args).await,
             Command::Pack(_) | Command::Rule(_) => unreachable!("run above"),

@@ -19,6 +19,34 @@ use serde::Deserialize;
 /// The version new datasets are mapped to.
 pub const CURRENT: &str = "1.9.0";
 
+/// The one attribute Helios adds to every class of every version, and the
+/// object it holds: what Helios knows of an event it derived that OCSF has
+/// no attribute for (DESIGN 6.2). Everything OCSF does have a place for is
+/// kept there: the event's id in `metadata.uid`, the derivation and its
+/// version in `metadata.product.feature`, and `start_time`, `end_time`,
+/// `duration` and `count`.
+///
+/// One name, so that one name is all that can ever meet a name OCSF takes
+/// later. It is not a registered extension.
+pub const EXTENSION: &str = "helios";
+
+/// The attributes of [`EXTENSION`], and how each is stored.
+const EXTENSION_ATTRIBUTES: [(&str, Storage); 6] = [
+    // Which operator made the event: `aggregate`, `span`.
+    ("kind", Storage::String),
+    // How many derivations deep: 1 for what is made from events as mapped.
+    ("level", Storage::Integer),
+    // Which telling of the event this is. A later one with the same
+    // `metadata.uid` takes the place of an earlier.
+    ("revision", Storage::Integer),
+    // Whether more may yet be added to it.
+    ("is_open", Storage::Boolean),
+    // The names and values it was made for.
+    ("key", Storage::Json),
+    // What is under it: where those events are, how many, and between when.
+    ("derived_from", Storage::Json),
+];
+
 const V1_9_0: &str = include_str!("../schema/1.9.0.json");
 
 /// The schema of one OCSF version. `None` for a version not kept here.
@@ -246,6 +274,33 @@ impl Schema {
             .iter()
             .filter_map(|(name, t)| Some((name.clone(), t.observable?)))
             .collect();
+
+        let plain = |storage: Storage| Attribute {
+            storage,
+            type_name: String::new(),
+            is_array: false,
+            requirement: Requirement::Optional,
+            sibling: None,
+            values: BTreeMap::new(),
+        };
+        if top.contains_key(EXTENSION) || objects.contains_key(EXTENSION) {
+            return Err(format!("OCSF has taken the name {EXTENSION}"));
+        }
+        objects.insert(
+            EXTENSION.to_string(),
+            Object {
+                name: EXTENSION.to_string(),
+                caption: "Helios".to_string(),
+                attributes: EXTENSION_ATTRIBUTES
+                    .iter()
+                    .map(|(name, storage)| (name.to_string(), plain(storage.clone())))
+                    .collect(),
+            },
+        );
+        top.insert(
+            EXTENSION.to_string(),
+            plain(Storage::Object(EXTENSION.to_string())),
+        );
         Ok(Schema {
             version: file.version,
             classes,
@@ -352,6 +407,16 @@ mod tests {
         assert!(
             s.resolve(&["process", "parent_process", "parent_process", "pid"])
                 .is_some()
+        );
+
+        // What Helios adds is found as anything of OCSF's is.
+        assert_eq!(
+            s.resolve(&[EXTENSION, "revision"]).unwrap().storage,
+            Storage::Integer
+        );
+        assert_eq!(
+            s.resolve(&[EXTENSION, "derived_from"]).unwrap().storage,
+            Storage::Json
         );
 
         assert!(s.resolve(&["no_such_attribute"]).is_none());

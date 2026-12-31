@@ -1,0 +1,78 @@
+[
+  {
+    "title": "Eight names from one address in eight minutes",
+    "records": [
+      {
+        "record": "<38>Dec 31 04:10:00 web-1 sshd[900]: Invalid user admin from 198.51.100.44 port 5100"
+      },
+      {
+        "record": "<38>Dec 31 04:10:00 web-1 sshd[900]: Failed password for invalid user admin from 198.51.100.44 port 5100 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:11:01 web-1 sshd[901]: Invalid user oracle from 198.51.100.44 port 5101"
+      },
+      {
+        "record": "<38>Dec 31 04:11:01 web-1 sshd[901]: Failed password for invalid user oracle from 198.51.100.44 port 5101 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:12:02 web-1 sshd[902]: Invalid user test from 198.51.100.44 port 5102"
+      },
+      {
+        "record": "<38>Dec 31 04:12:02 web-1 sshd[902]: Failed password for invalid user test from 198.51.100.44 port 5102 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:13:03 web-1 sshd[903]: Invalid user ubuntu from 198.51.100.44 port 5103"
+      },
+      {
+        "record": "<38>Dec 31 04:13:03 web-1 sshd[903]: Failed password for invalid user ubuntu from 198.51.100.44 port 5103 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:14:04 web-1 sshd[904]: Invalid user postgres from 198.51.100.44 port 5104"
+      },
+      {
+        "record": "<38>Dec 31 04:14:04 web-1 sshd[904]: Failed password for invalid user postgres from 198.51.100.44 port 5104 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:15:05 web-1 sshd[905]: Invalid user git from 198.51.100.44 port 5105"
+      },
+      {
+        "record": "<38>Dec 31 04:15:05 web-1 sshd[905]: Failed password for invalid user git from 198.51.100.44 port 5105 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:16:00 web-1 sshd[906]: Invalid user deploy1 from 198.51.100.44 port 5106"
+      },
+      {
+        "record": "<38>Dec 31 04:16:00 web-1 sshd[906]: Failed password for invalid user deploy1 from 198.51.100.44 port 5106 ssh2"
+      },
+      {
+        "record": "<38>Dec 31 04:17:01 web-1 sshd[907]: Invalid user ftpuser from 198.51.100.44 port 5107"
+      },
+      {
+        "record": "<38>Dec 31 04:17:01 web-1 sshd[907]: Failed password for invalid user ftpuser from 198.51.100.44 port 5107 ssh2"
+      }
+    ],
+    "emits": [
+      {
+        "class_uid": 3002,
+        "src_endpoint.ip": "198.51.100.44",
+        "count": 16,
+        "helios.key.address": "198.51.100.44"
+      }
+    ]
+  },
+  {
+    "title": "Someone mistyping their own name, twice",
+    "records": [
+      {
+        "record": "<38>Dec 31 09:00:00 web-1 sshd[300]: Invalid user jo from 192.0.2.10 port 6000"
+      },
+      {
+        "record": "<38>Dec 31 09:00:20 web-1 sshd[301]: Invalid user joo from 192.0.2.10 port 6001"
+      },
+      {
+        "record": "<38>Dec 31 09:00:40 web-1 sshd[302]: Accepted publickey for joe from 192.0.2.10 port 6002 ssh2: ED25519 SHA256:abc"
+      }
+    ],
+    "emits": []
+  }
+]

@@ -10,6 +10,7 @@
 pub mod agents;
 mod api;
 pub mod coverage;
+pub mod derive;
 pub mod detect;
 mod mcp;
 mod process;
@@ -205,6 +206,7 @@ pub async fn start(config: Config) -> Result<Running> {
         wanted,
         rules,
         attacks,
+        derivations: derived,
     } = match config.packs.clone() {
         Some(dir) => tokio::task::spawn_blocking(move || route::load_packs(&dir))
             .await?
@@ -229,17 +231,23 @@ pub async fn start(config: Config) -> Result<Running> {
     }
     let routes = route::of_tables(&store, &wanted).await?;
     detections.take_up(&rules, &attacks, &routes);
+    // The derivations that read the tables there are, each with what it
+    // held when Helios stopped: the log is replayed into that.
+    let derivations = Arc::new(derive::Derivations::open(&config.data_dir)?);
+    derivations.take_up(&store, &derived, &routes).await?;
     let ocsf = helios_ocsf::schema(helios_ocsf::CURRENT).context("the current OCSF")?;
     let core = Arc::new(process::Core {
         store,
         routes: RwLock::new(Arc::new(routes)),
         packs: config.packs.clone(),
         gate: tokio::sync::Mutex::new(()),
+        flushing: tokio::sync::Mutex::new(()),
         routed: std::sync::Mutex::new(None),
         every_event: helios_map::Columns::base(ocsf).fields(),
         wal,
         coverage: Coverage::open(&config.data_dir, helios_types::now_micros()),
         detections,
+        derivations,
         stats,
         time_bounds: config.time_bounds,
         flush_bytes: config.flush_bytes,
@@ -260,6 +268,9 @@ pub async fn start(config: Config) -> Result<Running> {
                 let before = core.routes.read().unwrap().clone();
                 let routes = route::of_packs(&core.store, &before, &wanted).await?;
                 core.detections.take_up(&rules, &attacks, &routes);
+                core.derivations
+                    .take_up(&core.store, &derived, &routes)
+                    .await?;
                 *core.routes.write().unwrap() = Arc::new(routes);
             }
             Err(e) => tracing::error!(

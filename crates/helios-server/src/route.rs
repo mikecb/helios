@@ -168,6 +168,7 @@ pub struct Packs {
     pub wanted: Vec<Wanted>,
     pub rules: Vec<KeptRule>,
     pub attacks: Vec<KeptAttack>,
+    pub derivations: Vec<crate::derive::KeptDerivation>,
 }
 
 impl Wanted {
@@ -248,8 +249,20 @@ pub fn load_packs(dir: &Path) -> Result<Packs> {
     let mut wanted: Vec<Wanted> = Vec::new();
     let mut rules = Vec::new();
     let mut attacks = Vec::new();
+    let mut derivations = Vec::new();
     let mut tables: HashMap<String, String> = HashMap::new();
     for pack in packs {
+        let derived = helios_derive::pack::load(&pack)
+            .map_err(|why| anyhow!("the derivations of the pack {}: {why}", pack.name))?;
+        derivations.extend(
+            derived
+                .into_iter()
+                .map(|derivation| crate::derive::KeptDerivation {
+                    pack: pack.name.clone(),
+                    ocsf: pack.ocsf.clone(),
+                    derivation,
+                }),
+        );
         let planted = helios_detect::attack::load(&pack)
             .map_err(|why| anyhow!("the planted attacks of the pack {}: {why}", pack.name))?;
         attacks.extend(planted.into_iter().map(|attack| KeptAttack {
@@ -294,6 +307,7 @@ pub fn load_packs(dir: &Path) -> Result<Packs> {
         wanted,
         rules,
         attacks,
+        derivations,
     })
 }
 
@@ -335,6 +349,13 @@ pub async fn of_tables(store: &Store, wanted: &[Wanted]) -> Result<Routes> {
         let Some(dataset) = table.dataset.clone() else {
             continue;
         };
+        // What a derivation makes is a dataset no record is sent to.
+        if table
+            .properties
+            .contains_key(crate::derive::DERIVATION_PROPERTY)
+        {
+            continue;
+        }
         let was = table.properties.get(OCSF_PROPERTY).cloned();
         let mut now = match wanted.iter().find(|w| w.dataset == dataset) {
             Some(w) => {

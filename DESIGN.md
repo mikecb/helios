@@ -433,9 +433,10 @@ takeover pattern*, and it is still only a statement of what happened.
 ### 6.4 How one is written and run
 
 A derivation is data in a pack: its kind, what it reads, its key and window, the
-conditions that pick its events, and the fields of what it emits, with conditions
-and fields written as VRL expressions so that a mapping's author meets one language.
-A sketch, not a specification:
+conditions that pick its events, and the fields of what it emits. The fields are a
+VRL program, as a mapping is. The conditions were first to be VRL too, so that a
+mapping's author met one language; as built (6.6) they are Sigma's, for the reasons
+given there. A sketch from before anything was built, not a specification:
 
 ```yaml
 derivation: identity.account_recovery
@@ -471,6 +472,63 @@ as SQL, or as code, is open (20).
 
 Zeek is the model: packets become connections, connections become protocol events,
 and those become notices, each level a log of its own.
+
+### 6.6 What is built
+
+The aggregate, and what every kind will stand on: derivations in packs with records
+that test them, the engine that runs them as events arrive, their state kept across
+a restart, and their events in tables of their own. `packs/README.md` has the form
+as it is written; what follows is what was decided in building it.
+
+- **A derivation's events are a dataset.** It names one, no other may write to it,
+  and its table is made as a mapped dataset's is, from the columns its `emit`
+  writes. It is queried, read by other derivations and, when rules can name it,
+  watched, by the means anything else is.
+- **`where` is a Sigma detection, in the events' column names.** Not VRL: a
+  condition is asked of every event of a dataset, and Sigma's are compiled into the
+  one matcher that asks all of a dataset's rules at once (9.1), over columns, where
+  VRL would be run once an event. And a Sigma correlation names Sigma rules as what
+  it counts, so reading one as a derivation needs conditions in this form anyway.
+  `emit`, which runs once a group and not once an event, is VRL.
+- **Windows tumble.** A window is a multiple of its length since 1970, so which
+  window an event is in depends on nothing but the event, and events may be added
+  in any order. The price is that a burst across an edge is split. Sliding windows
+  need events in order of time, which spans will need too, and wait for them.
+- **Time is the events', and the clock is the records'.** An event belongs to the
+  window its own time is in. A window closes when the newest record received is
+  `wait` past its end, so a backlog replayed in an hour closes its windows as it
+  goes, by its own times; with nothing arriving, the wall clock closes them. An
+  event received (`metadata.logged_time`) later than `wait` after its window's end
+  is late and left out, whatever else is happening, so the same records give the
+  same events at any speed. One that was in time and whose window had been closed
+  by newer records is missed. Both are counted, and shown.
+- **Told of early, then finally.** A group whose bound stays met once met is told
+  of when it is, and again at the close, under one id: the id is a hash of the
+  derivation, the key and the window, the revision is 1 then 2. What reads a
+  derived dataset is given only the final telling, and must wait at least that
+  dataset's window and wait, which is checked.
+- **What a derived event carries (6.2), as OCSF has it.** `metadata.uid`,
+  `start_time`, `end_time`, `duration` and `count` are OCSF's own. The derivation
+  and its version are `metadata.product.feature` of a product named Helios. What
+  OCSF has no place for is one object, `helios`: `kind`, `level`, `revision`,
+  `is_open`, `key`, `derived_from`. It is an attribute added to every class and
+  registered nowhere, where OCSF asks an extension to be registered and its
+  attributes to wear a prefix; that is question 20.3's, and still open.
+  `derived_from` is the selection and the count, and no sample yet.
+- **Bounded, and it says when a bound bit.** At most `most` groups at once; a
+  measure of distinct values stops at 10,000 and says it is full. Past either,
+  events are left out and counted, and never silently.
+- **State is checkpointed at the flush.** What every derivation holds is written
+  beside the tables after each commit, with the log segment it has taken everything
+  through, and the log is dropped only as far as both. A start takes up the file
+  and is given every segment since; the tables skip rows they have. So nothing held
+  is lost, and nothing is counted twice. What can happen twice is a telling: a
+  window closed after the last flush closes again after a crash, and its event is
+  written again with the id and revision it had. Exactly once would need the state
+  in the commit itself, and is left until something needs it.
+- **A changed derivation starts again.** Its state is kept by the hash of its text,
+  so a new text takes up nothing of the old. Deriving again over what is stored,
+  and reporting the difference (6.3), is not built.
 
 ## 7. The behaviour graph
 
@@ -1777,6 +1835,12 @@ Licence: MIT, as the siblings.
 4. **Derived events.** The operators; spans, aggregates and state changes first,
    then sequences and fusion. Sigma correlations. Deviations. The `events`,
    `detections` and `series` feeds, and Horae reading them.
+   *In progress. Built: derivations in packs with the records that test them, the
+   aggregate, the engine that runs derivations on the way in and at any depth,
+   their state kept across a restart, and their events in tables of their own
+   (6.6). Next: spans and state changes, and deriving again over what is stored;
+   rules on derived events and Sigma's correlations; sequences and fusion;
+   deviations; the feeds.*
 5. **Entities and the graph.** Bindings, Nomos's `catalog` and `structure`,
    interactions, edge summaries, first-seen and neighbourhood queries. Counting
    baselines. Alerts and cases. The triage and tuning agents. Referrals to Horae.
@@ -1880,6 +1944,11 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | When a proposal loses a planted attack | When a rule the attack names no longer fires on it, or when some detection that is on sees it and none would. Not when a rule that is off stops catching it: nobody had that sight to lose (12.4) | 2026-12-31 |
 | Attacks nothing can catch yet | Kept in the corpus, each saying what it waits for. A corpus of only what is already caught measures nothing (12.4) | 2026-12-31 |
 | Who may change the corpus | People, by hand. No tool writes an attack, and a proposed pack carries the attacks of the pack it replaces (12.4) | 2026-12-31 |
+| A derivation's conditions | Sigma's, in the events' column names, compiled into the matcher rules use. Its `emit` is VRL. One language for both was the plan; asking a condition of every event a column at a time, and reading Sigma's correlations, were worth two (6.6) | 2026-12-31 |
+| An aggregate's windows | Tumbling, on multiples of their length. Order of arrival then does not matter, and a burst across an edge is split in two. Sliding windows come with the kinds that need order anyway (6.6) | 2026-12-31 |
+| When a window closes | When the newest record received is its wait past its end, or the wall clock is where nothing arrives. Lateness is judged by each event's own time received, so a replay at any speed gives the same events (6.6) | 2026-12-31 |
+| Where a derived event keeps what OCSF has no place for | One object, `helios`, on every class, beside OCSF's own `metadata.uid`, `count`, `start_time`, `end_time` and `duration`. Unregistered and unprefixed until 20.3 is settled (6.6) | 2026-12-31 |
+| What a crash may repeat | A telling, never a count. Derivations' state is written after each commit and the log kept until it is, so an event of a window closed in between is written twice, with one id and revision (6.6) | 2026-12-31 |
 | Regular expressions in rules | Rust's, which take time in proportion to what they read. Lookaround and backreferences are not offered; a rule using them is refused (9.1) | 2026-12-31 |
 
 ## 19. Prior art and what was taken from it
@@ -1923,9 +1992,16 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
    actor's action. All want real cases to set them.
 2. **How a derivation may be written.** The closed set of kinds with VRL expressions
    is the start. Is SQL over a window also wanted, or an escape into code?
+   *As built, conditions are Sigma's and what is emitted is VRL (6.6, 18). The
+   question of SQL or code stands.*
 3. **Names for derived events.** An OCSF extension, kept consistent by the schema
    agent, but governed where? Horae has kinds of event of its own, and the `events`
    feed must use names both keep.
+   *As built, a derived event is of an OCSF class its pack chooses, and what is
+   Helios's own is one object named `helios` (6.6). OCSF would have an extension
+   registered, with a number, and its attributes prefixed. Whether to register one,
+   and whether derived events want classes of their own, is still to decide, and
+   should be before the `events` feed fixes the names.*
 4. **The form of a path question.** Nomos and Helios should answer the same shape,
    with time added here. Where is it written down, and how is it tested on both
    sides, given one is Python and one Rust?

@@ -12,9 +12,11 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
+helios-derive = { path = "../crates/helios-derive" }
 helios-detect = { path = "../crates/helios-detect" }
 helios-ingest = { path = "../crates/helios-ingest" }
 helios-map = { path = "../crates/helios-map" }
+helios-ocsf = { path = "../crates/helios-ocsf" }
 helios-parse = { path = "../crates/helios-parse" }
 helios-store = { path = "../crates/helios-store" }
 helios-types = { path = "../crates/helios-types" }
@@ -124,6 +126,13 @@ bench = false
 [[bin]]
 name = "sigma_rules"
 path = "fuzz_targets/sigma_rules.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "derive_aggregate"
+path = "fuzz_targets/derive_aggregate.rs"
 test = false
 doc = false
 bench = false

@@ -51,7 +51,7 @@ fn pack_test_runs_a_pack_s_rules_over_their_cases() {
         "{out}"
     );
     assert!(
-        out.ends_with("15 samples, 2 rules and 3 planted attacks passed\n"),
+        out.ends_with("15 samples, 2 rules, 2 derivations and 3 planted attacks passed\n"),
         "{out}"
     );
 }
@@ -135,7 +135,9 @@ fn pack_test_fails_when_a_rule_no_longer_catches_what_it_is_to_catch() {
         "{out}"
     );
     assert!(
-        err.contains("0 of 0 samples, 0 of 1 rules and 2 of 3 planted attacks failed"),
+        err.contains(
+            "0 of 0 samples, 0 of 1 rules, 0 of 0 derivations and 2 of 3 planted attacks failed"
+        ),
         "{err}"
     );
 
@@ -195,7 +197,9 @@ fn pack_test_fails_when_a_rule_does_not_do_what_its_cases_say() {
         "{out}"
     );
     assert!(
-        err.contains("0 of 0 samples, 1 of 1 rules and 0 of 0 planted attacks failed"),
+        err.contains(
+            "0 of 0 samples, 1 of 1 rules, 0 of 0 derivations and 0 of 0 planted attacks failed"
+        ),
         "{err}"
     );
 }
