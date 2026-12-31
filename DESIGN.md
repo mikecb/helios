@@ -865,9 +865,25 @@ each JSON record once more when a rule reads it that way, and that the two kinds
 of rule answer differently to a change of mapping: one in OCSF's names follows
 the mapping, one in the log's names does not see it.
 
-Every distinct test of every rule of a dataset is kept once, and tests of one
-place share one pass over its values. The single automaton over all the strings
-is not built yet.
+Every distinct test of every rule of a dataset is kept once, and the tests of
+one place are made together. A whole value is looked up among the values rules
+ask for; parts of a value are found by one Aho-Corasick automaton over every
+string any rule looks for there, in one pass; patterns are run as sets of
+expressions; equal numbers are looked up. Comparisons, networks and tests
+between two fields are asked one at a time, which is the "decision tree" of
+the paragraph above not built: nothing measured asks for it yet. A rule whose
+first selection found nothing in a batch is let go there. Measured (README):
+ten thousand made-up rules cost about what ten do, under a microsecond an
+event on columns.
+
+A record that is JSON is read once, front to back, for only the fields some
+rule names, and the rest is passed over without being built into anything. It
+was first parsed whole, and that alone cost six times what the matching did.
+
+The matcher is checked against a second evaluator that asks every test of
+every value one at a time and builds each record whole: slow, and plain enough
+to be read as the meaning of a rule. Tests and the fuzzer hold the two to the
+same answers.
 
 What one rule may cost is bounded where it is read: the size of its text, the
 number of values it lists, the tests those come to once encodings and dashes are
@@ -1640,7 +1656,8 @@ Licence: MIT, as the siblings.
    detection agent, and the corpus of planted attacks.
    *In progress, in this order. Built: Sigma read as it is written, compiled for
    a dataset and run over batches of its events; rules kept in packs with the
-   records that test them (9.1).*
+   records that test them; all of a dataset's rules as one matcher, measured
+   (9.1).*
 4. **Derived events.** The operators; spans, aggregates and state changes first,
    then sequences and fusion. Sigma correlations. Deviations. The `events`,
    `detections` and `series` feeds, and Horae reading them.
@@ -1734,6 +1751,8 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Where a Sigma rule reads a field | The column the pack names for it; else the record itself, by its path, where records are JSON; else the rule is refused for that dataset. A rule in OCSF's names says so by the product `helios`. A rule is never held to what a mapping happened to carry over (9.1) | 2026-12-31 |
 | What of Sigma is not read | Refused with the reason, never ignored: an unknown modifier, a placeholder, a correlation, the old aggregations. A rule that loads and means something else is worse than one that does not load (9.1) | 2026-12-31 |
 | A rule's tests | Records, not events: each is read and mapped as it would be, so a case tests the mapping and the rule together. One it fires on and one it does not are both required (9.1) | 2026-12-31 |
+| The matcher | One automaton for the strings of each field, a lookup for whole values, sets for patterns; the plain evaluator kept beside it as what it must agree with (9.1) | 2026-12-31 |
+| A key written twice in a record | Read both times by rules. Whoever writes a record cannot hide a value behind a second copy of its key (9.1) | 2026-12-31 |
 | Regular expressions in rules | Rust's, which take time in proportion to what they read. Lookaround and backreferences are not offered; a rule using them is refused (9.1) | 2026-12-31 |
 
 ## 19. Prior art and what was taken from it

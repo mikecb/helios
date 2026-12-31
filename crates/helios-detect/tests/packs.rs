@@ -182,3 +182,84 @@ fn a_rule_file_that_cannot_be_read_is_an_error_naming_it() {
     let (_dir, results) = pack_with(&[("README.md", "notes"), ("a.txt", "x")]);
     assert!(results.unwrap().is_empty());
 }
+
+#[test]
+fn rules_made_up_to_time_with_are_rules_of_every_pack_s_datasets() {
+    for pack in packs() {
+        for mapped in &pack.datasets {
+            if mapped.samples.is_empty() {
+                continue;
+            }
+            let records: Vec<_> = mapped
+                .samples
+                .iter()
+                .map(|sample| mapped.record(sample).unwrap())
+                .collect();
+            let batch = mapped.events(&records).unwrap();
+            let mut matcher = helios_detect::Matcher::new(pack::dataset(mapped));
+            for rule in helios_detect::measure::made_up(&mapped.name, &batch, 60) {
+                matcher
+                    .add(&rule)
+                    .unwrap_or_else(|why| panic!("{}: {why}", mapped.name));
+            }
+            // None is like another, so each brings tests of its own.
+            assert_eq!(matcher.len(), 60);
+            assert!(
+                matcher.tests() >= 60,
+                "{}: {}",
+                mapped.name,
+                matcher.tests()
+            );
+            assert_eq!(matcher.matches(&batch), matcher.matches_one_by_one(&batch));
+            let found = helios_detect::measure::measure(&matcher, &batch, 100);
+            assert!(found.events >= 100 && found.rules == 60 && found.places >= 1);
+        }
+    }
+}
+
+#[test]
+fn a_pack_s_rules_together_fire_as_each_does_alone() {
+    for pack in packs() {
+        let kept = pack::load(&pack).unwrap();
+        for mapped in &pack.datasets {
+            let mut matcher = helios_detect::Matcher::new(pack::dataset(mapped));
+            let mut cases = Vec::new();
+            for rule in &kept {
+                if matcher.is_for(&rule.rule) {
+                    let at = matcher.add(&rule.rule).unwrap();
+                    cases.extend(rule.cases.iter().map(|case| (at, case)));
+                }
+            }
+            if cases.is_empty() {
+                continue;
+            }
+            // Every case of every rule, as one batch.
+            let records: Vec<_> = cases
+                .iter()
+                .map(|(_, case)| {
+                    let sample = helios_map::Sample {
+                        name: case.name.clone(),
+                        record: case.record.clone(),
+                        format: case.format.clone(),
+                        received_at: None,
+                        source: None,
+                        event: serde_json::Value::Null,
+                    };
+                    mapped.record(&sample).unwrap()
+                })
+                .collect();
+            let batch = mapped.events(&records).unwrap();
+            let hits = matcher.matches(&batch);
+            assert_eq!(hits, matcher.matches_one_by_one(&batch));
+            for (row, (at, case)) in cases.iter().enumerate() {
+                assert_eq!(
+                    hits[*at].contains(&(row as u32)),
+                    case.fires,
+                    "{}: {:?}",
+                    mapped.name,
+                    case.name
+                );
+            }
+        }
+    }
+}

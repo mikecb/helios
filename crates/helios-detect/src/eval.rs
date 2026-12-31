@@ -10,42 +10,45 @@ use std::net::IpAddr;
 use arrow::array::{Array, AsArray, RecordBatch};
 use arrow::compute::cast;
 use arrow::datatypes::{DataType, Float64Type, Int64Type, TimeUnit, TimestampMicrosecondType};
-use serde_json::Value;
 
-use crate::compile::{Atom, Cmp, Cond, Expr, Matcher, Place, Test};
+use crate::compile::{Cmp, Compiled, Cond, Expr, Matcher, Place, Test};
 use crate::pattern::Mode;
+use crate::record::{Tree, Wanted};
 
 /// One value of an event, at some place in it.
 #[derive(Debug, Clone)]
-enum Leaf<'a> {
+pub(crate) enum Leaf<'a> {
     Str(Cow<'a, str>),
     Int(i64),
     Float(f64),
     Bool(bool),
+    /// Something that is there and is not a value: an object in a record.
+    Other,
 }
 
 impl Leaf<'_> {
-    fn text(&self) -> Cow<'_, str> {
+    pub(crate) fn text(&self) -> Cow<'_, str> {
         match self {
             Leaf::Str(s) => Cow::Borrowed(s.as_ref()),
             Leaf::Int(i) => Cow::Owned(i.to_string()),
             Leaf::Float(f) => Cow::Owned(f.to_string()),
             Leaf::Bool(b) => Cow::Borrowed(if *b { "true" } else { "false" }),
+            Leaf::Other => Cow::Borrowed(""),
         }
     }
 
-    fn number(&self) -> Option<f64> {
+    pub(crate) fn number(&self) -> Option<f64> {
         match self {
             Leaf::Int(i) => Some(*i as f64),
             Leaf::Float(f) => Some(*f),
             Leaf::Str(s) => s.trim().parse().ok(),
-            Leaf::Bool(_) => None,
+            Leaf::Bool(_) | Leaf::Other => None,
         }
     }
 }
 
 /// The values at one place, each with the row it is of, rows ascending.
-type Values<'a> = Vec<(u32, Leaf<'a>)>;
+pub(crate) type Values<'a> = Vec<(u32, Leaf<'a>)>;
 
 /// No row: an element of a list that no row holds.
 const NONE: u32 = u32::MAX;
@@ -100,6 +103,11 @@ impl Bits {
         self
     }
 
+    /// These bits, or `None` if none is set.
+    fn some(self) -> Option<Self> {
+        self.words.iter().any(|word| *word != 0).then_some(self)
+    }
+
     fn ones(&self) -> Vec<u32> {
         let mut out = Vec::new();
         for (at, &word) in self.words.iter().enumerate() {
@@ -114,7 +122,12 @@ impl Bits {
 }
 
 /// The values of a column, down a path through objects and lists.
-fn walk<'a>(array: &'a dyn Array, path: &[String], rows: Cow<'_, [u32]>, out: &mut Values<'a>) {
+pub(crate) fn walk<'a>(
+    array: &'a dyn Array,
+    path: &[String],
+    rows: Cow<'_, [u32]>,
+    out: &mut Values<'a>,
+) {
     match array.data_type() {
         DataType::Struct(_) => {
             let object = array.as_struct();
@@ -223,75 +236,8 @@ fn leaves<'a>(array: &'a dyn Array, rows: &[u32], out: &mut Values<'a>) {
     }
 }
 
-/// A value of a record, as the values it is: a list is each of its
-/// elements, and an object is itself written out.
-fn json_leaf<'a>(value: &'a Value, row: u32, out: &mut Values<'a>) {
-    match value {
-        Value::Null => {}
-        Value::String(s) => out.push((row, Leaf::Str(Cow::Borrowed(s)))),
-        Value::Bool(b) => out.push((row, Leaf::Bool(*b))),
-        Value::Number(n) => match (n.as_i64(), n.as_f64()) {
-            (Some(i), _) => out.push((row, Leaf::Int(i))),
-            (None, Some(f)) => out.push((row, Leaf::Float(f))),
-            _ => out.push((row, Leaf::Str(Cow::Owned(n.to_string())))),
-        },
-        Value::Array(items) => items.iter().for_each(|item| json_leaf(item, row, out)),
-        Value::Object(_) => out.push((row, Leaf::Str(Cow::Owned(value.to_string())))),
-    }
-}
-
-/// The values at a dotted path in a record. A key may itself hold dots, so
-/// the longest key that fits is taken first; a list on the way is each of
-/// its elements, or the one a number in the path picks.
-fn json_at<'a>(value: &'a Value, path: &str, row: u32, out: &mut Values<'a>) {
-    if path.is_empty() {
-        return json_leaf(value, row, out);
-    }
-    match value {
-        Value::Object(map) => {
-            let mut end = path.len();
-            loop {
-                if let Some(found) = map.get(&path[..end]) {
-                    let tail = path[end..].strip_prefix('.').unwrap_or(&path[end..]);
-                    return json_at(found, tail, row, out);
-                }
-                match path[..end].rfind('.') {
-                    Some(dot) => end = dot,
-                    None => return,
-                }
-            }
-        }
-        Value::Array(items) => {
-            let (head, tail) = path.split_once('.').unwrap_or((path, ""));
-            match head.parse::<usize>() {
-                Ok(index) => {
-                    if let Some(item) = items.get(index) {
-                        json_at(item, tail, row, out);
-                    }
-                }
-                Err(_) => items.iter().for_each(|item| json_at(item, path, row, out)),
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Every value anywhere in a record.
-fn json_all<'a>(value: &'a Value, row: u32, out: &mut Values<'a>) {
-    match value {
-        Value::Array(items) => items.iter().for_each(|item| json_all(item, row, out)),
-        Value::Object(map) => map.values().for_each(|item| json_all(item, row, out)),
-        one => json_leaf(one, row, out),
-    }
-}
-
-/// The records of a batch as they came, and as JSON where they are JSON.
-struct Records<'a> {
-    text: Vec<Option<&'a str>>,
-    json: Vec<Option<Value>>,
-}
-
-fn records<'a>(batch: &'a RecordBatch, column: &str, parse: bool) -> Records<'a> {
+/// The records of a batch, as the text each came as.
+fn records<'a>(batch: &'a RecordBatch, column: &str) -> Vec<Option<&'a str>> {
     let mut text = vec![None; batch.num_rows()];
     if let Some(array) = batch.column_by_name(column) {
         let mut found = Values::new();
@@ -304,18 +250,7 @@ fn records<'a>(batch: &'a RecordBatch, column: &str, parse: bool) -> Records<'a>
             }
         }
     }
-    let json = text
-        .iter()
-        .map(|text| {
-            let text = text.filter(|_| parse)?;
-            // Only an object is a record with fields.
-            text.trim_start()
-                .starts_with('{')
-                .then(|| serde_json::from_str(text).ok())
-                .flatten()
-        })
-        .collect();
-    Records { text, json }
+    text
 }
 
 fn compare(mode: Mode, value: &str, with: &str) -> bool {
@@ -327,179 +262,320 @@ fn compare(mode: Mode, value: &str, with: &str) -> bool {
     }
 }
 
+/// Whether one value passes one test, taken alone.
+pub(crate) fn passes(test: &Test, leaf: &Leaf<'_>, text: &str, lower: &str) -> bool {
+    // What is not a value is there, and is nothing else.
+    if matches!(leaf, Leaf::Other) {
+        return matches!(test, Test::Present);
+    }
+    match test {
+        Test::Str(test) => test.matches(text, lower),
+        Test::Re(regex) => regex.is_match(text),
+        Test::Cidr(net) => text
+            .trim()
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| net.contains(&ip)),
+        Test::Num(cmp, with) => leaf.number().is_some_and(|v| match cmp {
+            Cmp::Eq => v == *with,
+            Cmp::Lt => v < *with,
+            Cmp::Lte => v <= *with,
+            Cmp::Gt => v > *with,
+            Cmp::Gte => v >= *with,
+        }),
+        Test::Bool(with) => match leaf {
+            Leaf::Bool(b) => b == with,
+            Leaf::Str(s) => s.eq_ignore_ascii_case(if *with { "true" } else { "false" }),
+            _ => false,
+        },
+        Test::Present => true,
+        // Needs the other place too: see `refs`.
+        Test::Ref { .. } => false,
+    }
+}
+
+/// A value in lower case, without a copy where it already is.
+pub(crate) fn lowered(text: &str) -> Cow<'_, str> {
+    if text.bytes().any(|b| b.is_ascii_uppercase() || b >= 0x80) {
+        Cow::Owned(text.to_lowercase())
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 impl Matcher {
     /// The rows of a batch each rule fires on, by the rule's number.
     pub fn matches(&self, batch: &RecordBatch) -> Vec<Vec<u32>> {
+        self.run(batch, true)
+    }
+
+    /// The same, with every test made on its own: what [`matches`] must
+    /// agree with, kept to be checked against and not to be used.
+    ///
+    /// [`matches`]: Self::matches
+    #[doc(hidden)]
+    pub fn matches_one_by_one(&self, batch: &RecordBatch) -> Vec<Vec<u32>> {
+        self.run(batch, false)
+    }
+
+    fn run(&self, batch: &RecordBatch, together: bool) -> Vec<Vec<u32>> {
         let rows = batch.num_rows();
         if rows == 0 || self.rules.is_empty() {
             return vec![Vec::new(); self.rules.len()];
         }
-        let parse = self.dataset.json && self.places.iter().any(|p| !matches!(p, Place::Column(_)));
-        let records = records(batch, &self.dataset.raw_column, parse);
-
         // What each place holds, for every row at once.
-        let values: Vec<Values<'_>> = self
-            .places
-            .iter()
-            .map(|place| {
-                let mut out = Values::new();
-                match place {
-                    Place::Column(path) => {
-                        if let Some(top) = batch.column_by_name(&path[0]) {
-                            let all: Vec<u32> = (0..rows as u32).collect();
-                            walk(top.as_ref(), &path[1..], Cow::Owned(all), &mut out);
-                        }
-                    }
-                    Place::Raw(path) => {
-                        for (row, json) in records.json.iter().enumerate() {
-                            if let Some(json) = json {
-                                json_at(json, path, row as u32, &mut out);
-                            }
-                        }
-                    }
-                    Place::Record => {
-                        // The text as it came, and each value of it too
-                        // where it is JSON: a string written with escapes in
-                        // the text is itself among the values.
-                        for row in 0..rows {
-                            if let Some(text) = records.text[row] {
-                                out.push((row as u32, Leaf::Str(Cow::Borrowed(text))));
-                            }
-                            if let Some(json) = &records.json[row] {
-                                json_all(json, row as u32, &mut out);
-                            }
-                        }
+        let mut values: Vec<Values<'_>> = vec![Values::new(); self.places.len()];
+        let mut wanted = Wanted {
+            paths: Vec::new(),
+            all: None,
+        };
+        for (at, place) in self.places.iter().enumerate() {
+            match place {
+                Place::Column(path) => {
+                    if let Some(top) = batch.column_by_name(&path[0]) {
+                        let all: Vec<u32> = (0..rows as u32).collect();
+                        walk(top.as_ref(), &path[1..], Cow::Owned(all), &mut values[at]);
                     }
                 }
-                out
-            })
-            .collect();
-
-        // Each test, for every row at once: the tests of one place share
-        // one pass over its values.
-        let mut hits: Vec<Bits> = self.atoms.iter().map(|_| Bits::new(rows)).collect();
-        let mut by_place: Vec<Vec<usize>> = vec![Vec::new(); self.places.len()];
-        for (at, atom) in self.atoms.iter().enumerate() {
-            by_place[atom.place].push(at);
-        }
-        for (place, atoms) in by_place.iter().enumerate() {
-            let simple: Vec<(usize, &Atom)> = atoms
-                .iter()
-                .map(|&at| (at, &self.atoms[at]))
-                .filter(|(_, atom)| !matches!(atom.test, Test::Ref { .. }))
-                .collect();
-            let folds = simple
-                .iter()
-                .any(|(_, atom)| matches!(&atom.test, Test::Str(test) if test.folds()));
-            let texts = simple
-                .iter()
-                .any(|(_, atom)| matches!(atom.test, Test::Str(_) | Test::Re(_) | Test::Cidr(_)));
-            for (row, leaf) in &values[place] {
-                let text = if texts {
-                    leaf.text()
-                } else {
-                    Cow::Borrowed("")
-                };
-                let lower = if folds {
-                    text.to_lowercase()
-                } else {
-                    String::new()
-                };
-                for &(at, atom) in &simple {
-                    if hits[at].get(*row) {
-                        continue;
-                    }
-                    let hit = match &atom.test {
-                        Test::Str(test) => test.matches(&text, &lower),
-                        Test::Re(regex) => regex.is_match(&text),
-                        Test::Cidr(net) => text
-                            .trim()
-                            .parse::<IpAddr>()
-                            .is_ok_and(|ip| net.contains(&ip)),
-                        Test::Num(cmp, with) => leaf.number().is_some_and(|v| match cmp {
-                            Cmp::Eq => v == *with,
-                            Cmp::Lt => v < *with,
-                            Cmp::Lte => v <= *with,
-                            Cmp::Gt => v > *with,
-                            Cmp::Gte => v >= *with,
-                        }),
-                        Test::Bool(with) => match leaf {
-                            Leaf::Bool(b) => b == with,
-                            Leaf::Str(s) => {
-                                s.eq_ignore_ascii_case(if *with { "true" } else { "false" })
-                            }
-                            _ => false,
-                        },
-                        Test::Present => true,
-                        Test::Ref { .. } => unreachable!("kept apart"),
-                    };
-                    if hit {
-                        hits[at].set(*row);
-                    }
-                }
+                Place::Raw(path) => wanted.paths.push((path, at)),
+                Place::Record => wanted.all = Some(at),
             }
-            // A value compared with another place of the same event.
-            for &at in atoms {
-                let Test::Ref { other, mode, cased } = &self.atoms[at].test else {
+        }
+        if !wanted.paths.is_empty() || wanted.all.is_some() {
+            let records = records(batch, &self.dataset.raw_column);
+            for (row, text) in records.iter().enumerate() {
+                let (row, Some(text)) = (row as u32, *text) else {
                     continue;
                 };
-                let fold = |leaf: &Leaf<'_>| match cased {
-                    true => leaf.text().into_owned(),
-                    false => leaf.text().to_lowercase(),
-                };
-                let (mine, theirs) = (&values[place], &values[*other]);
-                let mut from = 0;
-                for (row, leaf) in mine {
-                    while from < theirs.len() && theirs[from].0 < *row {
-                        from += 1;
+                // The text as it came, and each value of it too where it is
+                // JSON: a string written with escapes in the text is itself
+                // among the values.
+                if let Some(all) = wanted.all {
+                    values[all].push((row, Leaf::Str(Cow::Borrowed(text))));
+                }
+                if !self.dataset.json {
+                    continue;
+                }
+                if together {
+                    crate::record::read(text, row, &wanted, &mut values);
+                } else if let Some(tree) = Tree::of(text) {
+                    for (path, at) in &wanted.paths {
+                        tree.at(path, row, &mut values[*at]);
                     }
-                    let value = fold(leaf);
-                    let found = theirs[from..]
-                        .iter()
-                        .take_while(|(their_row, _)| their_row == row)
-                        .any(|(_, with)| compare(*mode, &value, &fold(with)));
-                    if found {
-                        hits[at].set(*row);
+                    if let Some(all) = wanted.all {
+                        tree.all(row, &mut values[all]);
                     }
                 }
             }
         }
 
-        fn eval(expr: &Expr, hits: &[Bits], rows: usize) -> Bits {
-            match expr {
-                Expr::Atom(at) => hits[*at].clone(),
-                Expr::Not(inner) => eval(inner, hits, rows).not(),
-                Expr::And(all) => all.iter().fold(Bits::new(rows).not(), |so_far, one| {
-                    so_far.and(&eval(one, hits, rows))
-                }),
-                Expr::Or(all) => all.iter().fold(Bits::new(rows), |so_far, one| {
-                    so_far.or(&eval(one, hits, rows))
-                }),
+        let mut hits = Hits::new(self.atoms.len(), rows);
+        if together {
+            self.plan().run(&self.atoms, &values, &mut hits);
+        } else {
+            self.one_by_one(&values, &mut hits);
+        }
+        self.refs(&values, &mut hits);
+
+        if together {
+            // Most rules fire on nothing in most batches, and are let go at
+            // the first selection that found nothing.
+            self.rules
+                .iter()
+                .map(|rule| {
+                    let mut worked = vec![None; rule.selections.len()];
+                    combine_lazily(&rule.condition, rule, &mut worked, &hits)
+                        .map(|bits| bits.ones())
+                        .unwrap_or_default()
+                })
+                .collect()
+        } else {
+            self.rules
+                .iter()
+                .map(|rule| {
+                    let selections: Vec<Bits> = rule
+                        .selections
+                        .iter()
+                        .map(|selection| eval(selection, &hits))
+                        .collect();
+                    combine(&rule.condition, &selections, rows).ones()
+                })
+                .collect()
+        }
+    }
+
+    /// Each test on each value of its place, one at a time.
+    fn one_by_one(&self, values: &[Values<'_>], hits: &mut Hits) {
+        for (at, atom) in self.atoms.iter().enumerate() {
+            for (row, leaf) in &values[atom.place] {
+                let text = leaf.text();
+                let lower = text.to_lowercase();
+                if passes(&atom.test, leaf, &text, &lower) {
+                    hits.set(at, *row);
+                }
             }
         }
-        fn combine(cond: &Cond, selections: &[Bits], rows: usize) -> Bits {
-            match cond {
-                Cond::Selection(at) => selections[*at].clone(),
-                Cond::Not(inner) => combine(inner, selections, rows).not(),
-                Cond::And(all) => all.iter().fold(Bits::new(rows).not(), |so_far, one| {
-                    so_far.and(&combine(one, selections, rows))
-                }),
-                Cond::Or(all) => all.iter().fold(Bits::new(rows), |so_far, one| {
-                    so_far.or(&combine(one, selections, rows))
-                }),
-            }
-        }
-        self.rules
-            .iter()
-            .map(|rule| {
-                let selections: Vec<Bits> = rule
-                    .selections
+    }
+
+    /// The tests that compare a value with another place of the same event.
+    fn refs(&self, values: &[Values<'_>], hits: &mut Hits) {
+        for (at, atom) in self.atoms.iter().enumerate() {
+            let Test::Ref { other, mode, cased } = &atom.test else {
+                continue;
+            };
+            let is_value = |leaf: &Leaf<'_>| !matches!(leaf, Leaf::Other);
+            let fold = |leaf: &Leaf<'_>| match cased {
+                true => leaf.text().into_owned(),
+                false => leaf.text().to_lowercase(),
+            };
+            let (mine, theirs) = (&values[atom.place], &values[*other]);
+            let mut from = 0;
+            for (row, leaf) in mine.iter().filter(|(_, leaf)| is_value(leaf)) {
+                while from < theirs.len() && theirs[from].0 < *row {
+                    from += 1;
+                }
+                let value = fold(leaf);
+                let found = theirs[from..]
                     .iter()
-                    .map(|selection| eval(selection, &hits, rows))
-                    .collect();
-                combine(&rule.condition, &selections, rows).ones()
-            })
-            .collect()
+                    .take_while(|(their_row, _)| their_row == row)
+                    .any(|(_, with)| is_value(with) && compare(*mode, &value, &fold(with)));
+                if found {
+                    hits.set(at, *row);
+                }
+            }
+        }
+    }
+}
+
+/// Which rows each test passed on. Most tests pass on no row of a batch, and
+/// those are given no bits at all.
+pub(crate) struct Hits {
+    rows: usize,
+    bits: Vec<Option<Bits>>,
+}
+
+impl Hits {
+    fn new(atoms: usize, rows: usize) -> Self {
+        Self {
+            rows,
+            bits: vec![None; atoms],
+        }
+    }
+
+    pub(crate) fn set(&mut self, atom: usize, row: u32) {
+        let rows = self.rows;
+        self.bits[atom]
+            .get_or_insert_with(|| Bits::new(rows))
+            .set(row);
+    }
+
+    pub(crate) fn has(&self, atom: usize, row: u32) -> bool {
+        self.bits[atom].as_ref().is_some_and(|bits| bits.get(row))
+    }
+}
+
+fn eval(expr: &Expr, hits: &Hits) -> Bits {
+    let rows = hits.rows;
+    match expr {
+        Expr::Atom(at) => hits.bits[*at].clone().unwrap_or_else(|| Bits::new(rows)),
+        Expr::Not(inner) => eval(inner, hits).not(),
+        Expr::And(all) => all.iter().fold(Bits::new(rows).not(), |so_far, one| {
+            so_far.and(&eval(one, hits))
+        }),
+        Expr::Or(all) => all
+            .iter()
+            .fold(Bits::new(rows), |so_far, one| so_far.or(&eval(one, hits))),
+    }
+}
+
+fn combine(cond: &Cond, selections: &[Bits], rows: usize) -> Bits {
+    match cond {
+        Cond::Selection(at) => selections[*at].clone(),
+        Cond::Not(inner) => combine(inner, selections, rows).not(),
+        Cond::And(all) => all.iter().fold(Bits::new(rows).not(), |so_far, one| {
+            so_far.and(&combine(one, selections, rows))
+        }),
+        Cond::Or(all) => all.iter().fold(Bits::new(rows), |so_far, one| {
+            so_far.or(&combine(one, selections, rows))
+        }),
+    }
+}
+
+/// The same as [`eval`], where no rows at all is `None` and costs nothing:
+/// an `and` stops at the first part that found none.
+fn eval_lazily(expr: &Expr, hits: &Hits) -> Option<Bits> {
+    match expr {
+        Expr::Atom(at) => hits.bits[*at].clone(),
+        Expr::Not(inner) => match eval_lazily(inner, hits) {
+            None => Some(Bits::new(hits.rows).not()),
+            Some(bits) => bits.not().some(),
+        },
+        Expr::And(all) => {
+            // A test that passed nowhere settles it before anything is built.
+            let settled = all
+                .iter()
+                .any(|one| matches!(one, Expr::Atom(at) if hits.bits[*at].is_none()));
+            if settled {
+                return None;
+            }
+            let mut so_far: Option<Bits> = None;
+            for one in all {
+                let bits = eval_lazily(one, hits)?;
+                so_far = Some(match so_far {
+                    None => bits,
+                    Some(before) => before.and(&bits).some()?,
+                });
+            }
+            so_far.or_else(|| Some(Bits::new(hits.rows).not()))
+        }
+        Expr::Or(all) => {
+            all.iter()
+                .fold(None, |so_far, one| match (so_far, eval_lazily(one, hits)) {
+                    (None, found) => found,
+                    (so_far, None) => so_far,
+                    (Some(before), Some(bits)) => Some(before.or(&bits)),
+                })
+        }
+    }
+}
+
+/// A condition over selections, each worked out when it is first needed and
+/// not again.
+fn combine_lazily(
+    cond: &Cond,
+    rule: &Compiled,
+    worked: &mut Vec<Option<Option<Bits>>>,
+    hits: &Hits,
+) -> Option<Bits> {
+    match cond {
+        Cond::Selection(at) => worked[*at]
+            .get_or_insert_with(|| eval_lazily(&rule.selections[*at], hits))
+            .clone(),
+        Cond::Not(inner) => match combine_lazily(inner, rule, worked, hits) {
+            None => Some(Bits::new(hits.rows).not()),
+            Some(bits) => bits.not().some(),
+        },
+        Cond::And(all) => {
+            let mut so_far: Option<Bits> = None;
+            for one in all {
+                let bits = combine_lazily(one, rule, worked, hits)?;
+                so_far = Some(match so_far {
+                    None => bits,
+                    Some(before) => before.and(&bits).some()?,
+                });
+            }
+            so_far.or_else(|| Some(Bits::new(hits.rows).not()))
+        }
+        Cond::Or(all) => {
+            let mut so_far: Option<Bits> = None;
+            for one in all {
+                so_far = match (so_far, combine_lazily(one, rule, worked, hits)) {
+                    (None, found) => found,
+                    (so_far, None) => so_far,
+                    (Some(before), Some(bits)) => Some(before.or(&bits)),
+                };
+            }
+            so_far
+        }
     }
 }
 
@@ -519,35 +595,5 @@ mod tests {
         assert_eq!(bits.clone().and(&all).ones(), [0, 69]);
         assert_eq!(Bits::new(64).not().ones().len(), 64);
         assert_eq!(Bits::new(0).not().ones(), [] as [u32; 0]);
-    }
-
-    #[test]
-    fn a_path_into_a_record_finds_every_value_it_could_mean() {
-        let doc: Value = serde_json::from_str(
-            r#"{"a":{"b":"x","n":3,"list":[{"k":"v"},{"k":"w"},2]},"a.b":"dotted","t":true,
-                "z":null,"o":{"p":1}}"#,
-        )
-        .unwrap();
-        let at = |path: &str| {
-            let mut out = Values::new();
-            json_at(&doc, path, 0, &mut out);
-            out.iter()
-                .map(|(_, leaf)| leaf.text().into_owned())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(at("a.n"), ["3"]);
-        // The whole key wins over splitting it.
-        assert_eq!(at("a.b"), ["dotted"]);
-        // A list on the way is each of its elements; a number picks one.
-        assert_eq!(at("a.list.k"), ["v", "w"]);
-        assert_eq!(at("a.list.1.k"), ["w"]);
-        assert_eq!(at("a.list.2"), ["2"]);
-        assert_eq!(at("t"), ["true"]);
-        assert_eq!(at("z"), [] as [&str; 0]);
-        assert_eq!(at("missing.x"), [] as [&str; 0]);
-        assert_eq!(at("o"), [r#"{"p":1}"#]);
-        let mut all = Values::new();
-        json_all(&doc, 0, &mut all);
-        assert_eq!(all.len(), 8);
     }
 }

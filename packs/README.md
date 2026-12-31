@@ -370,7 +370,11 @@ For each field of a rule, in this order:
 1. If the dataset's `[dataset.sigma.fields]` names it, it is that column.
 2. If the dataset's records are JSON (`format = "json"`), it is read from the
    record itself, by its dotted path: `userIdentity.type`, `requestParameters.name`.
-   A list on the way is any of its elements.
+   A list on the way is any of its elements, or the one a number in the path
+   picks. A key that itself holds a dot is found as well as the keys the dot
+   would divide. A key written twice in a record is read both times, so that a
+   second copy cannot hide the first from a rule. A path that ends at an object
+   finds that it is there (`exists`) and no value.
 3. Otherwise the rule cannot run on the dataset, and is refused saying so. It is
    not left to never fire.
 
@@ -419,6 +423,29 @@ something else is worse than one that does not load.
 A regular expression is [Rust's](https://docs.rs/regex/latest/regex/#syntax):
 it has no lookaround and no backreferences, and takes time in proportion to what
 it reads whatever the expression. A rule that uses either is refused.
+
+### What rules cost
+
+All the rules that run on a dataset are compiled into one matcher. Whole values
+are looked up, parts of values are found by one automaton that knows every
+string any rule looks for, and patterns are run as sets; a record that is JSON
+is read once, for only the fields rules name. So a rule added costs almost
+nothing to run, and what costs is the kind of thing rules ask:
+
+- A string with no field makes Helios read every value of every record, where
+  rules that name fields read only those. One such rule costs what a thousand do.
+- A regular expression costs more than a string, and many different ones on one
+  field more again.
+- `fieldref`, comparisons (`lt`, `gte`) and networks (`cidr`) are asked one at a
+  time, so a list of ten thousand networks is ten thousand questions of every
+  address.
+
+```bash
+helios rule measure --pack packs/aws-cloudtrail --made-up 10000
+```
+
+times it on one core, with the pack's own rules, any rule files you name, and as
+many made-up rules as you ask for.
 
 Rules are read and tested today. They are not yet run on what arrives: that is
 the next thing built.

@@ -498,13 +498,20 @@ common use are read. What is not read (correlations, placeholders, a modifier
 Helios does not know) is refused with the reason and never quietly dropped.
 [packs/README.md](packs/README.md#rules) has the whole of it.
 
+All the rules for a dataset are compiled into one matcher, so that a value is
+looked at once however many rules ask about it. To see what matching costs on
+one core, with a pack's own rules and as many made-up ones as you like beside
+them:
+
+```bash
+./target/release/helios rule measure --pack packs/aws-cloudtrail --made-up 10000
+```
+
 ### What it does not do yet
 
 - Rules are not run on what arrives. They are read, compiled against a pack's
   datasets and tested on the pack's own records; signals, and replay over what
   is stored, come next.
-- A rule is run on its own. Compiling all of a dataset's rules into one matcher,
-  so that thousands cost little more than tens, is not built (DESIGN 9.1).
 - Sigma's correlation rules are refused: they need derived events (DESIGN 6).
 - Compaction merges files and does not sort across them. Rows stay in the order
   they were committed, which is nearly the order of their times.
@@ -677,6 +684,35 @@ builder or the flush; not yet profiled), not by the machine.
   Receipt to queryable was 0.54 s at that rate. An event is larger than its line:
   the names OCSF gives things, and the line itself kept in `raw_data`, came to 48
   bytes an event stored against 20 for the line alone.
+
+- **Matching rules.** `helios rule measure`, on one core, over each pack's own
+  sample records taken again and again. The made-up rules are none like another:
+  each looks in three columns for strings that begin as real values do, and one
+  in four also looks for a string anywhere in the record.
+
+  | Rules | `sshd`, microseconds an event | CloudTrail, microseconds an event |
+  |---|---|---|
+  | The pack's own (2 and 3) | 0.34 | 1.8 |
+  | and 10 made up | 0.9 | 6.6 |
+  | and 100 | 0.6 | 4.0 |
+  | and 1,000 | 0.55 | 5.9 |
+  | and 10,000 | 0.8 | 4.9 |
+
+  One run each, on a machine whose runs differ by half as much again from one
+  to the next, so the table says two things and no more. Ten thousand rules cost
+  about what ten do, which is what compiling them together is for (DESIGN 9.1).
+  And matching is small beside mapping, which took 17 microseconds a record for
+  `sshd` and 44 for CloudTrail on the same machine the same day. CloudTrail's
+  step from 1.8 to about 5 is the first rule that looks anywhere in the record:
+  from then on every value of every record is read, not only the fields rules
+  name. Arranging 10,000 rules takes 44 ms, once.
+
+  Before the record was read in one pass for only what rules ask of it, it was
+  parsed whole, and CloudTrail's three rules cost 11 microseconds an event.
+
+  Not measured: real rules in number. Rules from the public Sigma repository
+  share strings and fields far more than made-up ones do, which should cost
+  less, and lean on regular expressions more, which costs more.
 
 Not measured: real logs, syslog at a rate, a run of hours (so nothing is known
 about many small files or a long history of snapshots), and reads from a cold disk.

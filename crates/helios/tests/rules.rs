@@ -154,3 +154,37 @@ fn rule_check_says_where_a_rule_would_run_and_why_one_cannot() {
     );
     assert!(err.contains("3 rules cannot be used"), "{err}");
 }
+
+#[test]
+fn rule_measure_times_a_pack_s_rules_and_made_up_ones() {
+    let output = Command::new(HELIOS)
+        .args([
+            "rule",
+            "measure",
+            "--made-up",
+            "40",
+            "--events",
+            "20000",
+            "--pack",
+        ])
+        .arg(packs().join("sshd"))
+        .arg("--pack")
+        .arg(packs().join("linux-kernel"))
+        .output()
+        .unwrap();
+    let (out, err) = text(&output);
+    assert!(output.status.success(), "{out}{err}");
+    assert!(
+        out.contains("sshd: 42 rules (2 real, 40 made up), "),
+        "{out}"
+    );
+    assert!(
+        out.contains("linux.kernel: 40 rules (0 real, 40 made up), "),
+        "{out}"
+    );
+    assert_eq!(
+        out.matches("events a second on one core").count(),
+        2,
+        "{out}"
+    );
+}
