@@ -1127,6 +1127,18 @@ of a second from receipt to queryable, a second at worst; and 0.9 GB of raw log 
 second for a needle search with no index. The NAS and a larger machine are still to
 be measured, and the stored size wants real logs.
 
+Measured in step 8, on the same four cores with everything on them (the README has
+the table): a node that only takes records makes 157,000 sshd lines a second into
+events, 20 microseconds of a core a line, where one node doing everything with the
+same pack makes 21,000 to 29,000 and stalls for tens of seconds while its
+derivations close their windows. So the mean above is about ten cores of receivers
+and the peak thirty. The node that decides takes another node's events at 6
+microseconds of a core each, one core at a time: some 160,000 a second, a third of
+the mean. **20 TB a day is not carried as built**: it can be taken in and stored
+by enough receivers, which is shown on one machine and not on several, and it
+cannot be decided on by one node. Nor is a real bucket measured; the object store
+in these runs is a stand-in on the same machine.
+
 ### 8.5 The catalog
 
 The catalog holds each table's current pointer, schemas, definitions of derivations
@@ -2638,10 +2650,13 @@ Licence: MIT, as the siblings.
    and at query (9.4); access is by dataset and every query is recorded, and
    nothing yet detects on what was asked (14).
 8. **Scale out.** Split roles, PostgreSQL, S3. Load tests at 20 TB a day.
-   *In progress, in this order. Built: the catalog in PostgreSQL (8.5); the
-   tables' files in S3 (8.1); any number of nodes writing one store, each with
-   its own log, and one of them keeping it; roles, with that one deciding for
-   what all take (15). To come: what that is measured to carry.*
+   *Done as far as this goes, which is not 20 TB a day. Built: the catalog in
+   PostgreSQL (8.5); the tables' files in S3 (8.1); any number of nodes writing
+   one store, each with its own log, and one of them keeping it; roles, with that
+   one deciding for what all take (15); and what that carries, measured on one
+   machine (8.4). Not built: deciding spread over nodes, which is what 20 TB a day
+   wants; the keeper's own state in the shared database, so that another can take
+   it over whole; the log on object storage; and the REST catalog.*
 9. **Heavier models.** Sequence, embedding and graph models, each against its
    baseline. Threat intelligence backwards. A pack for abuse of an API.
 
