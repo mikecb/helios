@@ -13,6 +13,10 @@ pub enum Format {
     Syslog,
     /// Free text with no structure known.
     Text,
+    /// Not a record anybody sent: a note Helios writes in its own log of
+    /// events another node committed, for it to take (DESIGN 15). No
+    /// receiver makes one, and none has a name to be asked for by.
+    Follow,
 }
 
 impl Format {
@@ -21,6 +25,7 @@ impl Format {
             Format::Json => "json",
             Format::Syslog => "syslog",
             Format::Text => "text",
+            Format::Follow => "follow",
         }
     }
 
@@ -38,6 +43,7 @@ impl Format {
             Format::Json => 1,
             Format::Syslog => 2,
             Format::Text => 3,
+            Format::Follow => 4,
         }
     }
 
@@ -46,6 +52,7 @@ impl Format {
             1 => Some(Format::Json),
             2 => Some(Format::Syslog),
             3 => Some(Format::Text),
+            4 => Some(Format::Follow),
             _ => None,
         }
     }

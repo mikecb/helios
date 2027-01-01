@@ -45,6 +45,6 @@ pub fn parse(format: Format, body: &[u8], received_at: i64) -> Parsed {
     match format {
         Format::Json => json::parse(body),
         Format::Syslog => syslog::parse(body, received_at),
-        Format::Text => Parsed::default(),
+        Format::Text | Format::Follow => Parsed::default(),
     }
 }

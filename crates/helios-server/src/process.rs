@@ -51,6 +51,11 @@ pub struct ServerStats {
     /// by another node; and times the asking failed.
     pub refreshed_tables: AtomicU64,
     pub refresh_failures: AtomicU64,
+    /// Commits of other nodes taken from the tables for this one to decide
+    /// on, the rows they brought, and what of them could not be read.
+    pub followed_commits: AtomicU64,
+    pub followed_rows: AtomicU64,
+    pub follow_failures: AtomicU64,
     /// Hours of tables whose small files were merged, the files read and
     /// written, and their sizes.
     pub compacted_hours: AtomicU64,
@@ -126,6 +131,20 @@ pub struct Core {
     pub time_bounds: TimeBounds,
     pub flush_bytes: usize,
     pub flush_now: Notify,
+    /// What this node does of all that Helios does.
+    pub roles: crate::Roles,
+    /// Whether this node decides: runs the rules, the indicators, the
+    /// derivations and the graph, and has the cases. Of the nodes that
+    /// write a store it is the one that keeps it (DESIGN 15).
+    pub decides: bool,
+    /// How far each table has been followed for what others commit.
+    pub followed: crate::follow::Followed,
+    /// How long after it happened another node's event may reach this
+    /// one, in microseconds: the derivations' clock is held back by it
+    /// while other nodes write the store.
+    pub follow_slack: i64,
+    /// Whether other nodes write the store, as last looked.
+    pub others: std::sync::atomic::AtomicBool,
 }
 
 impl Core {
@@ -239,13 +258,13 @@ impl Core {
     /// is in a segment within the log writer's linger of that, so the clock
     /// less [`IDLE_SLACK`] is a time everything received by has been taken.
     async fn close_windows(&self) {
-        if self.derivations.is_empty() {
+        if self.derivations.is_empty() || !self.decides {
             return;
         }
         let _held = self.gate.lock().await;
         let derive = self.derivations.clone();
         let bounds = self.time_bounds;
-        let now = now_micros() - IDLE_SLACK.as_micros() as i64;
+        let now = now_micros() - IDLE_SLACK.as_micros() as i64 - self.slack();
         let running = self.detections.running();
         let Some(signals_schema) = self.store.schema(SIGNALS) else {
             tracing::error!("the table of signals is always there, and is not");
@@ -324,6 +343,15 @@ impl Core {
         }
     }
 
+    /// How far the derivations' clock is held back just now.
+    fn slack(&self) -> i64 {
+        if self.others.load(Ordering::Relaxed) {
+            self.follow_slack
+        } else {
+            0
+        }
+    }
+
     /// Makes a segment's records rows and appends them, all at once.
     /// `committed`, when replaying, is what each table already has of the
     /// log: a table is not given a segment it has. Returns the rows made,
@@ -334,6 +362,11 @@ impl Core {
         committed: Option<&HashMap<String, Option<u64>>>,
     ) -> Result<(usize, bool)> {
         let Segment { seq, records } = segment;
+        // What this node wrote in its own log of other nodes' commits, for
+        // it to decide on, is not a record anybody sent.
+        let (told, records): (Vec<Record>, Vec<Record>) = records
+            .into_iter()
+            .partition(|record| record.format == Format::Follow);
         let routes = self.routes.read().unwrap().clone();
         let has =
             |table: &str| committed.is_some_and(|c| c.get(table).copied().flatten() >= Some(seq));
@@ -343,14 +376,16 @@ impl Core {
         // of their own. Where that table has a segment its signals are not
         // made again; where it has not and a table of events has, the events
         // are made again for the detections alone and not kept twice.
-        let skip_signals = has(SIGNALS);
+        // And nothing is decided at a node that does not decide.
+        let skip_signals = !self.decides || has(SIGNALS);
         // What the derivations hold says which segment it has taken
         // everything through, and a segment is given to them once. What
         // they make of it is rows of that segment in their own tables,
         // which are not given it again where they have it.
         let derive = self.derivations.clone();
-        let skip_derived =
-            derive.is_empty() || (committed.is_some() && derive.through() >= Some(seq));
+        let skip_derived = !self.decides
+            || derive.is_empty()
+            || (committed.is_some() && derive.through() >= Some(seq));
         let read: Vec<bool> = routes
             .targets
             .iter()
@@ -362,7 +397,14 @@ impl Core {
             .filter(|(_, through)| **through >= Some(seq))
             .map(|(table, _)| table.clone())
             .collect();
-        let newest = records.iter().map(|r| r.received_at).max();
+        // The clock the derivations go by is held back by how late another
+        // node's events are in reaching this one.
+        let newest = records
+            .iter()
+            .chain(&told)
+            .map(|r| r.received_at)
+            .max()
+            .map(|at| at - self.slack());
         let published = derive.published();
         let running = self.detections.running();
         // The indicators as they are now, for every event of the segment.
@@ -381,6 +423,55 @@ impl Core {
         let bounds = self.time_bounds;
         let oldest = records.iter().map(|r| r.received_at).min();
         let count = records.len() as u64;
+
+        // The events other nodes committed that this segment says to take.
+        let mut theirs: HashMap<usize, Vec<RecordBatch>> = HashMap::new();
+        for record in &told {
+            let told = match crate::follow::Told::read(record) {
+                Ok(told) => told,
+                Err(e) => {
+                    self.stats.follow_failures.fetch_add(1, Ordering::Relaxed);
+                    tracing::error!(seq, "{e:#}");
+                    continue;
+                }
+            };
+            // The log may be ahead of the file that says how far each
+            // table is followed.
+            if committed.is_some() {
+                self.followed.reached(&told.table, told.through);
+            }
+            let Some(at) = routes.targets.iter().position(|t| t.table == told.table) else {
+                continue;
+            };
+            let dataset = &routes.targets[at].dataset;
+            let judged =
+                !skip_signals && (!indicators.is_empty() || running.set(dataset).is_some());
+            if !judged && !read[at] {
+                continue;
+            }
+            for file in &told.files {
+                match self.store.rows_of(&told.table, &file.file).await {
+                    Ok(rows) => {
+                        self.stats
+                            .followed_rows
+                            .fetch_add(file.rows, Ordering::Relaxed);
+                        theirs.entry(at).or_default().extend(rows);
+                    }
+                    // Long after, it may be gone: merged into another file
+                    // and removed.
+                    Err(e) => {
+                        self.stats.follow_failures.fetch_add(1, Ordering::Relaxed);
+                        tracing::error!(
+                            seq,
+                            table = told.table,
+                            node = told.node,
+                            "a file another node committed could not be read, and nothing is decided on its events: {e:#}"
+                        );
+                    }
+                }
+            }
+            self.stats.followed_commits.fetch_add(1, Ordering::Relaxed);
+        }
 
         let (mut batches, errors, heard, mut found, lines) = tokio::task::spawn_blocking(move || -> Result<_> {
             let parsed = parse_all(&routes, records);
@@ -420,11 +511,19 @@ impl Core {
             let mut lines = Vec::new();
             let mut taken: Vec<(String, Vec<RecordBatch>)> = Vec::new();
             for (at, (target, rows)) in routes.targets.iter().zip(mapped).enumerate() {
-                if rows.is_empty() {
+                let theirs = theirs.remove(&at).unwrap_or_default();
+                if rows.is_empty() && theirs.is_empty() {
                     continue;
                 }
-                let made = map_all(target, &rows, bounds)
-                    .with_context(|| format!("mapping the dataset {}", target.dataset))?;
+                let mine = if rows.is_empty() {
+                    Vec::new()
+                } else {
+                    map_all(target, &rows, bounds)
+                        .with_context(|| format!("mapping the dataset {}", target.dataset))?
+                };
+                // Decided on alike: the events this node made and those
+                // another did. Only its own are kept by it.
+                let made: Vec<RecordBatch> = mine.iter().chain(&theirs).cloned().collect();
                 if !skip_signals && let Some(set) = running.set(&target.dataset) {
                     for events in &made {
                         // Signals that cannot be made must not stop the
@@ -489,12 +588,12 @@ impl Core {
                     }
                 }
                 if read[at] {
-                    taken.push((target.dataset.clone(), made.clone()));
+                    taken.push((target.dataset.clone(), made));
                 }
                 if !skip[at] {
                     let of = rows.iter().map(|(record, _)| record);
-                    coverage::gather(&mut heard, Some(&target.dataset), of, &made)?;
-                    batches.extend(made.into_iter().map(|b| (target.table.clone(), b)));
+                    coverage::gather(&mut heard, Some(&target.dataset), of, &mine)?;
+                    batches.extend(mine.into_iter().map(|b| (target.table.clone(), b)));
                 }
             }
             if !skip_derived {
@@ -664,10 +763,12 @@ impl Core {
         }
     }
 
-    /// Does so now and then, until told to stop.
+    /// Does so now and then, until told to stop; and takes what they
+    /// have committed, where this node decides for them.
     pub async fn refresh_periodically(
         self: Arc<Self>,
         every: Duration,
+        ingest: helios_ingest::Ingest,
         mut stop: watch::Receiver<bool>,
     ) {
         let mut tick = tokio::time::interval(every);
@@ -678,7 +779,11 @@ impl Core {
                 _ = tick.tick() => {}
                 _ = stop.changed() => return,
             }
-            let _ = self.refresh().await;
+            if self.refresh().await.is_ok()
+                && let Err(e) = self.follow(&ingest).await
+            {
+                tracing::warn!("what other nodes committed could not all be taken: {e:#}");
+            }
         }
     }
 
@@ -1166,7 +1271,7 @@ impl Core {
         // made: everything it rests on has then been handed to the tables,
         // and the commit below holds it.
         let _one = self.flushing.lock().await;
-        let kept = if self.derivations.is_empty() {
+        let kept = if self.derivations.is_empty() || !self.decides {
             None
         } else {
             let _held = self.gate.lock().await;

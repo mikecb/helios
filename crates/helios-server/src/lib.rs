@@ -14,6 +14,7 @@ pub mod coverage;
 pub mod derive;
 pub mod detect;
 pub mod feeds;
+mod follow;
 pub mod graph;
 pub mod indicators;
 mod mcp;
@@ -66,6 +67,13 @@ pub struct Config {
     /// The name of a Helios that kept this store and is gone for good,
     /// whose place this one takes.
     pub take_over: Option<String>,
+    /// What this node does of all that Helios does.
+    pub roles: Roles,
+    /// How long after it happened an event another node took may reach
+    /// this one: as long as that node may hold it before committing, and
+    /// a little. The derivations wait this long for it, while other nodes
+    /// write the store.
+    pub follow_slack: Duration,
     /// A directory of packs: the mappings that make events of records. Each
     /// dataset one of them maps has a table of its own. They are compiled
     /// and run in this process, so what is put here is what whoever runs
@@ -173,6 +181,8 @@ impl Config {
             catalog: None,
             files: None,
             take_over: None,
+            roles: Roles::default(),
+            follow_slack: Duration::from_secs(90),
             packs: None,
             trier: None,
             trial_timeout: Duration::from_secs(60),
@@ -208,6 +218,61 @@ impl Config {
 }
 
 /// A running Helios.
+/// What a node does of all that Helios does (DESIGN 15). All of it, unless
+/// told otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Roles {
+    /// Takes records: listens for them, makes them events and commits them.
+    pub ingest: bool,
+    /// Answers queries.
+    pub query: bool,
+    /// Decides, if it is the node that keeps the store: runs the rules,
+    /// the indicators, the derivations and the graph, and has the cases.
+    /// A node without this never comes to keep a store others write.
+    pub decide: bool,
+}
+
+impl Default for Roles {
+    fn default() -> Self {
+        Roles {
+            ingest: true,
+            query: true,
+            decide: true,
+        }
+    }
+}
+
+impl std::str::FromStr for Roles {
+    type Err = anyhow::Error;
+
+    /// From their names, with commas between: `ingest,query`.
+    fn from_str(names: &str) -> Result<Self> {
+        let mut roles = Roles {
+            ingest: false,
+            query: false,
+            decide: false,
+        };
+        for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            match name {
+                "ingest" => roles.ingest = true,
+                "query" => roles.query = true,
+                "decide" => roles.decide = true,
+                other => bail!("{other:?} is not a role: they are ingest, query and decide"),
+            }
+        }
+        if roles
+            == (Roles {
+                ingest: false,
+                query: false,
+                decide: false,
+            })
+        {
+            bail!("a node with no role does nothing: they are ingest, query and decide");
+        }
+        Ok(roles)
+    }
+}
+
 pub struct Running {
     pub http: SocketAddr,
     pub syslog_udp: Option<SocketAddr>,
@@ -228,7 +293,11 @@ pub struct Running {
 
 /// Opens the data directory, replays whatever the log holds that the table
 /// does not, and starts listening.
-pub async fn start(config: Config) -> Result<Running> {
+pub async fn start(mut config: Config) -> Result<Running> {
+    if !config.roles.ingest {
+        config.syslog_udp = None;
+        config.syslog_tcp = None;
+    }
     let people = people::People::open(config.people.as_deref())?;
     if config.token.is_none()
         && people.is_empty()
@@ -263,15 +332,19 @@ pub async fn start(config: Config) -> Result<Running> {
                 catalog: config.catalog.clone(),
                 files: config.files.clone(),
                 take_over: config.take_over.clone(),
+                never_keeps: !config.roles.decide,
             },
             Some(&held),
         )
         .await
         .context("opening the store")?,
     );
+    // Of the nodes that write a store, the one that keeps it decides.
+    let decides = config.roles.decide && store.keeps();
     tracing::info!(
         node = store.node(),
         keeps = store.keeps(),
+        decides,
         catalog = store.catalog(),
         files = store.files().unwrap_or("the data directory"),
         "the store"
@@ -365,6 +438,11 @@ pub async fn start(config: Config) -> Result<Running> {
         time_bounds: config.time_bounds,
         flush_bytes: config.flush_bytes,
         flush_now: Notify::new(),
+        roles: config.roles,
+        decides,
+        followed: follow::Followed::open(&config.data_dir)?,
+        follow_slack: config.follow_slack.as_micros() as i64,
+        others: std::sync::atomic::AtomicBool::new(false),
     });
     // Which detections find conditions is the detections' to say, as they
     // are when asked.
@@ -440,6 +518,7 @@ pub async fn start(config: Config) -> Result<Running> {
         );
     }
 
+    core.begin_following()?;
     let (segments_tx, segments_rx) = mpsc::channel(4);
     let (ingest, writer) = helios_ingest::start(
         core.wal.clone(),
@@ -468,18 +547,19 @@ pub async fn start(config: Config) -> Result<Running> {
     // Only where other nodes can write the store is there anything to
     // learn from the catalog that this one did not put there.
     if core.store.shared() {
-        listeners.push(tokio::spawn(
-            core.clone()
-                .refresh_periodically(config.refresh_interval, stopped.clone()),
-        ));
+        listeners.push(tokio::spawn(core.clone().refresh_periodically(
+            config.refresh_interval,
+            ingest.clone(),
+            stopped.clone(),
+        )));
     }
-    if !config.rings_interval.is_zero() {
+    if decides && !config.rings_interval.is_zero() {
         listeners.push(tokio::spawn(
             core.clone()
                 .find_rings_periodically(config.rings_interval, stopped.clone()),
         ));
     }
-    if !config.slow_interval.is_zero() {
+    if decides && !config.slow_interval.is_zero() {
         listeners.push(tokio::spawn(
             core.clone()
                 .run_scheduled_periodically(config.slow_interval, stopped.clone()),
@@ -515,6 +595,7 @@ pub async fn start(config: Config) -> Result<Running> {
     );
     if let Some(agents) = agents
         && let Some(every) = agents.settings().every
+        && decides
     {
         listeners.push(tokio::spawn(agents.look_periodically(
             api.clone(),
@@ -661,9 +742,12 @@ impl Running {
         self.core.flush().await
     }
 
-    /// Asks the catalog now what other nodes have written.
+    /// Asks the catalog now what other nodes have written, and takes what
+    /// they have committed if this node decides for them.
     pub async fn refresh(&self) -> Result<usize> {
-        self.core.refresh().await
+        let moved = self.core.refresh().await?;
+        self.core.follow(&self.ingest).await?;
+        Ok(moved)
     }
 
     pub fn stats(&self) -> &ServerStats {

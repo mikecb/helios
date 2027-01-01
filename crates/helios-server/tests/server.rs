@@ -2791,3 +2791,156 @@ fn with_shared(dir: &Path, first: &Path) -> Config {
     config.files = files(first);
     config
 }
+
+#[tokio::test]
+async fn the_node_that_keeps_a_store_decides_on_what_every_node_takes() {
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut first = with_packs(dir.path());
+    if first.catalog.is_none() || first.files.is_none() {
+        return;
+    }
+    // The second takes records and answers queries, and never decides.
+    let mut second = with_shared(other.path(), dir.path());
+    second.roles = "ingest,query".parse().unwrap();
+    first.follow_slack = Duration::ZERO;
+    let a = start(first.clone()).await.unwrap();
+    let b = start(second.clone()).await.unwrap();
+    let (to_a, to_b) = (Client::new(&a), Client::new(&b));
+    let (of_a, of_b) = (to_a.stats().await, to_b.stats().await);
+    assert_eq!(
+        (&of_a["decides"], &of_b["decides"]),
+        (&true.into(), &false.into())
+    );
+    assert_eq!(of_b["keeps_the_store"], false);
+
+    // A detection is turned on where things are decided, and nowhere else.
+    let (status, said) = to_b.switch("sshd/root_login_accepted", true).await;
+    assert_eq!(status, 409, "{said}");
+    assert!(
+        said["error"].as_str().unwrap().contains("does not decide"),
+        "{said}"
+    );
+    let (status, said) = to_a.turn_on("sshd/root_login_accepted").await;
+    assert_eq!(status, 200, "{said}");
+
+    // A root login the other node takes is nobody's to decide on until
+    // that node has committed it. Then the keeper learns of it, and
+    // decides: once.
+    to_b.syslog(&b, &[ACCEPTED, ROOT_IN, FAILED]).await;
+    to_b.wait_for_counts(3, 0).await;
+    assert_eq!(to_a.count_in("signals").await, 0);
+    b.flush().await.unwrap();
+    a.refresh().await.unwrap();
+    to_a.wait_for_signals(1).await;
+    let stats = to_a.stats().await;
+    assert_eq!(
+        (
+            &stats["followed_commits"],
+            &stats["followed_rows"],
+            &stats["follow_failures"]
+        ),
+        (&json(1), &json(3), &json(0)),
+        "{stats}"
+    );
+    // What the keeper takes itself it decides on as it comes.
+    to_a.syslog(&a, &[ROOT_IN]).await;
+    to_a.wait_for_signals(2).await;
+    to_a.wait_for_counts(4, 0).await;
+    // The derivations are the keeper's too, and read the other node's
+    // events with its own: all four logins. (These are dated a day
+    // before they are sent, and so are late for any node.)
+    let derived = to_a.get("/v1/derivations").await;
+    let edges = derived["derivations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["name"] == "sshd/address_to_host")
+        .unwrap();
+    assert_eq!(edges["counts"]["read"], 4, "{edges}");
+
+    // The keeper is cut off with the other's commit in its log and the
+    // signal it made of it not yet in the table. The log gives it the
+    // commit again, and the signal is there once.
+    a.abort();
+    let a = start(first.clone()).await.unwrap();
+    let to_a = Client::new(&a);
+    to_a.wait_for_signals(2).await;
+    assert_eq!(a.refresh().await.unwrap(), 0);
+    a.flush().await.unwrap();
+    assert_eq!(to_a.count_in("signals").await, 2);
+    assert_eq!(to_a.stats().await["follow_failures"], 0);
+
+    // And stopped for a while, it takes what was committed meanwhile.
+    a.shutdown().await.unwrap();
+    to_b.syslog(&b, &[ROOT_IN, ACCEPTED]).await;
+    to_b.wait_for_counts(6, 0).await;
+    b.flush().await.unwrap();
+    to_b.syslog(&b, &[ROOT_IN]).await;
+    to_b.wait_for_counts(7, 0).await;
+    b.flush().await.unwrap();
+    let a = start(first).await.unwrap();
+    let to_a = Client::new(&a);
+    a.refresh().await.unwrap();
+    to_a.wait_for_signals(4).await;
+    to_a.wait_for_counts(7, 0).await;
+    a.flush().await.unwrap();
+    // Nothing more comes of looking again, and a flush with nothing to
+    // write still says how far the keeper's log goes.
+    a.refresh().await.unwrap();
+    a.flush().await.unwrap();
+    assert_eq!(to_a.count_in("signals").await, 4);
+
+    // The other node answers for all of it, and made none of it.
+    b.refresh().await.unwrap();
+    assert_eq!(to_b.count_in("signals").await, 4);
+    let by = to_b
+        .query("SELECT count(*) AS n FROM signals WHERE detection = 'sshd/root_login_accepted'")
+        .await;
+    assert_eq!(by[0]["n"], 4);
+    assert_eq!(to_b.stats().await["followed_commits"], 0);
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_node_answers_only_for_the_roles_it_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut only_asks = with_packs(dir.path());
+    only_asks.roles = "query".parse().unwrap();
+    let server = start(only_asks).await.unwrap();
+    assert!(server.syslog_tcp.is_none());
+    let client = Client::new(&server);
+    let sent = client
+        .post("/v1/ingest/other?format=text", "a line\n".to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sent.status(), 409);
+    assert_eq!(client.count("").await, 0);
+    assert_eq!(client.stats().await["decides"], false);
+    server.shutdown().await.unwrap();
+
+    let other = tempfile::tempdir().unwrap();
+    let mut only_takes = with_packs(other.path());
+    only_takes.roles = "ingest".parse().unwrap();
+    let server = start(only_takes).await.unwrap();
+    let client = Client::new(&server);
+    client.lines("other", &["a line"]).await;
+    let asked = client
+        .post("/v1/query", "SELECT 1".to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(asked.status(), 409);
+    for _ in 0..200 {
+        if client.stats().await["processed_records"] == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(client.stats().await["processed_records"], 1);
+    server.shutdown().await.unwrap();
+
+    assert!("".parse::<helios_server::Roles>().is_err());
+    assert!("ingest,judge".parse::<helios_server::Roles>().is_err());
+}

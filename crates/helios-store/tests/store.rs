@@ -1845,3 +1845,109 @@ async fn a_catalog_that_cannot_be_used_says_which_without_what_lets_one_in() {
         "{said}"
     );
 }
+
+#[tokio::test]
+async fn what_other_nodes_commit_can_be_followed_a_commit_at_a_time() {
+    use helios_store::follow::Through;
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let Some(kept) = shared(dir.path()).await else {
+        return;
+    };
+    let a = Store::open_kept(dir.path(), &kept, Some(&[]))
+        .await
+        .unwrap();
+    // The second is told never to keep the store, and does not come to.
+    let never = Kept {
+        never_keeps: true,
+        ..kept.clone()
+    };
+    let b = Store::open_kept(other.path(), &never, Some(&[]))
+        .await
+        .unwrap();
+    assert!(a.keeps() && !b.keeps());
+    let row = |n: i64| json("a", NOON + n, &format!(r#"{{"n":{n}}}"#));
+
+    // Nothing is anywhere yet, and following from before anything finds
+    // every commit there comes to be.
+    assert_eq!(a.followed_to(RECORDS), None);
+    let first = Through {
+        snapshot: i64::MIN,
+        at_ms: i64::MIN,
+    };
+    append(&a, &[row(0)], Some(1));
+    a.flush().await.unwrap().unwrap();
+    append(&b, &[row(1), row(2)], Some(1));
+    b.flush().await.unwrap().unwrap();
+    append(&b, &[row(3)], Some(2));
+    b.flush().await.unwrap().unwrap();
+    // Not before this node has learned of them.
+    let (commits, now) = a.others_since(RECORDS, first).await.unwrap();
+    assert!(commits.is_empty());
+    assert_eq!(a.refresh().await.unwrap(), 1);
+    let (commits, end) = a.others_since(RECORDS, first).await.unwrap();
+    assert_ne!(now, end);
+    // The other node's two commits, oldest first, and not its own.
+    assert_eq!(commits.len(), 2);
+    assert!(commits.iter().all(|c| c.node == b.node()));
+    let rows: Vec<u64> = commits
+        .iter()
+        .map(|c| c.files.iter().map(|f| f.rows).sum())
+        .collect();
+    assert_eq!(rows, [2, 1]);
+    assert_eq!(Some(commits[1].through), end);
+    // A commit's files hold its rows, in this node's columns.
+    let read = a.rows_of(RECORDS, &commits[0].files[0].file).await.unwrap();
+    assert_eq!(read.iter().map(|batch| batch.num_rows()).sum::<usize>(), 2);
+    assert_eq!(read[0].schema(), a.schema(RECORDS).unwrap());
+    assert!(
+        a.rows_of(RECORDS, "s3://nowhere/at-all.parquet")
+            .await
+            .is_err()
+    );
+
+    // From a commit on, only what came after it.
+    let (after, _) = a.others_since(RECORDS, commits[0].through).await.unwrap();
+    assert_eq!(after, commits[1..]);
+    let (after, _) = a.others_since(RECORDS, end.unwrap()).await.unwrap();
+    assert!(after.is_empty());
+    // And where that commit is no longer in the table's history, what was
+    // made after it was.
+    let gone = Through {
+        snapshot: 1,
+        at_ms: commits[0].through.at_ms,
+    };
+    let (after, _) = a.others_since(RECORDS, gone).await.unwrap();
+    assert_eq!(after, commits[1..]);
+
+    // A merge brings no rows, whoever makes it, and is nobody's to follow.
+    for n in 4..4 + Compaction::default().min_files as i64 {
+        append(&b, &[row(n)], Some(n as u64));
+        b.flush().await.unwrap().unwrap();
+    }
+    a.refresh().await.unwrap();
+    let (before, at) = a.others_since(RECORDS, end.unwrap()).await.unwrap();
+    assert_eq!(before.len(), Compaction::default().min_files);
+    assert!(
+        a.compact(&Compaction::default(), clock(2))
+            .await
+            .unwrap()
+            .hours
+            > 0
+    );
+    let (merged, after) = a.others_since(RECORDS, at.unwrap()).await.unwrap();
+    assert!(merged.is_empty());
+    assert_ne!(at, after);
+
+    // Segments that gave no table a row are still said to be written, so
+    // that their numbers are not given out again.
+    assert_eq!(a.committed_wal_seq(RECORDS), Some(1));
+    a.append(Some(7), Vec::new()).unwrap();
+    let flushed = a.flush().await.unwrap().unwrap();
+    assert_eq!((flushed.rows, flushed.wal_seq), (0, Some(7)));
+    assert_eq!(a.committed_wal_seq(RECORDS), Some(7));
+    drop(a);
+    let a = Store::open_kept(dir.path(), &kept, Some(&[]))
+        .await
+        .unwrap();
+    assert_eq!(a.committed_wal_seq(RECORDS), Some(7));
+}
