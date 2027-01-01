@@ -1893,7 +1893,7 @@ counted once. What to know about it:
 ### Feeds
 
 Helios publishes what the systems beside it read, in the shape they all
-publish in ([FEEDS.md](FEEDS.md); DESIGN 13.2). Six feeds so far: `events`,
+publish in ([FEEDS.md](FEEDS.md); DESIGN 13.2). Seven feeds so far: `agent-work` (what Helios's own agents did, with nothing anybody wrote), `events`,
 the derived events of derivations that say `publish: true`; `series`, what
 each dataset received an hour and what each key of a published rate did;
 `detections`, the cases that are open; `referrals`, the cases Helios asks

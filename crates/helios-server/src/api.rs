@@ -1236,7 +1236,10 @@ async fn decide(api: Api, id: String, body: Bytes, accept: bool) -> Response {
         .decide(&api, &id, accept, &decision.by, &decision.note)
         .await
     {
-        Ok(decided) => Json(summary(&decided)).into_response(),
+        Ok(decided) => {
+            crate::agentwork::publish(&api).await;
+            Json(summary(&decided)).into_response()
+        }
         Err(failed) => refusal(failed),
     }
 }
