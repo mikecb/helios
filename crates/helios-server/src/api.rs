@@ -719,10 +719,11 @@ async fn replay_one(
             &format!("no pack has a detection {id}"),
         );
     };
-    let report = match crate::replay::replay(&api, detection.clone(), true, &rule, from, to).await {
-        Ok(report) => report,
-        Err(why) => return not_replayed(why),
-    };
+    let report =
+        match crate::replay::replay(&api, detection.clone(), true, &rule, None, from, to).await {
+            Ok(report) => report,
+            Err(why) => return not_replayed(why),
+        };
     let kept = api.core.detections.replayed(
         &id,
         crate::detect::Replayed {
@@ -769,7 +770,7 @@ async fn replay_rule(State(api): State<Api>, body: Bytes) -> Response {
         &text,
         &rule,
     ));
-    match crate::replay::replay(&api, detection, false, &rule, from, to).await {
+    match crate::replay::replay(&api, detection, false, &rule, None, from, to).await {
         Ok(report) => Json(report).into_response(),
         Err(why) => not_replayed(why),
     }
@@ -869,10 +870,15 @@ async fn one_run(State(api): State<Api>, Path(id): Path<String>) -> Response {
 #[serde(deny_unknown_fields)]
 struct RunAsked {
     role: String,
-    dataset: String,
+    /// For every role but triage. The tuning role may leave it out.
+    dataset: Option<String>,
     source: Option<String>,
     /// For the detection role: what to go by.
     brief: Option<String>,
+    /// For the triage role: the case to read.
+    case: Option<i64>,
+    /// For the tuning role: the detection whose cases to read.
+    detection: Option<String>,
 }
 
 /// `POST /v1/agents/runs`: a person asks for a run. It is started and goes
@@ -881,7 +887,7 @@ async fn start_run(State(api): State<Api>, body: Bytes) -> Response {
     let Ok(asked) = serde_json::from_slice::<RunAsked>(&body) else {
         return error(
             StatusCode::BAD_REQUEST,
-            r#"expected {"role": "schema", "dataset": "..."}, {"role": "onboarding", "dataset": "...", "source": "..."} or {"role": "detection", "dataset": "...", "brief": "..."}"#,
+            r#"expected {"role": "schema", "dataset": "..."}, {"role": "onboarding", "dataset": "...", "source": "..."}, {"role": "detection", "dataset": "...", "brief": "..."}, {"role": "triage", "case": 1} or {"role": "tuning", "detection": "pack/rule"}"#,
         );
     };
     let Some(agents) = &api.agents else {
@@ -890,15 +896,31 @@ async fn start_run(State(api): State<Api>, body: Bytes) -> Response {
     let Some(role) = helios_agents::role(&asked.role) else {
         return error(
             StatusCode::BAD_REQUEST,
-            "the roles are onboarding, schema and detection",
+            "the roles are onboarding, schema, detection, triage and tuning",
         );
     };
+    // Only an open case is read: a closed one has been answered.
+    if let (crate::agents::TRIAGE, Some(case)) = (role.name, asked.case) {
+        match api.core.cases.one(case).await {
+            Ok(Some(found)) if found["state"] == "open" => {}
+            Ok(Some(_)) => {
+                return error(
+                    StatusCode::CONFLICT,
+                    &format!("case {case} is not open, and only an open case is assessed"),
+                );
+            }
+            Ok(None) => return error(StatusCode::NOT_FOUND, &format!("there is no case {case}")),
+            Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+        }
+    }
     let task = crate::agents::Task {
         role: role.name,
-        dataset: asked.dataset,
+        dataset: asked.dataset.unwrap_or_default(),
         source: asked.source,
         reason: "a person asked for this run".to_string(),
         brief: asked.brief,
+        case: asked.case,
+        detection: asked.detection,
     };
     match agents.start(&api, task, crate::agents::ASKED) {
         Ok(kept) => (StatusCode::ACCEPTED, Json(crate::agents::summary(&kept))).into_response(),
@@ -989,13 +1011,22 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
     stats
 }
 
+/// What a list is asked for: the state, the most of them, and what else
+/// narrows it, in the order it was named.
+type Listed<'a> = (Option<&'a str>, usize, Vec<Option<&'a str>>);
+
 /// The state and the most of them that a list of alerts or cases is asked
-/// for, or why not.
+/// for, with what else may narrow it, or why not.
 fn listed<'a>(
     given: &'a [(String, String)],
     states: &[&str],
-) -> Result<(Option<&'a str>, usize), String> {
-    let values = asked(given, &["state", "limit"])?;
+    more: &[&str],
+) -> Result<Listed<'a>, String> {
+    let may: Vec<&str> = ["state", "limit"]
+        .into_iter()
+        .chain(more.iter().copied())
+        .collect();
+    let values = asked(given, &may)?;
     if let Some(state) = values[0]
         && !states.contains(&state)
     {
@@ -1012,12 +1043,12 @@ fn listed<'a>(
                 crate::cases::MOST_LISTED
             ))?,
     };
-    Ok((values[0], limit))
+    Ok((values[0], limit, values[2..].to_vec()))
 }
 
 /// `GET /v1/alerts?state=open`: the alerts, the newest first (DESIGN 9.5).
 async fn alerts(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
-    let (state, limit) = match listed(&given, &["open", "closed"]) {
+    let (state, limit, _) = match listed(&given, &["open", "closed"], &[]) {
         Ok(asked) => asked,
         Err(why) => return error(StatusCode::BAD_REQUEST, &why),
     };
@@ -1028,20 +1059,30 @@ async fn alerts(State(api): State<Api>, axum::extract::Query(given): Asked) -> R
 }
 
 /// `GET /v1/cases?state=open`: the cases, the newest first, each with its
-/// alerts.
+/// alerts. `detection=` gives those a detection had a part in, and
+/// `entity=` those with an alert on an entity.
 async fn cases(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
-    let (state, limit) = match listed(&given, &["open", "closed", "merged"]) {
+    let (state, limit, more) = match listed(
+        &given,
+        &["open", "closed", "merged"],
+        &["detection", "entity"],
+    ) {
         Ok(asked) => asked,
         Err(why) => return error(StatusCode::BAD_REQUEST, &why),
     };
-    match api.core.cases.list(state, limit).await {
+    let which = crate::cases::Which {
+        state,
+        detection: more[0],
+        entity: more[1],
+    };
+    match api.core.cases.list(&which, limit).await {
         Ok(found) => Json(json!({ "cases": found })).into_response(),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
     }
 }
 
 /// The most signals a case is shown with.
-const CASE_SIGNALS: usize = 200;
+pub(crate) const CASE_SIGNALS: usize = 200;
 
 /// The signals on a case's entities between the first and the last its
 /// alerts are of, in order: `CASE_SIGNALS` at most, and whether there were
@@ -1050,6 +1091,7 @@ const CASE_SIGNALS: usize = 200;
 pub(crate) async fn case_signals(
     api: &Api,
     case: &serde_json::Value,
+    most: usize,
 ) -> Result<(Vec<serde_json::Value>, bool), String> {
     let when = |name: &str| case[name].as_str().and_then(crate::feeds::parse_time);
     let (Some(from), Some(to)) = (when("first_signal"), when("last_signal")) else {
@@ -1073,7 +1115,7 @@ pub(crate) async fn case_signals(
          AND ({}) ORDER BY time, detection",
         entities.join(" OR ")
     );
-    let ran = match run_sql(api, &sql, CASE_SIGNALS).await {
+    let ran = match run_sql(api, &sql, most.min(CASE_SIGNALS)).await {
         Ok(ran) => ran,
         Err(NotRun::Busy) => return Err("as many queries are running as may".to_string()),
         Err(NotRun::OutOfTime) => return Err("reading them ran out of time".to_string()),
@@ -1098,9 +1140,13 @@ pub(crate) async fn case_signals(
     Ok((signals, ran.truncated))
 }
 
-/// A case with the signals it is made of.
-pub(crate) async fn case_shown(api: &Api, mut case: serde_json::Value) -> serde_json::Value {
-    match case_signals(api, &case).await {
+/// A case with the signals it is made of, `most` of them at most.
+pub(crate) async fn case_shown(
+    api: &Api,
+    mut case: serde_json::Value,
+    most: usize,
+) -> serde_json::Value {
+    match case_signals(api, &case, most).await {
         Ok((signals, more)) => {
             case["signals"] = signals.into();
             case["more_signals"] = more.into();
@@ -1114,7 +1160,7 @@ pub(crate) async fn case_shown(api: &Api, mut case: serde_json::Value) -> serde_
 /// entities.
 async fn one_case(State(api): State<Api>, Path(id): Path<i64>) -> Response {
     match api.core.cases.one(id).await {
-        Ok(Some(case)) => Json(case_shown(&api, case).await).into_response(),
+        Ok(Some(case)) => Json(case_shown(&api, case, CASE_SIGNALS).await).into_response(),
         Ok(None) => error(StatusCode::NOT_FOUND, &format!("there is no case {id}")),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
     }

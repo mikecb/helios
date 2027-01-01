@@ -36,7 +36,36 @@ const SOURCES: usize = 10;
 /// The most sources counted apart. A sender chooses its own name.
 const MOST_SOURCES: usize = 50_000;
 
+/// The most signals a rule would no longer make that are looked for among
+/// the cases.
+const MOST_LOST: usize = 10_000;
+
 const MICROS_A_DAY: i64 = 86_400_000_000;
+
+/// The detection a rule is replayed in place of.
+pub struct InsteadOf {
+    pub detection: Arc<Detection>,
+    pub rule: Rule,
+}
+
+/// What a rule put in another's place would stop finding, among the
+/// events replayed (DESIGN 12.2). Helios works this out: it is not what
+/// whoever wrote the rule says of it.
+#[derive(Debug, Clone, Serialize)]
+pub struct TakenAway {
+    /// The detection it would take the place of.
+    pub instead_of: String,
+    /// How many of the events that one fires on, as it now is.
+    pub fires_now: u64,
+    /// How many of those this rule would not fire on.
+    pub no_longer: u64,
+    /// How many of them were looked for among the cases: all, or the
+    /// first so many.
+    pub looked_for: u64,
+    /// The cases a person said were true that any of them is part of.
+    /// This rule would not have fired on what those cases were found by.
+    pub true_cases: Vec<i64>,
+}
 
 /// What a replay found.
 #[derive(Debug, Clone, Serialize)]
@@ -64,6 +93,10 @@ pub struct Report {
     /// whether it would have fired on what it is for. They are not among
     /// the events and signals counted above.
     pub planted: Vec<crate::detect::OfPlanted>,
+    /// Where it was replayed in place of a detection: what it would stop
+    /// finding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub takes_away: Option<TakenAway>,
     pub seconds: f64,
 }
 
@@ -161,6 +194,12 @@ struct Tally {
     days: BTreeMap<i64, (u64, u64)>,
     sources: HashMap<String, (u64, u64)>,
     samples: Vec<Sample>,
+    /// What the detection it is replayed in place of fired on, and how
+    /// many of those it did not.
+    fires_now: u64,
+    no_longer: u64,
+    /// The signals that one made of them, as far as there was room.
+    lost: Vec<RecordBatch>,
 }
 
 impl Tally {
@@ -186,6 +225,13 @@ impl Tally {
         }
         self.samples.extend(other.samples);
         self.samples.truncate(SAMPLES);
+        self.fires_now += other.fires_now;
+        self.no_longer += other.no_longer;
+        self.lost.extend(other.lost);
+    }
+
+    fn lost_rows(&self) -> usize {
+        self.lost.iter().map(RecordBatch::num_rows).sum()
     }
 }
 
@@ -202,6 +248,8 @@ fn tally(
     dataset: &str,
     events: &RecordBatch,
     samples: usize,
+    instead_of: Option<(&Matcher, &Detection)>,
+    room: usize,
 ) -> Result<Tally> {
     let mut found = Tally {
         events: events.num_rows() as u64,
@@ -226,6 +274,30 @@ fn tally(
     let mut is_fired = vec![false; events.num_rows()];
     for row in &fired {
         is_fired[*row as usize] = true;
+    }
+    // What the detection it would take the place of fires on here, and
+    // this does not: as the signals that one made, to be looked for
+    // among the cases.
+    if let Some((matcher, was)) = instead_of {
+        let fired = matcher.matches(events).pop().unwrap_or_default();
+        found.fires_now = fired.len() as u64;
+        let lost: Vec<u32> = fired
+            .into_iter()
+            .filter(|row| !is_fired[*row as usize])
+            .collect();
+        found.no_longer = lost.len() as u64;
+        let kept: Vec<u32> = lost
+            .into_iter()
+            .filter(|row| times.is_valid(*row as usize))
+            .take(room)
+            .collect();
+        if !kept.is_empty() {
+            let made = signal::signals(events, dataset, &[(was, &kept)], 0)
+                .map_err(|why| anyhow!(why))?
+                .context("signals of events that fired")?;
+            let schema = Arc::new(arrow::datatypes::Schema::new(signal::fields()));
+            found.lost.push(RecordBatch::try_new(schema, made)?);
+        }
     }
     // Runs of the same day and source are counted as one.
     let mut run: Option<(i64, &str, u64, u64)> = None;
@@ -297,12 +369,15 @@ fn tally(
 }
 
 /// Runs a rule over the events stored with times from `from` to before
-/// `to`, in every dataset here it runs on.
+/// `to`, in every dataset here it runs on. Where it is replayed in place
+/// of a detection, that one is run beside it, and what this would stop
+/// finding is part of the answer.
 pub(crate) async fn replay(
     api: &Api,
     detection: Arc<Detection>,
     in_a_pack: bool,
     rule: &Rule,
+    instead_of: Option<&InsteadOf>,
     from: i64,
     to: i64,
 ) -> Result<Report, NotReplayed> {
@@ -330,8 +405,15 @@ pub(crate) async fn replay(
             continue;
         }
         let mut matcher = Matcher::new(target.described.clone());
+        // Where the other cannot run it finds nothing, and nothing of
+        // it is lost.
+        let other = instead_of.and_then(|was| {
+            let mut matcher = Matcher::new(target.described.clone());
+            matcher.add(&was.rule).ok()?;
+            Some((Arc::new(matcher), was.detection.clone()))
+        });
         match matcher.add(rule) {
-            Ok(_) => runs.push((target, Arc::new(matcher))),
+            Ok(_) => runs.push((target, Arc::new(matcher), other)),
             Err(why) => cannot.push(CannotRun {
                 dataset: target.dataset.clone(),
                 why,
@@ -358,7 +440,7 @@ pub(crate) async fn replay(
     let mut all = Tally::default();
     let mut datasets = Vec::new();
     let read = async {
-        for (target, matcher) in runs {
+        for (target, matcher, other) in runs {
             let sql = format!(
                 "SELECT * FROM \"{}\" WHERE time >= to_timestamp_micros({from}) \
                  AND time < to_timestamp_micros({to})",
@@ -375,10 +457,22 @@ pub(crate) async fn replay(
                 let (matcher, detection) = (matcher.clone(), detection.clone());
                 let dataset = target.dataset.clone();
                 let samples = SAMPLES.saturating_sub(all.samples.len() + here.samples.len());
-                let found = tokio::task::spawn_blocking(move || {
-                    tally(&matcher, &detection, &dataset, &events, samples)
+                let room = MOST_LOST.saturating_sub(all.lost_rows() + here.lost_rows());
+                let other = other.clone();
+                let mut found = tokio::task::spawn_blocking(move || {
+                    let other = other.as_ref().map(|(matcher, was)| (&**matcher, &**was));
+                    tally(
+                        &matcher, &detection, &dataset, &events, samples, other, room,
+                    )
                 })
                 .await??;
+                // A signal is looked for among the cases by the entities
+                // it names.
+                found.lost = found
+                    .lost
+                    .into_iter()
+                    .map(|signals| api.core.derivations.name_entities(&target.dataset, signals))
+                    .collect();
                 here.add(found);
             }
             datasets.push(InDataset {
@@ -402,6 +496,24 @@ pub(crate) async fn replay(
         Ok(Ok(())) => {}
     }
 
+    let takes_away = match instead_of {
+        None => None,
+        Some(was) => {
+            let true_cases = api
+                .core
+                .cases
+                .true_cases_with(&was.detection.id, &all.lost)
+                .await
+                .map_err(NotReplayed::Failed)?;
+            Some(TakenAway {
+                instead_of: was.detection.id.clone(),
+                fires_now: all.fires_now,
+                no_longer: all.no_longer,
+                looked_for: all.lost_rows() as u64,
+                true_cases,
+            })
+        }
+    };
     let sources_heard = all
         .sources
         .keys()
@@ -443,6 +555,7 @@ pub(crate) async fn replay(
         sources,
         samples: all.samples,
         planted: api.core.detections.planted(rule),
+        takes_away,
         seconds: started.elapsed().as_secs_f64(),
     })
 }

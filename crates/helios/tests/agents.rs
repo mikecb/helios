@@ -202,7 +202,7 @@ async fn helios_finds_a_dataset_with_no_mapping_and_its_agent_proposes_one() {
     let now = || helios_server_now();
 
     // Nothing heard, nothing to do, and the model is not asked.
-    assert_eq!(server.look_for_work(now()).unwrap(), None);
+    assert_eq!(server.look_for_work(now()).await.unwrap(), None);
 
     client.ingest("door", "front-door", &door_records(60)).await;
     client
@@ -254,7 +254,11 @@ async fn helios_finds_a_dataset_with_no_mapping_and_its_agent_proposes_one() {
         .push_json(200, proposing("toolu_4", MAPPING))
         .push_json(200, ends("Proposed a mapping for door."));
 
-    let id = server.look_for_work(now()).unwrap().expect("there is work");
+    let id = server
+        .look_for_work(now())
+        .await
+        .unwrap()
+        .expect("there is work");
     assert_eq!(id, "a000001");
     let kept = client.ended(&id).await;
     assert_eq!(kept["role"], "schema");
@@ -327,7 +331,7 @@ async fn helios_finds_a_dataset_with_no_mapping_and_its_agent_proposes_one() {
     // While it waits, and for a day after the run, Helios does not send the
     // agent to the same dataset again. The source is another matter, but in
     // its first hour there is too little to say what it is.
-    assert_eq!(server.look_for_work(now()).unwrap(), None);
+    assert_eq!(server.look_for_work(now()).await.unwrap(), None);
     assert_eq!(model.remaining(), 0);
 
     let (status, decided) = client
@@ -594,13 +598,20 @@ async fn helios_starts_no_more_runs_in_a_day_than_it_is_allowed() {
     let now = helios_server_now();
     for _ in 0..2 {
         model.push_json(200, ends("Nothing sound to propose."));
-        let id = server.look_for_work(now).unwrap().expect("there is work");
+        let id = server
+            .look_for_work(now)
+            .await
+            .unwrap()
+            .expect("there is work");
         assert_eq!(client.ended(&id).await["run"]["outcome"], "finished");
     }
     // The third is work too, and waits until a day has gone by since the
     // first.
-    assert_eq!(server.look_for_work(now).unwrap(), None);
-    assert_eq!(server.look_for_work(now + 3_600_000_000).unwrap(), None);
+    assert_eq!(server.look_for_work(now).await.unwrap(), None);
+    assert_eq!(
+        server.look_for_work(now + 3_600_000_000).await.unwrap(),
+        None
+    );
     assert_eq!(model.requests().len(), 2);
     // A person's asking is not counted against what Helios may start.
     model.push_json(200, ends("Nothing."));
@@ -696,7 +707,7 @@ async fn without_agents_there_are_none_and_the_rest_is_as_it_was() {
     assert_eq!(status, 200);
     assert_eq!(agents["enabled"], false);
     // The roles are the program's, whether or not it runs them.
-    assert_eq!(agents["roles"].as_array().unwrap().len(), 3);
+    assert_eq!(agents["roles"].as_array().unwrap().len(), 5);
     let (status, refused) = client
         .post(
             "/v1/agents/runs",
@@ -704,7 +715,10 @@ async fn without_agents_there_are_none_and_the_rest_is_as_it_was() {
         )
         .await;
     assert_eq!(status, 503, "{refused}");
-    assert_eq!(server.look_for_work(helios_server_now()).unwrap(), None);
+    assert_eq!(
+        server.look_for_work(helios_server_now()).await.unwrap(),
+        None
+    );
     assert!(!data.path().join("agents").exists());
     server.shutdown().await.unwrap();
 }
@@ -858,7 +872,7 @@ async fn a_mapping_that_stops_placing_records_is_found_and_stays_found_until_a_r
         .await;
     model.push_json(200, ends("Nothing sound to propose."));
     assert_eq!(
-        server.look_for_work(now).unwrap().as_deref(),
+        server.look_for_work(now).await.unwrap().as_deref(),
         Some("a000001")
     );
     assert_eq!(client.ended("a000001").await["dataset"], "door");
@@ -877,13 +891,13 @@ async fn a_mapping_that_stops_placing_records_is_found_and_stays_found_until_a_r
         .wait_for("SELECT count(*) AS n FROM sshd WHERE class_uid = 3002", 60)
         .await;
     // Helios has started its run for the day: the work is found and waits.
-    assert_eq!(server.look_for_work(now + 60_000_000).unwrap(), None);
-    assert_eq!(server.look_for_work(now + 120_000_000).unwrap(), None);
+    assert_eq!(server.look_for_work(now + 60_000_000).await.unwrap(), None);
+    assert_eq!(server.look_for_work(now + 120_000_000).await.unwrap(), None);
     // The next day it is still found, though nothing has come since.
     model.push_json(200, ends("Read the new lines."));
     let later = now + 25 * 3_600_000_000;
     assert_eq!(
-        server.look_for_work(later).unwrap().as_deref(),
+        server.look_for_work(later).await.unwrap().as_deref(),
         Some("a000002")
     );
     let kept = client.ended("a000002").await;
@@ -1018,6 +1032,7 @@ async fn helios_finds_a_dataset_nothing_watches_and_its_agent_proposes_a_detecti
 
     let id = server
         .look_for_work(helios_server_now())
+        .await
         .unwrap()
         .expect("there is work");
     let kept = client.ended(&id).await;
@@ -1066,7 +1081,10 @@ async fn helios_finds_a_dataset_nothing_watches_and_its_agent_proposes_a_detecti
 
     // While its proposal waits the dataset is not looked at again; and once
     // a person accepts it, the detection is on and the dataset is watched.
-    assert_eq!(server.look_for_work(helios_server_now()).unwrap(), None);
+    assert_eq!(
+        server.look_for_work(helios_server_now()).await.unwrap(),
+        None
+    );
     let (status, accepted) = client
         .post(
             "/v1/proposals/p000001/accept",
@@ -1086,6 +1104,7 @@ async fn helios_finds_a_dataset_nothing_watches_and_its_agent_proposes_a_detecti
     assert_eq!(
         server
             .look_for_work(helios_server_now() + 8 * 86_400_000_000)
+            .await
             .unwrap(),
         None
     );
@@ -1116,5 +1135,492 @@ async fn helios_finds_a_dataset_nothing_watches_and_its_agent_proposes_a_detecti
         )
         .await;
     assert_eq!(status, 400, "{refused}");
+    server.shutdown().await.unwrap();
+}
+
+/// The pack's rule for logins as root, narrowed to those made with a
+/// password.
+const ROOT_BY_PASSWORD: &str = "title: A login as root over SSH was accepted with a password
+logsource:
+  product: helios
+  service: sshd
+detection:
+  selection:
+    class_uid: 3002
+    activity_id: 1
+    status_id: 1
+    user.name: root
+    auth_protocol: password
+  condition: selection
+level: medium
+";
+
+const ROOT_LOGINS: &str = "sshd/root_login_accepted";
+
+/// A server whose packs are sshd's, with its rule for logins as root on,
+/// and where two signals of a medium detection are an alert.
+async fn watching_root(data: &Path, packs: &Path, model: &MockHttpClient) -> Running {
+    packs_with_sshd_and_its_rules(packs);
+    let mut config = config(data, packs, model);
+    config.alerts = helios_server::cases::Settings { alert_at: 30.0 };
+    let server = start(config).await.unwrap();
+    let client = Client::new(&server);
+    let now = chrono::Utc::now();
+    let (status, replayed) = client
+        .post(
+            &format!("/v1/detections/{ROOT_LOGINS}/replay"),
+            json!({
+                "from": (now - chrono::Duration::days(1)).to_rfc3339(),
+                "to": (now + chrono::Duration::hours(1)).to_rfc3339(),
+                "by": "sam",
+            }),
+        )
+        .await;
+    assert_eq!(status, 200, "{replayed}");
+    let (status, on) = client
+        .post(
+            &format!("/v1/detections/{ROOT_LOGINS}/enable"),
+            json!({"by": "sam"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{on}");
+    server
+}
+
+/// Root logs in to web-1 with a key, twice, which is a case. Gives the
+/// case.
+async fn root_logs_in_twice(client: &Client) -> i64 {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let line = format!(
+        "<38>1 {now} web-1 sshd 77 - - Accepted publickey for root from 10.0.0.9 port 40022 ssh2\n"
+    );
+    client
+        .ingest("sshd", "web-1&format=text", &line.repeat(2))
+        .await;
+    for _ in 0..500 {
+        let (_, found) = client.get("/v1/cases?state=open").await;
+        if let Some(case) = found["cases"][0]["case"].as_i64() {
+            return case;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("two logins as root did not become a case");
+}
+
+fn offered(request: &Value) -> Vec<&str> {
+    request["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn helios_finds_a_case_nobody_has_read_and_its_agent_assesses_it() {
+    let (data, packs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let model = MockHttpClient::new();
+    let server = watching_root(data.path(), packs.path(), &model).await;
+    let client = Client::new(&server);
+    assert_eq!(
+        server.look_for_work(helios_server_now()).await.unwrap(),
+        None
+    );
+    assert_eq!(root_logs_in_twice(&client).await, 1);
+
+    model
+        .push_json(
+            200,
+            says(
+                "tool_use",
+                json!([
+                    calls("toolu_1", "get_case", json!({"case": 1})),
+                    calls(
+                        "toolu_2",
+                        "graph_neighbours",
+                        json!({"entity": "user:root"})
+                    ),
+                    // Not this role's to call: it writes no rules.
+                    calls("toolu_3", "propose_detection", json!({"dataset": "sshd"})),
+                ]),
+            ),
+        )
+        .push_json(
+            200,
+            says(
+                "tool_use",
+                json!([calls(
+                    "toolu_4",
+                    "assess_case",
+                    json!({
+                        "case": 1,
+                        "summary": "Root logged in to web-1 twice with a key, from 10.0.0.9.",
+                        "usual": "The graph has no login by root to web-1 before these.",
+                        "proposed_disposition": "undecided",
+                        "why": "Two accepted logins and nothing after them. Whose key it \
+                                was would settle it.",
+                    })
+                )]),
+            ),
+        )
+        .push_json(200, ends("Assessed case 1 as undecided."));
+    let id = server
+        .look_for_work(helios_server_now())
+        .await
+        .unwrap()
+        .expect("there is work");
+    let kept = client.ended(&id).await;
+    assert_eq!(kept["role"], "triage");
+    assert_eq!(kept["case"], 1);
+    assert_eq!(kept["dataset"], "");
+    assert_eq!(
+        kept["trigger"],
+        "nobody has assessed it: it has alerts on 3 entities, the highest at 30"
+    );
+    let run = &kept["run"];
+    assert_eq!(run["outcome"], "finished", "{run}");
+    assert_eq!(run["by"], "agent:triage");
+    assert_eq!(kept["proposals"], json!([]));
+    let task = run["task"].as_str().unwrap();
+    assert!(task.starts_with("Your task is one case, by its number."));
+    assert!(task.contains(r#""case": 1"#), "{task}");
+
+    // It was offered the tools that read a case and the one that leaves
+    // an assessment, and none that proposes anything.
+    let requests = model.requests();
+    let asked = requests[0].json();
+    let tools = offered(&asked);
+    for tool in ["get_case", "graph_between", "query", "assess_case"] {
+        assert!(tools.contains(&tool), "{tools:?}");
+    }
+    assert!(!tools.iter().any(|tool| tool.starts_with("propose_")));
+    assert!(asked["system"].to_string().contains("Your role: triage"));
+    // What the estate wrote is under names that say so.
+    let first = told(&requests[1].json());
+    let case = &first[0];
+    assert_eq!(
+        case["entities"],
+        json!(["address:10.0.0.9", "host:web-1", "user:root"])
+    );
+    let signals = case["signals"].as_array().unwrap();
+    assert_eq!(signals.len(), 2, "{case}");
+    assert_eq!(signals[0]["detection"], ROOT_LOGINS);
+    assert_eq!(signals[0]["untrusted_event"]["user"]["name"], "root");
+    assert!(signals[0].get("event").is_none() && signals[0].get("title").is_none());
+    assert!(case["alerts"][0]["detections"][0]["untrusted_title"].is_string());
+    assert!(first[1].is_object());
+    assert_eq!(first[2]["error"], "not_yours");
+    let assessed = &told(&requests[2].json())[0];
+    assert_eq!(assessed["case"], 1, "{assessed}");
+    assert_eq!(assessed["by"], "agent:triage");
+
+    // The case is as open as it was, and what was said of it is with it.
+    let (_, case) = client.get("/v1/cases/1").await;
+    assert_eq!(case["state"], "open");
+    let said = &case["assessments"][0];
+    assert_eq!(said["by"], "agent:triage");
+    assert_eq!(said["proposed_disposition"], "undecided");
+    assert!(
+        said["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("Root logged in")
+    );
+    // To another agent it is what an agent wrote, and a caller over MCP
+    // may leave an assessment of its own.
+    let (listed, failed) = client.tool("list_cases", json!({"state": "open"})).await;
+    assert!(!failed, "{listed}");
+    assert_eq!(listed["cases"][0]["assessed_by"], "agent:triage");
+    assert_eq!(listed["cases"][0]["proposed_disposition"], "undecided");
+    let (found, _) = client.tool("get_case", json!({"case": 1})).await;
+    assert!(found["assessments"][0]["untrusted_summary"].is_string());
+    let (refused, failed) = client
+        .tool(
+            "assess_case",
+            json!({"case": 1, "summary": "s", "usual": "u", "why": "w",
+                   "proposed_disposition": "closed"}),
+        )
+        .await;
+    assert!(failed, "{refused}");
+
+    // It is not read again as it is; a person may ask for another reading
+    // of a case there is, and of nothing else.
+    assert_eq!(
+        server.look_for_work(helios_server_now()).await.unwrap(),
+        None
+    );
+    let (status, _) = client
+        .post("/v1/agents/runs", json!({"role": "triage", "case": 9}))
+        .await;
+    assert_eq!(status, 404);
+    let (status, why) = client
+        .post(
+            "/v1/agents/runs",
+            json!({"role": "triage", "dataset": "sshd"}),
+        )
+        .await;
+    assert_eq!(status, 400, "{why}");
+    let (status, why) = client
+        .post(
+            "/v1/agents/runs",
+            json!({"role": "detection", "dataset": "sshd", "case": 1}),
+        )
+        .await;
+    assert_eq!(status, 400, "{why}");
+    assert_eq!(model.remaining(), 0);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn helios_finds_a_detection_whose_cases_were_nothing_and_its_agent_proposes_it_narrowed() {
+    let (data, packs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let model = MockHttpClient::new();
+    let server = watching_root(data.path(), packs.path(), &model).await;
+    let client = Client::new(&server);
+    // Three times a case is opened, and a person says it was nothing.
+    let closed_as_benign = async |cases: std::ops::RangeInclusive<i64>| {
+        for case in cases {
+            assert_eq!(root_logs_in_twice(&client).await, case);
+            let (status, said) = client
+                .post(
+                    &format!("/v1/cases/{case}/dispose"),
+                    json!({"disposition": "benign", "by": "sam",
+                           "note": "the backup job, with its key"}),
+                )
+                .await;
+            assert_eq!(status, 200, "{said}");
+            // What happens next happens after what was answered.
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    closed_as_benign(1..=3).await;
+
+    let cases = json!([
+        {"name": "root logs in with a key", "fires": false,
+         "record": "<38>Dec 31 03:00:01 web-1 sshd[813]: Accepted publickey for root from \
+                    10.0.0.9 port 40022 ssh2"},
+        {"name": "root logs in with a password", "fires": true,
+         "record": "<38>Dec 31 03:00:11 web-1 sshd[815]: Accepted password for root from \
+                    203.0.113.9 port 4250 ssh2"},
+    ]);
+    model
+        .push_json(
+            200,
+            says(
+                "tool_use",
+                json!([
+                    calls("toolu_1", "get_detection", json!({"id": ROOT_LOGINS})),
+                    calls(
+                        "toolu_2",
+                        "list_cases",
+                        json!({"detection": ROOT_LOGINS, "state": "closed"})
+                    ),
+                    // Not this role's to call: it says nothing of a case.
+                    calls("toolu_3", "assess_case", json!({"case": 1})),
+                ]),
+            ),
+        )
+        .push_json(
+            200,
+            says(
+                "tool_use",
+                json!([calls("toolu_4", "get_case", json!({"case": 1}))]),
+            ),
+        )
+        .push_json(
+            200,
+            says(
+                "tool_use",
+                json!([calls(
+                    "toolu_5",
+                    "replay_rule",
+                    json!({"rule": ROOT_BY_PASSWORD, "instead_of": ROOT_LOGINS})
+                )]),
+            ),
+        )
+        .push_json(
+            200,
+            says(
+                "tool_use",
+                json!([calls(
+                    "toolu_6",
+                    "propose_detection",
+                    json!({
+                        "dataset": "sshd",
+                        "name": "root_login_accepted",
+                        "rule": ROOT_BY_PASSWORD,
+                        "cases": cases,
+                        "rationale": "All three cases were root's key from 10.0.0.9. This \
+                                      no longer finds a login as root with a key.",
+                    })
+                )]),
+            ),
+        )
+        .push_json(200, ends("Proposed it narrowed to passwords, as p000001."));
+    let id = server
+        .look_for_work(helios_server_now())
+        .await
+        .unwrap()
+        .expect("there is work");
+    let kept = client.ended(&id).await;
+    assert_eq!(kept["role"], "tuning");
+    assert_eq!(kept["detection"], ROOT_LOGINS);
+    assert_eq!(kept["dataset"], "sshd");
+    assert_eq!(
+        kept["trigger"],
+        "of the 3 cases it had a part in that were disposed of since its cases were last read, \
+         3 were benign, 0 expected and 0 true"
+    );
+    let run = &kept["run"];
+    assert_eq!(run["outcome"], "finished", "{run}");
+    assert_eq!(run["by"], "agent:tuning");
+    assert_eq!(kept["proposals"], json!(["p000001"]));
+
+    let requests = model.requests();
+    let asked = requests[0].json();
+    let tools = offered(&asked);
+    for tool in ["list_cases", "get_case", "replay_rule", "propose_detection"] {
+        assert!(tools.contains(&tool), "{tools:?}");
+    }
+    assert!(!tools.contains(&"assess_case"), "{tools:?}");
+    assert!(asked["system"].to_string().contains("Your role: tuning"));
+    let first = told(&requests[1].json());
+    assert!(
+        first[0]["rule"]
+            .as_str()
+            .unwrap()
+            .contains("user.name: root")
+    );
+    let listed = first[1]["cases"].as_array().unwrap();
+    assert_eq!(listed.len(), 3, "{}", first[1]);
+    assert_eq!(listed[0]["disposition"], "benign");
+    assert_eq!(listed[0]["untrusted_note"], "the backup job, with its key");
+    assert_eq!(listed[0]["detections"], json!([ROOT_LOGINS]));
+    assert_eq!(first[2]["error"], "not_yours");
+    let case = &told(&requests[2].json())[0];
+    assert_eq!(case["untrusted_note"], "the backup job, with its key");
+    assert_eq!(
+        case["signals"][0]["untrusted_event"]["auth_protocol"],
+        "publickey"
+    );
+    // Narrowed, it fires on none of what is stored, and a replacement
+    // waits for a person however it is tried.
+    let replayed = &told(&requests[3].json())[0];
+    assert_eq!(
+        (&replayed["events"], &replayed["signals"]),
+        (&json!(6), &json!(0))
+    );
+    // What it would take away is Helios's to say, and it says so of the
+    // replay and of the proposal alike.
+    let taken = json!({
+        "instead_of": ROOT_LOGINS, "fires_now": 6, "no_longer": 6, "looked_for": 6,
+        "true_cases": [],
+    });
+    assert_eq!(replayed["takes_away"], taken);
+    let proposed = &told(&requests[4].json())[0];
+    assert_eq!(proposed["state"], "waiting", "{proposed}");
+    assert_eq!(proposed["tier"], "changes");
+    assert_eq!(proposed["by"], "agent:tuning");
+    assert_eq!(proposed["detection"]["replaces"], true);
+    assert_eq!(proposed["detection"]["replay"]["takes_away"], taken);
+    let why = proposed["why"].as_str().unwrap();
+    assert!(
+        why.contains(
+            "of the events replayed, the rule as it is fires on 6 and this would not fire on \
+             6 of those; none of them is part of a case a person said was true"
+        ),
+        "{why}"
+    );
+
+    // Not again while what it proposed waits. And not when a person has
+    // rejected that and a week has passed: those cases have been read.
+    assert_eq!(
+        server.look_for_work(helios_server_now()).await.unwrap(),
+        None
+    );
+    let (status, rejected) = client
+        .post(
+            "/v1/proposals/p000001/reject",
+            json!({"by": "sam", "note": "root's key is what I want to hear of"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{rejected}");
+    let later = helios_server_now() + 8 * 86_400_000_000;
+    assert_eq!(server.look_for_work(later).await.unwrap(), None);
+    // Three more closed as nothing are a reason to read them again.
+    closed_as_benign(4..=6).await;
+    model.push_json(
+        200,
+        ends("Nothing sound separates them from what it is for."),
+    );
+    let id = server
+        .look_for_work(later)
+        .await
+        .unwrap()
+        .expect("there is work");
+    let kept = client.ended(&id).await;
+    assert_eq!(kept["role"], "tuning");
+    assert!(
+        kept["trigger"]
+            .as_str()
+            .unwrap()
+            .starts_with("of the 3 cases"),
+        "{kept}"
+    );
+    assert_eq!(model.remaining(), 0);
+
+    // Then one such case is the real thing, and a person says so. Whoever
+    // proposes the same narrowing now is told what it would have missed.
+    assert_eq!(root_logs_in_twice(&client).await, 7);
+    let (status, said) = client
+        .post(
+            "/v1/cases/7/dispose",
+            json!({"disposition": "true", "by": "sam", "note": "not the backup job"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{said}");
+    let (replayed, failed) = client
+        .tool(
+            "replay_rule",
+            json!({"rule": ROOT_BY_PASSWORD, "instead_of": ROOT_LOGINS}),
+        )
+        .await;
+    assert!(!failed, "{replayed}");
+    assert_eq!(
+        replayed["takes_away"],
+        json!({
+            "instead_of": ROOT_LOGINS, "fires_now": 14, "no_longer": 14, "looked_for": 14,
+            "true_cases": [7],
+        })
+    );
+    let (proposed, failed) = client
+        .tool(
+            "propose_detection",
+            json!({
+                "dataset": "sshd",
+                "name": "root_login_accepted",
+                "rule": ROOT_BY_PASSWORD,
+                "cases": cases,
+                "rationale": "Keys are the backup job.",
+            }),
+        )
+        .await;
+    assert!(!failed, "{proposed}");
+    assert_eq!(proposed["state"], "waiting");
+    let why = proposed["why"].as_str().unwrap();
+    assert!(
+        why.contains(
+            "some of them are part of what a person said was true, which this would not \
+             have found: case 7"
+        ),
+        "{why}"
+    );
+    let (unknown, failed) = client
+        .tool(
+            "replay_rule",
+            json!({"rule": ROOT_BY_PASSWORD, "instead_of": "sshd/nothing"}),
+        )
+        .await;
+    assert!(failed, "{unknown}");
     server.shutdown().await.unwrap();
 }

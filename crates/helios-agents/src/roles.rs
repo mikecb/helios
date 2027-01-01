@@ -89,8 +89,55 @@ pub const DETECTION: Role = Role {
     ],
 };
 
+/// Reads a case nobody has looked at and says what it found.
+pub const TRIAGE: Role = Role {
+    name: "triage",
+    by: "agent:triage",
+    system: concat!(include_str!("ground.md"), include_str!("triage.md")),
+    tools: &[
+        "list_datasets",
+        "describe_table",
+        "query",
+        "list_detections",
+        "get_detection",
+        "list_cases",
+        "get_case",
+        "graph_neighbours",
+        "graph_between",
+        "graph_meant",
+        "assess_case",
+    ],
+};
+
+/// Narrows a rule whose cases people keep closing as nothing.
+pub const TUNING: Role = Role {
+    name: "tuning",
+    by: "agent:tuning",
+    system: concat!(
+        include_str!("ground.md"),
+        include_str!("tuning.md"),
+        include_str!("../../../packs/README.md"),
+    ),
+    tools: &[
+        "list_datasets",
+        "describe_table",
+        "sample_records",
+        "query",
+        "list_detections",
+        "get_detection",
+        "list_attacks",
+        "get_attack",
+        "list_cases",
+        "get_case",
+        "replay_rule",
+        "list_proposals",
+        "get_proposal",
+        "propose_detection",
+    ],
+};
+
 /// Every role there is.
-pub const ROLES: [&Role; 3] = [&ONBOARDING, &SCHEMA, &DETECTION];
+pub const ROLES: [&Role; 5] = [&ONBOARDING, &SCHEMA, &DETECTION, &TRIAGE, &TUNING];
 
 /// The role of that name.
 pub fn role(name: &str) -> Option<&'static Role> {

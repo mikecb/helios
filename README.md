@@ -246,16 +246,20 @@ the same token as the rest:
 | `propose_source` | Proposes what a source is and how much to expect of it |
 | `list_detections`, `get_detection` | The rules there are to watch with, which are on, and which datasets nothing watches; one rule's text |
 | `list_attacks`, `get_attack` | The planted attacks the packs hold, which detections see each, and the records one left |
-| `replay_rule` | What a rule would have found in what is stored and in the planted attacks, without keeping anything |
+| `replay_rule` | What a rule would have found in what is stored and in the planted attacks, without keeping anything. Replayed in place of a detection (`instead_of`), also what it would stop finding, and which cases a person said were true that touches |
 | `propose_detection` | Proposes a rule with its cases, and gives what trying and replaying it found |
+| `graph_neighbours`, `graph_between`, `graph_meant` | What an entity did and had done to it, whether one did something to another before, and what a name meant at a time |
+| `list_cases`, `get_case` | The cases there are and what a person said each was; one case with its alerts, what has been said of it, and the signals on its entities with the events they fired on |
+| `assess_case` | Leaves with an open case what a reader made of it: what happened, what is usual, and what it proposes the case was. The case stays open |
 | `list_proposals`, `get_proposal` | What has been proposed, and where each stands |
 
 ```json
 {"mcpServers": {"helios": {"type": "http", "url": "http://127.0.0.1:8760/mcp"}}}
 ```
 
-All but three read, and those three change nothing by themselves: see the next
-two sections.
+All but four read. Three propose, which changes nothing by itself: see the next
+two sections. The fourth leaves an assessment with a case, which a person reads
+when they dispose of it and which disposes of nothing.
 Each POST carries one JSON-RPC message and
 gets one JSON answer, with no session and nothing streamed, as Nomos serves its
 own tools.
@@ -333,7 +337,7 @@ down as they gave it, since Helios does not yet know one caller from another.
 
 ### Helios's own agents
 
-The tools above are for any agent. Helios can also run three of its own, which
+The tools above are for any agent. Helios can also run five of its own, which
 do the jobs that otherwise wait for a person to notice them:
 
 | Agent | Started when | Proposes |
@@ -341,6 +345,8 @@ do the jobs that otherwise wait for a person to notice them:
 | `schema` | A dataset has had 50 records and has no mapping; or a mapping begins to leave records as Base Events that it used to place | A mapping, through `propose_mapping`, as above |
 | `onboarding` | A source has been heard for an hour, has sent 20 records, and nobody has said what it is | What the source is, its format, the dataset it belongs in and how many records a day to expect, through `propose_source` |
 | `detection` | A planted attack of a dataset is caught by no rule there is; a mapped dataset has had 1,000 records and no detection is on for it; or a person asks, with a threat report or a rule written for another product to go by | A Sigma rule with its cases, through `propose_detection` |
+| `triage` | A case is open and nobody has assessed it, or an entity has joined it since somebody did | Nothing. It leaves an assessment with the case, through `assess_case`: what happened, what is usual for the entities in it, and what it proposes the case was |
+| `tuning` | Of the cases a detection had a part in that people disposed of since its cases were last read, there are three or more and four in five were benign or expected | The rule narrowed, in the rule's place, through `propose_detection`. It always waits for a person |
 
 They are off unless asked for, because a run sends what it reads of your logs
 to the Claude API and is paid for there:
@@ -354,14 +360,17 @@ helios serve --data-dir ./data --packs ./packs --agents
 ```
 
 Then every fifteen minutes Helios looks for such work and starts the one run
-that matters most, a failing mapping before a missing one before an unnamed
-source before a planted attack nothing would catch before a dataset nothing
-watches. Or ask for one:
+that matters most: a case nobody has read, the highest score first, before a
+failing mapping before a missing one before an unnamed source before a planted
+attack nothing would catch before a dataset nothing watches before a detection
+whose cases were nothing. Or ask for one:
 
 ```sh
 helios agent run schema okta
 helios agent run onboarding syslog --source fw-01
 helios agent run detection sshd --brief report.txt
+helios agent run triage --case 3
+helios agent run tuning --detection sshd/root_login_accepted
 helios agent list
 helios agent show a000003             # every tool it called, what it sent and was told
 helios agent roles --instructions     # what each is told and may call
@@ -374,15 +383,38 @@ pack's and its cases. What a person hands it with `--brief` reaches the model
 as text from outside, under `untrusted_brief`, and never as part of its
 instructions.
 
+The triage agent reads one case: its alerts and signals, what is usual for its
+entities in the graph, and the events around it. What it leaves is shown by
+`helios case show` above the alerts, with who said it, and is marked as no
+decision. Proposing `benign` closes nothing: a person disposes of a case, and
+the agent has no tool that does. It is told that nothing a record says of
+itself (a user named `approved-test`, a line that says it is a drill) is a
+reason to think a case benign.
+
+The tuning agent reads the cases people closed and looks for what the benign
+ones share that a true one does not. What it proposes replaces a rule, which
+takes sight away, so Helios works out what would be lost and does not take the
+agent's word for it. The replay runs the rule as it is beside the one proposed
+and says how many events the first fires on, how many of those the second
+would not, and which cases a person said were `true` any of those is part of.
+That goes in the proposal's `why`, for whoever decides:
+
+```text
+of the events replayed, the rule as it is fires on 14 and this would not fire
+on 14 of those; some of them are part of what a person said was true, which
+this would not have found: case 7
+```
+
 An agent decides nothing. What it proposes is tried and waits like anybody's
 proposal, under its own name (`agent:schema`, `agent:onboarding`,
-`agent:detection`), and it has
-no tool that accepts one. What it can do is fixed in the program, not in its
-instructions:
+`agent:detection`, `agent:triage`, `agent:tuning`), and it has
+no tool that accepts one or disposes of a case. What it can do is fixed in the
+program, not in its instructions:
 
 - Each role has a list of tools, compiled in. A call to any other is answered
   by Helios without being run, whatever the model was talked into.
-- A run begins with Helios's own words and the name of one dataset. Records
+- A run begins with Helios's own words and the name of one dataset, the number
+  of one case or the id of one detection. Records
   reach the model only as the result of a tool it called, under `untrusted_…`;
   a source's name, which its sender chooses, is given as a value of JSON under
   `untrusted_source`.
@@ -396,6 +428,11 @@ instructions:
   nor while a proposal for it waits. It goes back to a dataset nothing watches
   after a week: a run that proposed nothing has said there was nothing sound
   to propose, and asking daily would not change that.
+- A case is read once, and again only when an entity has joined it, and then
+  not within the hour: whoever a case is about can make it grow. A detection's
+  cases are read again only once three more have been disposed of, four in
+  five of them as nothing, and not within a week or while a rule proposed in
+  its place waits.
 
 A description of a source is a proposal of the kind `source`. There is no
 program in it to try, so what Helios checks is that there is such a source, and
@@ -729,6 +766,12 @@ alert 1 on address:198.51.100.7  score 110.0
 ...
 ```
 
+Where Helios runs its own agents, the triage agent reads each case as it
+opens and leaves what it made of it, which `case show` prints above the
+alerts: what happened, what is usual for these entities, and what it proposes
+the case was. That is a reader's account and closes nothing (see
+[Helios's own agents](#helioss-own-agents)).
+
 A person says what a case was: `true` (what it looked like), `benign` (real,
 and harmless) or `expected` (known to happen).
 
@@ -747,8 +790,10 @@ its place:
 Disposing of a case spends its signals: what happened to its entities before
 then does not count towards another alert. The same is over HTTP: `GET
 /v1/alerts`, `GET /v1/cases`, `GET /v1/cases/{id}` (with the signals on its
-entities, in order) and `POST /v1/cases/{id}/dispose`. Cases that are open are
-published in the `detections` [feed](FEEDS.md) and retired there when closed.
+entities, in order) and `POST /v1/cases/{id}/dispose`. `GET /v1/cases` takes
+`detection=` for the cases a detection had a part in and `entity=` for those
+with an alert on an entity. Cases that are open are published in the
+`detections` [feed](FEEDS.md) and retired there when closed.
 
 - The weights, the half-life and the two tiers are fixed, and are a first
   guess. Only the line an alert is opened at is set.
@@ -1024,8 +1069,21 @@ the changes after it. What to know about it:
 - A proposal is for a pack of one dataset. A pack that defines several is
   changed by hand.
 - The agents have been run only against a stand-in for the Claude API. How
-  good a mapping a model writes with these tools, and what a run costs, are
-  not measured: DESIGN 12.5's scenarios are not built.
+  good a mapping a model writes with these tools, how sound an assessment of
+  a case is, and what a run costs, are not measured: DESIGN 12.5's scenarios
+  are not built.
+- The triage agent refers nothing to Horae yet, and reads a case through the
+  same daily allowance of runs as every other role: a flood of cases uses it
+  up, and the cases after that wait for a person unread.
+- The tuning agent narrows a rule's condition and nothing else. It cannot
+  change a derivation's threshold or make an exception that ends, and is not
+  started by a detection that never fires or by more alerts than people can
+  work (DESIGN 12.1).
+- What a narrowed rule would stop finding is worked out over the events still
+  stored for the time replayed, seven days for a proposal. A signal is
+  looked for among true cases by the entities it names and the time it
+  happened, and only the first 10,000 are. A true case older than the replay
+  is not seen.
 - The onboarding agent does not say who owns a source or which system Nomos
   knows it as, since Helios is not yet connected to Nomos. Where it says a
   source belongs in another dataset, that is advice: Helios cannot yet move

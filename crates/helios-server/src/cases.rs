@@ -60,6 +60,61 @@ impl Default for Settings {
     }
 }
 
+/// What a case may be proposed to have been: what it may be disposed of
+/// as, or that what was read does not settle it.
+pub const PROPOSED: [&str; 4] = ["true", "benign", "expected", "undecided"];
+/// The most each part of an assessment may be.
+pub const MOST_ASSESSED_BYTES: usize = 8 << 10;
+/// The most assessments a case is shown with, the newest.
+const ASSESSMENTS_SHOWN: i64 = 10;
+
+/// What someone who read a case says of it (DESIGN 12.1). It is kept
+/// with the case for whoever disposes of it, and decides nothing.
+#[derive(Debug, Clone, Copy)]
+pub struct Assessed<'a> {
+    /// What happened, in order.
+    pub summary: &'a str,
+    /// What is usual for the entities in it, and how this differs.
+    pub usual: &'a str,
+    /// One of [`PROPOSED`].
+    pub proposed_disposition: &'a str,
+    /// The evidence for that.
+    pub why: &'a str,
+}
+
+/// Which cases are asked for.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Which<'a> {
+    pub state: Option<&'a str>,
+    /// Those a detection had a part in.
+    pub detection: Option<&'a str>,
+    /// Those with an alert on an entity.
+    pub entity: Option<&'a str>,
+}
+
+/// An open case that nobody has assessed as it now is: never, or not
+/// since an entity joined it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unassessed {
+    pub case: i64,
+    /// The highest score of its alerts.
+    pub score: f64,
+    pub entities: usize,
+    /// How many of them no assessment has seen.
+    pub unseen: usize,
+    /// Whether it has been assessed at all.
+    pub assessed: bool,
+}
+
+/// What became of the cases one detection had a part in.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Tally {
+    pub detection: String,
+    pub was_true: u64,
+    pub benign: u64,
+    pub expected: u64,
+}
+
 /// Why something asked for was not done.
 #[derive(Debug)]
 pub enum Refused {
@@ -198,6 +253,20 @@ impl Cases {
                 signals INTEGER NOT NULL,
                 at INTEGER NOT NULL,
                 PRIMARY KEY (case_id, detection))",
+            "CREATE TABLE IF NOT EXISTS assessments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                case_id INTEGER NOT NULL,
+                at INTEGER NOT NULL,
+                said_by TEXT NOT NULL,
+                proposed_disposition TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                usual TEXT NOT NULL,
+                why TEXT NOT NULL,
+                entities TEXT NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS assessments_of_case ON assessments (case_id)",
+            "CREATE TABLE IF NOT EXISTS tuned (
+                detection TEXT PRIMARY KEY,
+                at INTEGER NOT NULL)",
         ] {
             sqlx::query(statement)
                 .execute(&mut db)
@@ -578,14 +647,250 @@ impl Cases {
         Ok((shown, vec![retired(case, record)]))
     }
 
-    /// The cases, the newest first: all, or those in one state.
-    pub async fn list(&self, state: Option<&str>, limit: usize) -> Result<Vec<Value>> {
+    /// What someone who read a case says of it, kept with the case. Only
+    /// an open case is assessed: a closed one has been answered.
+    pub async fn assess(
+        &self,
+        case: i64,
+        by: &str,
+        said: Assessed<'_>,
+        now: i64,
+    ) -> Result<Value, Refused> {
+        if !PROPOSED.contains(&said.proposed_disposition) {
+            return Err(Refused::Cannot(format!(
+                "proposed_disposition is one of {}",
+                PROPOSED.join(", ")
+            )));
+        }
+        for (name, text) in [
+            ("summary", said.summary),
+            ("usual", said.usual),
+            ("why", said.why),
+        ] {
+            if text.trim().is_empty() {
+                return Err(Refused::Cannot(format!("{name} must say something")));
+            }
+            if text.len() > MOST_ASSESSED_BYTES {
+                return Err(Refused::Cannot(format!(
+                    "{name} is at most {MOST_ASSESSED_BYTES} bytes"
+                )));
+            }
+        }
+        let mut inner = self.inner.lock().await;
+        let state: Option<(String, Option<i64>)> =
+            sqlx::query("SELECT state, merged_into FROM cases WHERE id = ?")
+                .bind(case)
+                .fetch_optional(&mut inner.db)
+                .await?
+                .map(|row| (row.get(0), row.get(1)));
+        match state {
+            None => return Err(Refused::Unknown),
+            Some((state, _)) if state == "open" => {}
+            Some((_, Some(into))) => {
+                return Err(Refused::Cannot(format!(
+                    "case {case} became part of case {into}, which is the one to assess"
+                )));
+            }
+            Some(_) => {
+                return Err(Refused::Cannot(format!(
+                    "case {case} has been disposed of already"
+                )));
+            }
+        }
+        // What it was an assessment of: an entity that joins later is one
+        // it did not see.
+        let entities: Vec<String> = sqlx::query(
+            "SELECT entity FROM alerts WHERE case_id = ? AND state = 'open' ORDER BY entity",
+        )
+        .bind(case)
+        .fetch_all(&mut inner.db)
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+        let id = sqlx::query(
+            "INSERT INTO assessments (case_id, at, said_by, proposed_disposition, summary, \
+             usual, why, entities) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(case)
+        .bind(now)
+        .bind(by)
+        .bind(said.proposed_disposition)
+        .bind(said.summary)
+        .bind(said.usual)
+        .bind(said.why)
+        .bind(serde_json::to_string(&entities)?)
+        .execute(&mut inner.db)
+        .await?
+        .last_insert_rowid();
+        Ok(json!({
+            "assessment": id,
+            "case": case,
+            "at": time(now),
+            "by": by,
+            "proposed_disposition": said.proposed_disposition,
+            "entities": entities,
+        }))
+    }
+
+    /// The open cases nobody has assessed as they now are, the highest
+    /// score first.
+    pub async fn unassessed(&self) -> Result<Vec<Unassessed>> {
+        let mut inner = self.inner.lock().await;
+        let mut cases: BTreeMap<i64, (f64, BTreeSet<String>)> = BTreeMap::new();
+        for row in sqlx::query("SELECT case_id, entity, score FROM alerts WHERE state = 'open'")
+            .fetch_all(&mut inner.db)
+            .await?
+        {
+            let (score, entities) = cases.entry(row.get(0)).or_default();
+            *score = score.max(row.get(2));
+            entities.insert(row.get(1));
+        }
+        let mut seen: HashMap<i64, BTreeSet<String>> = HashMap::new();
+        for row in sqlx::query(
+            "SELECT case_id, entities FROM assessments \
+             WHERE id IN (SELECT max(id) FROM assessments GROUP BY case_id)",
+        )
+        .fetch_all(&mut inner.db)
+        .await?
+        {
+            let entities = serde_json::from_str(&row.get::<String, _>(1)).unwrap_or_default();
+            seen.insert(row.get(0), entities);
+        }
+        let mut found: Vec<Unassessed> = cases
+            .into_iter()
+            .filter_map(|(case, (score, entities))| {
+                let assessed = seen.get(&case);
+                let unseen = match assessed {
+                    Some(seen) => entities.difference(seen).count(),
+                    None => entities.len(),
+                };
+                (unseen > 0).then_some(Unassessed {
+                    case,
+                    score,
+                    entities: entities.len(),
+                    unseen,
+                    assessed: assessed.is_some(),
+                })
+            })
+            .collect();
+        found.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.case.cmp(&b.case)));
+        Ok(found)
+    }
+
+    /// Of signals a detection made, or would have: the cases a person
+    /// said were true that any of them is part of. A signal is part of a
+    /// case the detection had a part in where it names an entity the case
+    /// has an alert on, and happened between the first and the last of
+    /// the signals that alert is of.
+    pub async fn true_cases_with(
+        &self,
+        detection: &str,
+        signals: &[RecordBatch],
+    ) -> Result<Vec<i64>> {
+        let mut windows: HashMap<String, Vec<(i64, i64, i64)>> = HashMap::new();
+        {
+            let mut inner = self.inner.lock().await;
+            for row in sqlx::query(
+                "SELECT a.case_id, a.entity, a.first_signal, a.last_signal FROM alerts a \
+                 JOIN cases c ON c.id = a.case_id WHERE c.disposition = 'true' \
+                 AND EXISTS (SELECT 1 FROM dispositions d \
+                   WHERE d.case_id = a.case_id AND d.detection = ?)",
+            )
+            .bind(detection)
+            .fetch_all(&mut inner.db)
+            .await?
+            {
+                windows
+                    .entry(row.get(1))
+                    .or_default()
+                    .push((row.get(0), row.get(2), row.get(3)));
+            }
+        }
+        let mut found = BTreeSet::new();
+        if windows.is_empty() {
+            return Ok(Vec::new());
+        }
+        for batch in signals {
+            let times: &TimestampMicrosecondArray = column(batch, "time")?;
+            let entities: &ListArray = column(batch, "entities")?;
+            for row in 0..batch.num_rows() {
+                let at = times.value(row);
+                for entity in strings(entities, row) {
+                    for (case, first, last) in windows.get(&entity).into_iter().flatten() {
+                        if (*first..=*last).contains(&at) {
+                            found.insert(*case);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(found.into_iter().collect())
+    }
+
+    /// Records that a detection's cases were read to see whether it
+    /// should be narrowed: the cases disposed of by then are not a reason
+    /// to read them again.
+    pub async fn tuned(&self, detection: &str, now: i64) -> Result<()> {
+        let mut inner = self.inner.lock().await;
+        sqlx::query("INSERT OR REPLACE INTO tuned (detection, at) VALUES (?, ?)")
+            .bind(detection)
+            .bind(now)
+            .execute(&mut inner.db)
+            .await?;
+        Ok(())
+    }
+
+    /// What became of the cases each detection had a part in, of those
+    /// disposed of since its cases were last read for tuning.
+    pub async fn since_tuned(&self) -> Result<Vec<Tally>> {
+        let mut inner = self.inner.lock().await;
+        let rows = sqlx::query(
+            "SELECT d.detection, d.disposition, count(*) FROM dispositions d \
+             LEFT JOIN tuned t ON t.detection = d.detection \
+             WHERE t.at IS NULL OR d.at > t.at \
+             GROUP BY d.detection, d.disposition ORDER BY d.detection",
+        )
+        .fetch_all(&mut inner.db)
+        .await?;
+        let mut found: Vec<Tally> = Vec::new();
+        for row in &rows {
+            let detection: String = row.get(0);
+            if found.last().is_none_or(|last| last.detection != detection) {
+                found.push(Tally {
+                    detection,
+                    ..Tally::default()
+                });
+            }
+            let tally = found.last_mut().expect("one was pushed");
+            let cases = row.get::<i64, _>(2) as u64;
+            match row.get::<String, _>(1).as_str() {
+                "true" => tally.was_true += cases,
+                "benign" => tally.benign += cases,
+                "expected" => tally.expected += cases,
+                _ => {}
+            }
+        }
+        Ok(found)
+    }
+
+    /// The cases, the newest first: all, or those asked for.
+    pub async fn list(&self, which: &Which<'_>, limit: usize) -> Result<Vec<Value>> {
         let mut inner = self.inner.lock().await;
         let ids: Vec<i64> = sqlx::query(
-            "SELECT id FROM cases WHERE (? IS NULL OR state = ?) ORDER BY id DESC LIMIT ?",
+            "SELECT id FROM cases c WHERE (?1 IS NULL OR c.state = ?1) \
+             AND (?2 IS NULL \
+               OR EXISTS (SELECT 1 FROM dispositions d \
+                 WHERE d.case_id = c.id AND d.detection = ?2) \
+               OR EXISTS (SELECT 1 FROM alerts a, json_each(a.parts) p \
+                 WHERE a.case_id = c.id AND json_extract(p.value, '$.detection') = ?2)) \
+             AND (?3 IS NULL \
+               OR EXISTS (SELECT 1 FROM alerts a WHERE a.case_id = c.id AND a.entity = ?3)) \
+             ORDER BY c.id DESC LIMIT ?4",
         )
-        .bind(state)
-        .bind(state)
+        .bind(which.state)
+        .bind(which.detection)
+        .bind(which.entity)
         .bind(limit.min(MOST_LISTED) as i64)
         .fetch_all(&mut inner.db)
         .await?
@@ -660,34 +965,37 @@ fn written(score: f64, parts: &str) -> String {
 }
 
 /// Adds a batch of signals to what their entities' signals come to.
+fn column<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> Result<&'a T> {
+    batch
+        .column_by_name(name)
+        .and_then(|column| column.as_any().downcast_ref::<T>())
+        .with_context(|| format!("signals have no column {name} of the kind expected"))
+}
+
+/// The texts of one row of a column of lists of them.
+fn strings(list: &ListArray, row: usize) -> Vec<String> {
+    if list.is_null(row) {
+        return Vec::new();
+    }
+    let values = list.value(row);
+    match values.as_any().downcast_ref::<StringArray>() {
+        Some(values) => values.iter().flatten().map(str::to_string).collect(),
+        None => Vec::new(),
+    }
+}
+
 fn add(
     batch: &RecordBatch,
     scores: &mut Scores,
     spent: &HashMap<String, i64>,
     touched: &mut BTreeSet<String>,
 ) -> Result<()> {
-    fn column<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> Result<&'a T> {
-        batch
-            .column_by_name(name)
-            .and_then(|column| column.as_any().downcast_ref::<T>())
-            .with_context(|| format!("signals have no column {name} of the kind expected"))
-    }
     let times: &TimestampMicrosecondArray = column(batch, "time")?;
     let detections: &StringArray = column(batch, "detection")?;
     let titles: &StringArray = column(batch, "title")?;
     let severities: &Int32Array = column(batch, "severity_id")?;
     let techniques: &ListArray = column(batch, "techniques")?;
     let entities: &ListArray = column(batch, "entities")?;
-    let strings = |list: &ListArray, row: usize| -> Vec<String> {
-        if list.is_null(row) {
-            return Vec::new();
-        }
-        let values = list.value(row);
-        match values.as_any().downcast_ref::<StringArray>() {
-            Some(values) => values.iter().flatten().map(str::to_string).collect(),
-            None => Vec::new(),
-        }
-    };
     for row in 0..batch.num_rows() {
         let named: Vec<String> = strings(entities, row)
             .into_iter()
@@ -783,6 +1091,29 @@ async fn one(db: &mut SqliteConnection, case: i64) -> Result<Option<Value>> {
         .iter()
         .filter_map(|alert| alert["last_signal"].as_str())
         .max();
+    let assessments: Vec<Value> = sqlx::query(
+        "SELECT id, at, said_by, proposed_disposition, summary, usual, why, entities \
+         FROM assessments WHERE case_id = ? ORDER BY id DESC LIMIT ?",
+    )
+    .bind(case)
+    .bind(ASSESSMENTS_SHOWN)
+    .fetch_all(&mut *db)
+    .await?
+    .iter()
+    .map(|row| {
+        let entities: Value = serde_json::from_str(&row.get::<String, _>(7)).unwrap_or(Value::Null);
+        json!({
+            "assessment": row.get::<i64, _>(0),
+            "at": time(row.get(1)),
+            "by": row.get::<String, _>(2),
+            "proposed_disposition": row.get::<String, _>(3),
+            "summary": row.get::<String, _>(4),
+            "usual": row.get::<String, _>(5),
+            "why": row.get::<String, _>(6),
+            "entities": entities,
+        })
+    })
+    .collect();
     Ok(Some(json!({
         "case": case,
         "state": row.get::<String, _>(0),
@@ -798,6 +1129,7 @@ async fn one(db: &mut SqliteConnection, case: i64) -> Result<Option<Value>> {
         "last_signal": last_signal,
         "entities": entities,
         "alerts": alerts,
+        "assessments": assessments,
     })))
 }
 
@@ -873,6 +1205,13 @@ mod tests {
     use std::sync::Arc;
 
     const T: i64 = 1_800_000_000_000_000;
+
+    fn in_state(state: &'static str) -> Which<'static> {
+        Which {
+            state: Some(state),
+            ..Which::default()
+        }
+    }
 
     fn signals(found: &[(i64, &str, i32, &[&str])]) -> RecordBatch {
         use helios_detect::sigma::Level;
@@ -962,7 +1301,7 @@ mod tests {
         let lines = tried.take(&[(T + 2, "a/high", 4, ann)], T + 9).await;
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].record["detections"], json!(["a/high", "b/medium"]));
-        let cases = tried.cases.list(Some("open"), 10).await.unwrap();
+        let cases = tried.cases.list(&in_state("open"), 10).await.unwrap();
         assert_eq!(cases.len(), 1);
         assert_eq!(cases[0]["alerts"].as_array().unwrap().len(), 1);
         assert!(cases[0]["score"].as_f64().unwrap() > 110.0);
@@ -986,7 +1325,7 @@ mod tests {
                 T,
             )
             .await;
-        let cases = tried.cases.list(Some("open"), 10).await.unwrap();
+        let cases = tried.cases.list(&in_state("open"), 10).await.unwrap();
         // Ann and her address; Bob and Cy.
         assert_eq!(cases.len(), 2);
         let entities = |case: &Value| -> BTreeSet<String> {
@@ -1008,10 +1347,10 @@ mod tests {
                 T + 1,
             )
             .await;
-        let open = tried.cases.list(Some("open"), 10).await.unwrap();
+        let open = tried.cases.list(&in_state("open"), 10).await.unwrap();
         assert_eq!(open.len(), 1);
         assert_eq!(entities(&open[0]).len(), 5);
-        let merged = tried.cases.list(Some("merged"), 10).await.unwrap();
+        let merged = tried.cases.list(&in_state("merged"), 10).await.unwrap();
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0]["merged_into"], open[0]["case"]);
         let retired: Vec<&Line> = lines.iter().filter(|line| line.retired).collect();
@@ -1065,7 +1404,7 @@ mod tests {
                 T,
             )
             .await;
-        let cases = tried.cases.list(Some("open"), 10).await.unwrap();
+        let cases = tried.cases.list(&in_state("open"), 10).await.unwrap();
         assert_eq!(cases.len(), 3);
         let together = cases
             .iter()
@@ -1098,7 +1437,7 @@ mod tests {
                 .take(&[signals(&found)], &graph, &nomos, T)
                 .await
                 .unwrap();
-            let case = cases.list(None, 10).await.unwrap()[0]["case"]
+            let case = cases.list(&Which::default(), 10).await.unwrap()[0]["case"]
                 .as_i64()
                 .unwrap();
             assert!(matches!(
@@ -1143,7 +1482,7 @@ mod tests {
         // What is found afterwards counts from nothing.
         let later = signals(&[(T + 30, "a/critical", 5, ann)]);
         cases.take(&[later], &graph, &nomos, T + 30).await.unwrap();
-        let open = cases.list(Some("open"), 10).await.unwrap();
+        let open = cases.list(&in_state("open"), 10).await.unwrap();
         assert_eq!(open.len(), 1);
         assert_ne!(open[0]["case"], case);
         assert_eq!(open[0]["score"], 100.0);
@@ -1166,5 +1505,146 @@ mod tests {
             assert_eq!(alerts.len(), 1);
             assert_eq!(alerts[0]["updated_at"], time(T));
         }
+    }
+
+    #[tokio::test]
+    async fn an_assessment_is_kept_with_an_open_case_and_decides_nothing() {
+        let tried = tried().await;
+        let cases = &tried.cases;
+        tried
+            .take(&[(T, "a/critical", 5, &["user:ann", "host:web-1"])], T)
+            .await;
+        assert_eq!(
+            cases.unassessed().await.unwrap(),
+            [Unassessed {
+                case: 1,
+                score: 100.0,
+                entities: 2,
+                unseen: 2,
+                assessed: false
+            }]
+        );
+        let said = Assessed {
+            summary: "Ann logged in to web-1.",
+            usual: "She does every day.",
+            proposed_disposition: "benign",
+            why: "From the address she has used for a month.",
+        };
+        let wrong = Assessed {
+            proposed_disposition: "closed",
+            ..said
+        };
+        let empty = Assessed { why: " ", ..said };
+        for refused in [wrong, empty] {
+            assert!(matches!(
+                cases.assess(1, "agent:triage", refused, T + 1).await,
+                Err(Refused::Cannot(_))
+            ));
+        }
+        assert!(matches!(
+            cases.assess(2, "agent:triage", said, T + 1).await,
+            Err(Refused::Unknown)
+        ));
+        let kept = cases.assess(1, "agent:triage", said, T + 1).await.unwrap();
+        assert_eq!(kept["entities"], json!(["host:web-1", "user:ann"]));
+        // It is with the case, which is as open as it was.
+        let case = cases.one(1).await.unwrap().unwrap();
+        assert_eq!(case["state"], "open");
+        assert_eq!(case["assessments"][0]["by"], "agent:triage");
+        assert_eq!(case["assessments"][0]["proposed_disposition"], "benign");
+        assert_eq!(case["assessments"][0]["summary"], "Ann logged in to web-1.");
+        assert!(cases.unassessed().await.unwrap().is_empty());
+
+        // An entity joins: no assessment has seen it.
+        let joined: &[&str] = &["user:ann", "address:203.0.113.9"];
+        tried.take(&[(T + 2, "a/critical", 5, joined)], T + 2).await;
+        let waiting = cases.unassessed().await.unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(
+            (waiting[0].case, waiting[0].entities, waiting[0].unseen),
+            (1, 3, 1)
+        );
+        assert!(waiting[0].assessed);
+
+        // Once a person has answered there is nothing to assess, and what
+        // was said of it stays with it.
+        cases.dispose(1, "benign", "sam", "", T + 3).await.unwrap();
+        assert!(cases.unassessed().await.unwrap().is_empty());
+        assert!(matches!(
+            cases.assess(1, "agent:triage", said, T + 4).await,
+            Err(Refused::Cannot(_))
+        ));
+        let case = cases.one(1).await.unwrap().unwrap();
+        assert_eq!(case["assessments"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn what_became_of_a_detections_cases_is_counted_from_when_they_were_last_read() {
+        let tried = tried().await;
+        let cases = &tried.cases;
+        let ann: &[&str] = &["user:ann"];
+        for (n, disposition) in ["benign", "expected", "true"].into_iter().enumerate() {
+            let at = T + 100 * n as i64;
+            tried
+                .take(&[(at, "a/critical", 5, ann), (at, "b/low", 2, ann)], at)
+                .await;
+            let case = cases.list(&in_state("open"), 10).await.unwrap()[0]["case"]
+                .as_i64()
+                .unwrap();
+            cases
+                .dispose(case, disposition, "sam", "", at + 10)
+                .await
+                .unwrap();
+        }
+        let all = |detection: &str| Tally {
+            detection: detection.to_string(),
+            was_true: 1,
+            benign: 1,
+            expected: 1,
+        };
+        assert_eq!(
+            cases.since_tuned().await.unwrap(),
+            [all("a/critical"), all("b/low")]
+        );
+
+        // The cases a detection had a part in, closed and open, and those
+        // on an entity.
+        tried
+            .take(&[(T + 1000, "a/critical", 5, ann)], T + 1000)
+            .await;
+        let of = |state, detection, entity| Which {
+            state,
+            detection,
+            entity,
+        };
+        for (which, found) in [
+            (of(None, Some("b/low"), None), 3),
+            (of(None, Some("a/critical"), None), 4),
+            (of(Some("open"), Some("a/critical"), None), 1),
+            (of(None, Some("c/none"), None), 0),
+            (of(Some("closed"), None, Some("user:ann")), 3),
+            (of(None, None, Some("user:bob")), 0),
+        ] {
+            assert_eq!(
+                cases.list(&which, 10).await.unwrap().len(),
+                found,
+                "{which:?}"
+            );
+        }
+
+        // Once its cases have been read, only those disposed of since
+        // are counted.
+        cases.tuned("a/critical", T + 150).await.unwrap();
+        let since = cases.since_tuned().await.unwrap();
+        assert_eq!(
+            since[0],
+            Tally {
+                detection: "a/critical".to_string(),
+                was_true: 1,
+                benign: 0,
+                expected: 0
+            }
+        );
+        assert_eq!(since[1], all("b/low"));
     }
 }

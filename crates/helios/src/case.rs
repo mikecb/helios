@@ -96,6 +96,22 @@ fn show(case: &Value) {
         let note = case["note"].as_str().unwrap_or("");
         println!("  said by {}: {}", plain(by), plain(note));
     }
+    // What a reader made of it, the newest first. It decides nothing.
+    for assessed in case["assessments"].as_array().into_iter().flatten() {
+        println!(
+            "\nassessed by {} at {}, proposing {}; not evidence, and no decision",
+            plain(text(&assessed["by"])),
+            text(&assessed["at"]),
+            text(&assessed["proposed_disposition"]),
+        );
+        for (name, said) in [
+            ("what happened", &assessed["summary"]),
+            ("what is usual", &assessed["usual"]),
+            ("why", &assessed["why"]),
+        ] {
+            println!("  {name}: {}", plain(text(said)).replace('\n', "\n    "));
+        }
+    }
     for alert in case["alerts"].as_array().into_iter().flatten() {
         println!(
             "\nalert {} on {}  score {}{}",

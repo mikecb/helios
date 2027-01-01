@@ -44,11 +44,19 @@ enum AgentCommand {
     /// Ask for a run now. It reads and proposes; it decides nothing.
     Run {
         /// `schema`, for a dataset's mapping; `onboarding`, for what a
-        /// source is; or `detection`, for a rule to watch a dataset with.
+        /// source is; `detection`, for a rule to watch a dataset with;
+        /// `triage`, to read a case and say what it found; or `tuning`,
+        /// to narrow a detection whose cases were not what it looks for.
         role: String,
         /// The dataset: the one to map or to watch, or the one the source
-        /// is heard in.
-        dataset: String,
+        /// is heard in. Not for triage, and tuning may leave it out.
+        dataset: Option<String>,
+        /// The case to read. For triage.
+        #[arg(long)]
+        case: Option<i64>,
+        /// The detection whose cases to read, as `pack/rule`. For tuning.
+        #[arg(long)]
+        detection: Option<String>,
         /// The source, as coverage names it. For onboarding.
         #[arg(long)]
         source: Option<String>,
@@ -64,9 +72,15 @@ enum AgentCommand {
 }
 
 fn line(run: &Value) -> String {
-    let about = match run["untrusted_source"].as_str() {
-        Some(source) => format!("{} {:?}", text(&run["dataset"]), plain(source)),
-        None => text(&run["dataset"]).to_string(),
+    let about = match (
+        run["untrusted_source"].as_str(),
+        run["case"].as_i64(),
+        run["detection"].as_str(),
+    ) {
+        (Some(source), ..) => format!("{} {:?}", text(&run["dataset"]), plain(source)),
+        (None, Some(case), _) => format!("case {case}"),
+        (None, None, Some(detection)) => plain(detection),
+        (None, None, None) => text(&run["dataset"]).to_string(),
     };
     let outcome = match (run["outcome"].as_str(), run["ended_at"].as_str()) {
         (Some(outcome), _) => outcome,
@@ -222,6 +236,8 @@ pub async fn run(args: AgentArgs) -> Result<()> {
         AgentCommand::Run {
             role,
             dataset,
+            case,
+            detection,
             source,
             brief,
             no_wait,
@@ -236,7 +252,10 @@ pub async fn run(args: AgentArgs) -> Result<()> {
             let started = client
                 .post(
                     "/v1/agents/runs",
-                    json!({"role": role, "dataset": dataset, "source": source, "brief": brief}),
+                    json!({
+                        "role": role, "dataset": dataset, "source": source, "brief": brief,
+                        "case": case, "detection": detection,
+                    }),
                 )
                 .await?;
             let Some(id) = started["id"].as_str() else {
