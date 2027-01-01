@@ -2226,7 +2226,73 @@ builder or the flush; not yet profiled), not by the machine.
   slower. Nearly all of it is reading the events back, every column of them; a
   replay reads the whole event because a rule may ask about any of it.
 
-Not measured: real logs, syslog at a rate, a run of hours (so nothing is known
-about many small files or a long history of snapshots), and reads from a cold disk.
+- **A receiver apart from the node that decides** (step 8). `helios bench --sshd`,
+  2 million lines of 107 bytes, against the sshd pack as it now is: its five
+  rules on and its ten derivations running. Everything was on the one machine:
+  the generator, PostgreSQL for the catalog, and a stand-in for S3 that is a
+  Python program keeping objects in memory. So nothing here is S3's speed, or
+  a network's, and every process had the others to share four cores with.
+
+  | | One node doing everything, files on disk | A node that only takes records (`--roles ingest,query`), files on disk | The same, as the receiver of a store in the stand-in, a keeper beside it |
+  |---|---|---|---|
+  | Lines a second | 21,000 to 29,000 (three runs) | 157,000 | 121,000 to 135,000 (three runs) |
+  | Server cores busy | 1.5 | 3.1 | 2.7 |
+  | Core-seconds for the 2 million | 134 to 138 | 40 | 41 to 44 |
+  | Receipt to queryable, mean | 5 s | 0.6 s | 0.8 s |
+  | Receipt to queryable, worst | 33 to 40 s | 0.8 s | 1.1 s |
+
+  The keeper took the receiver's 2,000,030 events from 16 commits and had every
+  one of them 1.7 to 2.7 s after the receiver's last flush, for 11 to 13
+  core-seconds: 6 microseconds of a core for an event, to read it back from its
+  file and put it through the rules and the derivations, against 20 to make it
+  an event in the first place. Closing the derivations' windows afterwards, and
+  making and writing the 400,000 events that came of them, took 52 more. With
+  two receivers and two generators, each receiver took 82,000 lines a second,
+  and the keeper had all 2,000,060 events from their 16 commits 4.9 s after the
+  last flush. Nothing could not be read and no commit was lost to another.
+
+  What that says:
+
+  - **Taking records apart from deciding is some six times quicker to take
+    them, and does not stall.** One node waits on its derivations: when they
+    close their windows nothing else is taken, a request waited up to 28 s, and
+    a record was as much as 40 s from queryable. A receiver never waits for
+    that.
+  - **One node with this pack is a sixth of what the figures above say**
+    (130,000 to 177,000 a second), which were measured before the pack had
+    derivations. It keeps 1.5 of four cores busy: a stage that runs one at a
+    time. That is not profiled, and is the first thing to look at.
+  - **The keeper decides what one node would**, where the derivations can
+    hold what they are given. With 40,000 lines each read 400,300 events and
+    picked 240,180, none late, and made 147,740 (one node) and 147,697 (the
+    keeper) derived events, and no signals either. The two runs' lines carry
+    different times, so they are not the same lines. With 2 million they do
+    not agree: a derivation holds 100,000 groups at most, this load has
+    millions, and which are left out depends on the order events come in. A
+    followed commit's come in the order its file was sorted in, and the
+    keeper's clock, held back for the others, keeps more groups open at once.
+    There one node made 700,000 derived events and no signals, and the keeper
+    400,000 and 90.
+
+  Against 20 TB a day (DESIGN 8.4: 460,000 events a second at the mean, 1.4
+  million at the peak), which **this does not carry**:
+
+  - *Taking it in.* At 20 microseconds of a core a line, the mean is ten cores
+    of receivers and the peak thirty, over however many nodes. Lines this short
+    are more of them to the terabyte: 44 cores and 132. What is shown is one
+    receiver, and two sharing a machine. Several machines, a real bucket, and a
+    catalog that is not on the same host are not.
+  - *Deciding on it.* One node, and as built one core of it at a time: at 6
+    microseconds an event that is some 160,000 events a second before any
+    window closes, a third of the mean and a ninth of the peak. Deciding
+    spread over nodes is not built (DESIGN 15).
+  - *Within ten seconds* (DESIGN 9.7). The keeper decides on a receiver's
+    events when the receiver has committed them, which is a minute as shipped.
+    Receivers that flush every five seconds would meet it, with twelve times
+    the commits and files.
+
+Not measured: real logs, real S3, more than one machine, syslog at a rate, a run
+of hours (so nothing is known about many small files or a long history of
+snapshots), and reads from a cold disk.
 
 MIT licensed.

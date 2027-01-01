@@ -294,11 +294,11 @@ pub async fn run(args: Bench) -> Result<()> {
         let mut rng = Rng::seeded();
         for _ in 0..args.probes {
             let marker = format!("probe-{:016x}", rng.next());
-            // The half of the table that is still in memory.
+            // Asked of the table as anybody would ask. The marker is a
+            // word no file has, so the files' word filters keep all but a
+            // few of them shut and what is timed is the half in memory.
             let raw = if table == "sshd" { "raw_data" } else { "raw" };
-            let sql = format!(
-                "SELECT count(*) AS n FROM parts.{table}_buffered WHERE {raw} LIKE '%{marker}%'"
-            );
+            let sql = format!("SELECT count(*) AS n FROM {table} WHERE {raw} LIKE '%{marker}%'");
             let (path, body) = if args.sshd {
                 let line = sshd_line(micros_now(), "Accepted password for", &marker, 1);
                 (SSHD_PATH, format!("{line}\n"))
