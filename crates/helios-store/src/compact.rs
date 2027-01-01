@@ -158,7 +158,7 @@ pub fn choose(
     Some((hour, inputs))
 }
 
-fn read(file: bytes::Bytes, schema: &SchemaRef) -> Result<Vec<RecordBatch>> {
+pub(crate) fn read(file: bytes::Bytes, schema: &SchemaRef) -> Result<Vec<RecordBatch>> {
     let reader = ParquetRecordBatchReaderBuilder::try_new(file)?.build()?;
     let mut batches = Vec::new();
     for batch in reader {

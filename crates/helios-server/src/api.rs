@@ -128,7 +128,9 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .merge(helios_ingest::otlp::router(ingest, config.max_body_bytes));
     // What is asked of the graph is for whoever may read the graph, and
     // is kept as having been asked.
-    app = app.layer(middleware::from_fn_with_state(guarded, guard));
+    app = app.layer(middleware::from_fn_with_state(guarded.clone(), guard));
+    // And only what this node does is asked of it.
+    app = app.layer(middleware::from_fn_with_state(guarded, of_this_node));
     // Every request is somebody's: whoever holds Helios's own token, a
     // person with one of their own, or anyone at all where it asks for
     // none. What comes after reads who from the request.
@@ -159,6 +161,39 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
 /// rings found in it and the patterns tried on it, which are the graph's;
 /// and the feeds, which hold every dataset's events and are for the
 /// systems beside Helios. A question of the graph is kept as asked.
+/// Stands before everything: a node answers for the roles it has, and
+/// only the node that decides is asked about what is decided (DESIGN 15).
+/// One that does not has no detections of its own to turn on and no cases,
+/// and saying so is better than answering from what it happens to hold.
+async fn of_this_node(State(api): State<Api>, request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let core = &api.core;
+    let taking = path.starts_with("/v1/ingest/")
+        || path.starts_with("/services/collector")
+        || path == "/v1/logs"
+        || helios_ingest::otlp::is_grpc(request.headers());
+    let refused = if taking {
+        (!core.roles.ingest)
+            .then_some("this node does not take records: send them to one that does")
+    } else if path == "/v1/query" {
+        (!core.roles.query).then_some("this node does not answer queries: ask one that does")
+    } else if matches!(
+        path,
+        "/v1/stats" | "/v1/flush" | "/v1/whoami" | "/v1/coverage" | "/healthz"
+    ) {
+        None
+    } else {
+        (!core.decides).then_some(
+            "this node does not decide: detections, cases, the graph and the rest are \
+             at the node that keeps the store (keeps_the_store in its /v1/stats)",
+        )
+    };
+    match refused {
+        Some(why) => error(StatusCode::CONFLICT, why),
+        None => next.run(request).await,
+    }
+}
+
 async fn guard(State(api): State<Api>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let of_graph = path.starts_with("/v1/graph/")
@@ -2221,6 +2256,10 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
     stats["keeps_the_store"] = api.core.store.keeps().into();
     stats["refreshed_tables"] = load(&s.refreshed_tables).into();
     stats["refresh_failures"] = load(&s.refresh_failures).into();
+    stats["decides"] = api.core.decides.into();
+    stats["followed_commits"] = load(&s.followed_commits).into();
+    stats["followed_rows"] = load(&s.followed_rows).into();
+    stats["follow_failures"] = load(&s.follow_failures).into();
     // More than the macro will take in one object.
     stats["derived_events"] = load(&s.derived_events).into();
     stats["feed_lines"] = load(&s.feed_lines).into();

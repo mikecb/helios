@@ -584,27 +584,55 @@ What a node has taken is queried there at once. What another node has taken is
 queried there once that node has committed it, which is about once a minute,
 and this one has asked the catalog what is new, which is every five seconds.
 
-One node keeps the store: expires snapshots, removes files nothing refers to,
-and merges small files. It is the first to open the store, and `/v1/stats` says
-of each node whether it is the one (`keeps_the_store`). If the keeper is gone
-for good, start another once with `--take-over` and the keeper's name, with a
-data directory that has taken nothing. Nothing yet notices a keeper that has
-gone: the store goes on being written and nothing in it is merged or removed
-until another takes over.
+**One node keeps the store and decides for all of them.** It is the first to
+open the store, and `/v1/stats` says of each node whether it is the one
+(`keeps_the_store`, `decides`). It expires snapshots, removes files nothing
+refers to and merges small files. And the detections, the indicators, the
+derivations, the graph and the cases are its. The other nodes make events of
+the records they take and commit them; the keeper reads each commit of theirs
+from the tables and decides on its events as it does on its own. It writes each
+commit it is about to take into its own log first, so a commit is decided on
+once, whenever the keeper stops. Asked for anything that is the keeper's, the
+other nodes answer 409 and say so: they are asked for records and queries.
 
-What this is not yet:
+`--roles` (or `HELIOS_ROLES`) says what a node does, of `ingest`, `query` and
+`decide`:
 
-- **Each node is a whole Helios, and decides alone.** Rules run on the records a
-  node takes itself, with the detections turned on at that node, and its
-  derivations, its graph and its cases are its own. A detection has to be
-  turned on at every node that takes the records it watches, and a derivation
-  that joins what two nodes take sees neither half. Send everything from one
-  source to one node. Scheduled detections ask the tables, so they see
-  everything: turn them on at one node.
+| Roles | The node |
+|---|---|
+| `ingest,query,decide` | Everything, which is what a node does unless told. It decides if it is the store's keeper. |
+| `ingest,query` | Takes records and answers queries, and never comes to keep the store, whichever node starts first. |
+| `ingest` | Takes records only. |
+| `query` | Answers queries only, and listens for no records. |
+
+What to know about it:
+
+- **The keeper decides on another node's events once that node has committed
+  them**, which is up to its flush interval (a minute) and five seconds after
+  it took them. On what the keeper takes itself, a detection is as quick as on
+  one node. Lower `--flush-interval` on the receivers to have it sooner, for
+  more and smaller files.
+- **The derivations wait for the others.** While other nodes write the store
+  the keeper's derivations run `--follow-slack` behind the clock (the flush
+  interval and thirty seconds, unless said), so that an event another node
+  took is not too late for its window. Events from a receiver slower than that
+  are left out of sessions and the like, and counted as `late` in
+  `/v1/derivations`. Rules and indicators see them all the same.
+- **While the keeper is stopped nothing decides**, and nothing is merged or
+  removed. The receivers go on taking and committing, and the keeper takes up
+  where it left when it is back. Nothing yet notices that it is gone. If it is
+  gone for good, start another once with `--take-over` and the keeper's name,
+  with a data directory that has taken nothing. It begins with the tables as
+  they are then: what the others committed while nobody kept the store is not
+  decided on. And which detections are on, the cases and what was done about
+  them, and what the derivations held, were on the old keeper's disk and are
+  not in the store.
 - **Every node needs the same packs.** A node builds its rows in the columns its
   own packs name. One started with a newer pack adds columns to the tables; the
   others go on writing and reading the columns they know until they are
   started again.
+- **Who is heard from is each node's own.** A source that goes silent is
+  noticed by the node it sent to (`/v1/coverage` there), not by the keeper.
 - **A merge can lose the race for its commit** to the nodes' flushes. It tries
   four times, and says so and changes nothing if it loses them all; it is asked
   again ten minutes later. With a commit to one table every second or so it may
@@ -1893,11 +1921,11 @@ the changes after it. What to know about it:
 
 ### What it does not do yet
 
-- More than one node can write a store, with the catalog in PostgreSQL and the
-  tables' files in S3, but each is a whole Helios that decides alone: its
-  rules see what it takes itself, and its cases, its derivations and its log
-  are on its own disk. Nothing yet has one node decide for what all take, and
-  no node only answers queries.
+- More than one node can take records into a store and answer queries of it,
+  with the catalog in PostgreSQL and the tables' files in S3, but one node
+  decides for them all, and its cases, what its derivations hold and its log
+  are on its own disk. Deciding is not spread over nodes, nothing notices
+  that node stopping, and what it has decided does not move with the store.
 - A replay is of one detection, takes ten minutes at most, and is not kept
   beyond its counts. A rule on a derived dataset replays over the events
   that were derived, and not over what the derivation would make now.

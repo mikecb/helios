@@ -103,6 +103,21 @@ struct Serve {
     /// acknowledged and not yet written to the tables went with its log.
     #[arg(long)]
     take_over: Option<String>,
+    /// What this node does, of `ingest` (take records), `query` (answer
+    /// queries) and `decide`, with commas between. All three unless said.
+    /// Where several nodes write one store, the one that keeps it decides
+    /// for all of them: runs the detections and the derivations over what
+    /// every node takes, and has the cases. A node without `decide` never
+    /// comes to keep a store, whichever starts first.
+    #[arg(long, env = "HELIOS_ROLES", default_value = "ingest,query,decide")]
+    roles: helios_server::Roles,
+    /// Seconds after it happened that an event another node took may reach
+    /// the node that decides: the derivations wait this long for it while
+    /// other nodes write the store. Unless said, the flush interval and
+    /// thirty seconds, which is right where every node flushes as often as
+    /// this one.
+    #[arg(long)]
+    follow_slack: Option<u64>,
     /// A directory of packs. Each dataset one of them has a mapping for is
     /// kept as OCSF events in a table of its own. Their mappings run inside
     /// Helios, so put here only packs you have read: `helios pack test`
@@ -278,6 +293,9 @@ async fn serve(args: Serve) -> Result<()> {
     config.catalog = args.catalog;
     config.files = args.files;
     config.take_over = args.take_over;
+    config.roles = args.roles;
+    config.follow_slack =
+        Duration::from_secs(args.follow_slack.unwrap_or(args.flush_interval.max(1) + 30));
     config.packs = args.packs;
     // A proposed pack is tried by this program, as a process of its own.
     config.trier = std::env::current_exe().ok();

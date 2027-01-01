@@ -2421,10 +2421,46 @@ now is what keeps this from being a rewrite.
     longer than any flush is in flight. Its merge commit is the one Helios
     writes itself (16), and is made again, up to four times, on a lost race.
 
-  What this does not do is the rest of the line above. Each node runs the whole
-  of Helios on what it takes: rules, derivations, the graph and cases are not
-  partitioned, and are not shared. The receivers do not yet scale apart from
-  the deciding, and no node only answers queries. That is the next part.
+  **Roles, as built** (step 8, its fourth part). A node has the roles it is
+  started with, of `ingest`, `query` and `decide`, and all three unless told.
+  Receivers and query nodes are nodes without `decide`, and there can be any
+  number of them. Deciding is one node's: the keeper's.
+  - *One decides.* Rules, indicators, derivations, the graph, rings, patterns,
+    scheduled detections, agents and cases run at the keeper and nowhere
+    else. Another node parses, maps and commits, and refuses a request for
+    anything the keeper decides.
+  - *Following.* The keeper learns of the others' events from the tables.
+    Every commit says which node made it; for each table a mapping fills, the
+    keeper walks the commits since the one it last followed through, and for
+    each of another node's that brought rows it writes a record into its own
+    log naming the commit's files. That record is of a kind no receiver
+    makes. Taking the segment it is in, the keeper reads those files and puts
+    their events through everything after mapping, with its own of the same
+    segment, and keeps none of them again. So a followed commit is a
+    segment's worth of events like any other: what comes of it is rows of
+    that segment, made up for from the log after a crash, and not made twice
+    where the table of signals or the derivations already have the segment.
+    How far each table is followed is in a file beside the log, and the log
+    brings it up to date at start.
+  - *What it costs.* The keeper decides on another node's events when that
+    node has committed them: a flush interval and a refresh later, at most
+    some sixty-five seconds as shipped. The derivations' clock is held back
+    by that and a margin while other nodes write the store, so that their
+    events are not late for their windows. A segment that is only such
+    records gives no table a row, so a flush with nothing to write says how
+    far the log goes, on the table of records, where the store is shared;
+    otherwise the numbers of those segments would be given out again.
+  - *Where a keeper begins.* A node that has not followed a store before
+    begins with each table as it is when it starts. A table made later is
+    followed from its first commit.
+
+  What this is not: deciding spread over nodes. Processors and derivers are
+  not partitioned by dataset and entity key; there is one, and it is as big
+  as one machine. Nothing sees it stop, and what it holds that is not in the
+  tables (which detections are on, cases, what the derivations hold, its log)
+  is on its disk, so a node that takes over does not take that over. Who is
+  heard from is each node's own account. All of that wants the keeper's own
+  state in the shared database, and is not built.
 - **Without the siblings.** Helios watching a product's customers, such as an AI API
   for distillation, has no Nomos to join: customers are not inventory. Entities,
   shares, profiles and rings are all Helios's own there, and what is particular to
@@ -2604,9 +2640,8 @@ Licence: MIT, as the siblings.
 8. **Scale out.** Split roles, PostgreSQL, S3. Load tests at 20 TB a day.
    *In progress, in this order. Built: the catalog in PostgreSQL (8.5); the
    tables' files in S3 (8.1); any number of nodes writing one store, each with
-   its own log, and one of them keeping it (15). To come: nodes that do part of
-   the work, taking records or answering queries, with one deciding for all;
-   and what that is measured to carry.*
+   its own log, and one of them keeping it; roles, with that one deciding for
+   what all take (15). To come: what that is measured to carry.*
 9. **Heavier models.** Sequence, embedding and graph models, each against its
    baseline. Threat intelligence backwards. A pack for abuse of an API.
 

@@ -212,15 +212,28 @@ pub async fn open(dir: &Path, node: &str, kept: &Kept, log: Option<&[u64]>) -> R
     if !catalog.namespace_exists(&namespace).await? {
         catalog.create_namespace(&namespace, HashMap::new()).await?;
     }
-    let keeps = recover::keeper(
-        &db,
-        (CATALOG, NAMESPACE),
-        node,
-        kept.take_over.as_deref(),
-        log.is_some_and(|held| !held.is_empty()),
-        remote.is_some(),
-    )
-    .await?;
+    // A node told never to keep a store that others can write does not
+    // ask to, and is not written down. On its own disk there is nobody
+    // else to do the keeping.
+    let keeps = if kept.never_keeps && remote.is_some() {
+        if kept.take_over.is_some() {
+            bail!(
+                "this Helios is started not to decide, and so not to keep the store: \
+                 it cannot take over from the one that did"
+            );
+        }
+        false
+    } else {
+        recover::keeper(
+            &db,
+            (CATALOG, NAMESPACE),
+            node,
+            kept.take_over.as_deref(),
+            log.is_some_and(|held| !held.is_empty()),
+            remote.is_some(),
+        )
+        .await?
+    };
     let of = Of { node, keeps };
     let ident = TableIdent::new(namespace.clone(), RECORDS.to_string());
     if !catalog.table_exists(&ident).await? {
@@ -537,6 +550,27 @@ pub async fn commit(
             // looking and the catalog's: that it calls a conflict and
             // leaves. Appending files conflicts with nothing, so it is
             // made again here, a little later each time.
+            Err(e) if tries < COMMIT_TRIES && lost_the_race(&e) => {
+                tokio::time::sleep(std::time::Duration::from_millis(20 * tries * tries)).await;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// Says how far `node`'s log is written, in a commit that brings no rows:
+/// for segments that gave no table any.
+pub async fn mark(catalog: &dyn Catalog, table: &Table, node: &str, wal_seq: u64) -> Result<Table> {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let tx = Transaction::new(table);
+        let tx = tx
+            .update_table_properties()
+            .set(format!("{LOG_PROPERTY}{node}"), wal_seq.to_string())
+            .apply(tx)?;
+        match tx.commit(catalog).await {
+            Ok(committed) => return Ok(committed),
             Err(e) if tries < COMMIT_TRIES && lost_the_race(&e) => {
                 tokio::time::sleep(std::time::Duration::from_millis(20 * tries * tries)).await;
             }

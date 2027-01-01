@@ -17,6 +17,7 @@
 mod batch;
 mod compact;
 mod files;
+pub mod follow;
 pub mod index;
 mod manifests;
 mod recover;
@@ -103,6 +104,10 @@ pub struct Kept {
     /// The name of a Helios that kept this store and is gone for good,
     /// whose place this one takes: see [`Store::keeps`].
     pub take_over: Option<String>,
+    /// Never keep a store that other nodes can write, even if nobody else
+    /// does: for a node started to take records or to answer queries and
+    /// not to decide.
+    pub never_keeps: bool,
 }
 
 /// The name of the Helios whose data directory this is, made on first use.
@@ -374,6 +379,64 @@ impl Store {
             node: &self.node,
             keeps: self.keeps,
         }
+    }
+
+    fn held_table(&self, name: &str) -> Result<(Table, SchemaRef)> {
+        let st = self.state.read().unwrap();
+        let held = st
+            .tables
+            .get(name)
+            .with_context(|| format!("there is no table {name}"))?;
+        Ok((held.table.clone(), held.schema.clone()))
+    }
+
+    /// The commits other nodes have made to a table since it was followed
+    /// `through`, oldest first, and where the table is now: as this node
+    /// last learned of it ([`Store::refresh`]). A table with no commit yet
+    /// is nowhere.
+    pub async fn others_since(
+        &self,
+        table: &str,
+        through: follow::Through,
+    ) -> Result<(Vec<follow::Commit>, Option<follow::Through>)> {
+        let (held, _) = self.held_table(table)?;
+        let commits = follow::since(&held, &self.node, through).await?;
+        Ok((commits, follow::now(&held)))
+    }
+
+    /// Whether any table says another node has written it: each names the
+    /// nodes whose rows it holds.
+    pub fn written_by_others(&self) -> bool {
+        let mine = format!("{LOG_PROPERTY}{}", self.node);
+        let st = self.state.read().unwrap();
+        st.tables.values().any(|held| {
+            held.table
+                .metadata()
+                .properties()
+                .keys()
+                .any(|key| key.starts_with(LOG_PROPERTY) && *key != mine)
+        })
+    }
+
+    /// Where a table is now, as this node last learned of it.
+    pub fn followed_to(&self, table: &str) -> Option<follow::Through> {
+        let (held, _) = self.held_table(table).ok()?;
+        follow::now(&held)
+    }
+
+    /// The rows of one of a table's data files, in the columns this node
+    /// has the table in.
+    pub async fn rows_of(&self, table: &str, file: &str) -> Result<Vec<RecordBatch>> {
+        let (held, schema) = self.held_table(table)?;
+        let bytes = held
+            .file_io()
+            .new_input(file)?
+            .read()
+            .await
+            .with_context(|| format!("reading {file}"))?;
+        tokio::task::spawn_blocking(move || compact::read(bytes, &schema))
+            .await?
+            .with_context(|| format!("reading the rows of {file}"))
     }
 
     /// Learns what other nodes have written since this one last looked:
@@ -715,6 +778,22 @@ impl Store {
         };
         if work.is_empty() && wal_seq <= said {
             return Ok(None);
+        }
+
+        // Segments that gave no table a row are covered by no commit, and
+        // once they are gone from the log nothing says they were there:
+        // their numbers would be given out again at the next start. Where
+        // a node takes other nodes' commits there are such segments all
+        // day, so there the table of records is told how far the log goes.
+        if work.is_empty()
+            && self.remote.is_some()
+            && let Some(seq) = wal_seq
+        {
+            let (records, _) = self.held_table(RECORDS)?;
+            let marked = table::mark(self.catalog.as_ref(), &records, &self.node, seq)
+                .await
+                .context("saying how far the log is written")?;
+            self.adopt(RECORDS, marked)?;
         }
 
         let mut flushed = Flushed {
