@@ -126,6 +126,14 @@ pub struct Kept {
     pub started_at: String,
     /// Microseconds since 1970, for reckoning with.
     pub started: i64,
+    /// When its turn came and the model was first asked. Runs go one at a
+    /// time, so that can be long after it was started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub began_at: Option<String>,
+    /// A digest of the words and tools its role was given
+    /// (`agentwork::prompt_digest`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
     pub ended_at: Option<String>,
     /// The proposals it made, by id.
     pub proposals: Vec<String>,
@@ -525,7 +533,13 @@ pub fn due_of_cases(judged: &Judged<'_>) -> (Vec<Task>, Vec<Task>) {
 /// a source, which is whatever its sender chose: that goes in as a value of
 /// JSON under a name that says so, and never as a sentence.
 pub fn task_text(task: &Task) -> String {
-    let mut subject = json!({ "reason": task.reason });
+    task_text_with(task, Vec::new())
+}
+
+/// [`task_text`], with what became of the role's most recent proposals
+/// (`agentwork::earlier_decisions`). Nothing decided is an empty list.
+pub fn task_text_with(task: &Task, earlier: Vec<Value>) -> String {
+    let mut subject = json!({ "reason": task.reason, "earlier_decisions": earlier });
     if !task.dataset.is_empty() {
         subject["dataset"] = json!(task.dataset);
     }
@@ -555,7 +569,8 @@ pub fn task_text(task: &Task) -> String {
     };
     format!(
         "Your task is {about}. It is given below as JSON, with the reason Helios started \
-         this run.\n\n{}",
+         this run, and under `earlier_decisions` what became of your role's most recent \
+         proposals.\n\n{}",
         serde_json::to_string_pretty(&subject).expect("a JSON object")
     )
 }
@@ -896,6 +911,8 @@ impl Agents {
             },
             started_at: at(now),
             started: now,
+            began_at: None,
+            prompt: Some(crate::agentwork::prompt_digest(role)),
             ended_at: None,
             proposals: Vec::new(),
             run: None,
@@ -939,14 +956,26 @@ impl Agents {
         {
             tracing::error!(id = kept.id, error = %format!("{e:#}"), "a tuning run could not be recorded against its detection");
         }
+        crate::agentwork::publish(&api).await;
         let reach = Reach { api, who };
-        let text = task_text(&task);
         let mut stopped = self.stopped.clone();
-        let run = tokio::select! {
+        let (began, run) = tokio::select! {
             run = async {
                 let _one = self.one.lock().await;
-                helios_agents::run(&self.settings.client, role, &text, &reach, &self.settings.run)
-                    .await
+                let began = helios_types::now_micros();
+                // What became of the role's earlier proposals is read when
+                // its turn comes, not when it was asked for.
+                let earlier = match reach.api.proposals.list() {
+                    Ok(all) => crate::agentwork::earlier_decisions(role, &all),
+                    Err(e) => {
+                        tracing::error!(id = kept.id, error = %format!("{e:#}"), "earlier decisions could not be read for a run");
+                        Vec::new()
+                    }
+                };
+                let text = task_text_with(&task, earlier);
+                let run = helios_agents::run(&self.settings.client, role, &text, &reach, &self.settings.run)
+                    .await;
+                (began, run)
             } => run,
             _ = stopped.wait_for(|stopped| *stopped) => {
                 kept.ended_at = Some(at(helios_types::now_micros()));
@@ -957,6 +986,7 @@ impl Agents {
                 return;
             }
         };
+        kept.began_at = Some(at(began));
         // What it proposed is what Helios says it proposed: the ids its
         // proposing tools gave back.
         kept.proposals = run
@@ -992,6 +1022,7 @@ impl Agents {
         if let Err(e) = self.save(&kept) {
             tracing::error!(id = kept.id, error = %format!("{e:#}"), "an agent's run could not be kept");
         }
+        crate::agentwork::publish(&reach.api).await;
     }
 
     /// Looks for work, and starts the most pressing piece of it if Helios
@@ -1171,6 +1202,9 @@ impl Agents {
             if let Err(e) = self.look(&api, helios_types::now_micros()).await {
                 tracing::error!(error = %format!("{e:#}"), "looking for work for the agents");
             }
+            // Whatever has changed since a run ended: a proposal replaced,
+            // or decided in a way that did not tell of it.
+            crate::agentwork::publish(&api).await;
         }
     }
 }

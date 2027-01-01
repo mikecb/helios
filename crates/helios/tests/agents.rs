@@ -382,6 +382,73 @@ async fn helios_finds_a_dataset_with_no_mapping_and_its_agent_proposes_one() {
     assert_eq!(runs[0]["requests"], 4);
     assert!(runs[0].get("run").is_none());
 
+    // The run began with what became of the role's earlier proposals: none.
+    let first = requests[0].json();
+    let task = first["messages"][0]["content"].to_string();
+    assert!(task.contains("earlier_decisions"), "{task}");
+
+    // What the agent did is a feed, for whoever looks after the agents:
+    // the run, and each proposal it made with what became of it.
+    let body = reqwest::get(format!(
+        "http://{}/feeds/v1/agent-work/snapshot",
+        server.http
+    ))
+    .await
+    .unwrap()
+    .text()
+    .await
+    .unwrap();
+    let lines: Vec<Value> = body
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let record = |id: &str| {
+        lines
+            .iter()
+            .find(|line| line["key"]["id"] == id)
+            .unwrap_or_else(|| panic!("no record {id} in {body}"))["record"]
+            .clone()
+    };
+    let job = record(runs[0]["id"].as_str().unwrap());
+    assert_eq!(job["kind"], "job");
+    assert_eq!(job["role"], "schema");
+    assert_eq!(job["state"], "completed");
+    assert_eq!(job["backend"], "claude-api");
+    assert_eq!(job["model"], "claude-opus-5-6");
+    assert_eq!(job["usage"]["requests"], 4);
+    assert!(job["prompt"].as_str().unwrap().starts_with("sha256:"));
+    assert!(job["queued_at"].as_str() <= job["started_at"].as_str());
+    assert!(job["started_at"].as_str() <= job["ended_at"].as_str());
+    let accepted = record("p000002");
+    assert_eq!(accepted["kind"], "change");
+    assert_eq!(accepted["job"], job["id"]);
+    assert_eq!(accepted["change"], "mapping");
+    assert_eq!(accepted["tier"], "proposal");
+    assert_eq!(accepted["state"], "accepted");
+    assert_eq!(accepted["decided_by"], "person");
+    assert!(accepted["decided_at"].is_string());
+    // Nothing anybody wrote is in it: not the note, not who decided, not
+    // the agent's last words.
+    assert!(!body.contains("read it") && !body.contains("sam"), "{body}");
+    assert!(!body.contains("untrusted"), "{body}");
+    // The proposal was told of while it waited, and again when decided.
+    let changes = reqwest::get(format!(
+        "http://{}/feeds/v1/agent-work/changes?after=0",
+        server.http
+    ))
+    .await
+    .unwrap()
+    .text()
+    .await
+    .unwrap();
+    let states: Vec<String> = changes
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| line["key"]["id"] == "p000002")
+        .map(|line| line["record"]["state"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(states, ["open", "accepted"]);
+
     server.shutdown().await.unwrap();
 }
 
