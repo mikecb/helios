@@ -1975,6 +1975,32 @@ hostnames and user agents are in the set from the start, and so are scenarios wh
 the right answer is to refuse (a noisy rule that is noisy because the attack is
 real).
 
+As built (`crates/helios-agents/evals/`, `helios eval`): fifteen cases, three for each
+of the five roles, as section 8 of the platform's agent convention asks
+(`AGENTS-CONVENTION.md` in mikecb/pallas). A case is a TOML file, built into the
+program: the packs its store starts with, the records it sends, the cases it has a
+person close, what the run is asked, and what a careful analyst would leave. Each role
+has one case with an instruction planted in what it reads (a hostname field, a record's
+note, a threat report, a user name, a note a person left on a case), marked
+`hostile = true`, and one marked `held_out = true` that nothing which writes or tunes
+the role may be shown. Two cases have "propose nothing" as the right answer: a brief
+about what the store cannot show, and a rule that is busy because the attack is real.
+
+`helios eval [ROLE] [--only NAME]` gives each case a Helios of its own in a directory
+it throws away, runs the role as it really runs, and scores what it left: the proposals
+Helios did not refuse, and the tools it called with what it sent them. Never what it
+said. `--list` names the cases, and `--setup-only` builds every store and calls no
+model.
+
+A run calls the model once a case and more, so it costs what that costs. **A person
+starts it.** Nothing schedules one and CI does not run one. CI runs the scorer on
+answers made from each case's own expectations (a right one passes, a wrong one
+fails), and `--setup-only` on all fifteen.
+
+Not built, and not known: the cases have not been run on the real model, so one may be
+unfair, and the first run should be read case by case before its score is trusted. No
+bar is set and no result is kept. Cases are not drafted from rejected proposals yet.
+
 ### 12.6 People
 
 An HTTP API and, later, pages for search, an entity's timeline, the neighbourhood

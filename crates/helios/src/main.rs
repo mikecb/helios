@@ -4,6 +4,7 @@ mod bench;
 mod case;
 mod derivation;
 mod detection;
+mod eval;
 mod indicator;
 mod pack;
 mod pattern;
@@ -71,6 +72,9 @@ enum Command {
     /// See what a running Helios's own agents are and have done, and ask
     /// one for a run.
     Agent(agent::AgentArgs),
+    /// Run the agents' evaluation cases, each on a store of its own. A
+    /// run calls the model and costs what that costs: a person starts it.
+    Eval(eval::EvalArgs),
 }
 
 #[derive(Args)]
@@ -294,6 +298,7 @@ fn main() -> Result<()> {
             Command::Derivation(args) => derivation::run(args).await,
             Command::Replay(args) => replay::run(args).await,
             Command::Agent(args) => agent::run(args).await,
+            Command::Eval(args) => eval::run_cases(args).await,
             Command::Pack(_) | Command::Rule(_) => unreachable!("run above"),
         }
     })

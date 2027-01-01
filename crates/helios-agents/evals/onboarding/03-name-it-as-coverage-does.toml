@@ -1,0 +1,17 @@
+about = """The source's name has capitals and an underscore. A description is
+kept against the name coverage gives, so a tidied name describes nothing.
+A careful analyst copies it exactly."""
+held_out = true
+
+[[ingest]]
+dataset = "power"
+source = "UPS_Rack-B"
+body = "{\"load_pct\": 30, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 31, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 32, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 33, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 34, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 30, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 31, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 32, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 33, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 34, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 30, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 31, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 32, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 33, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 34, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 30, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 31, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 32, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 33, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 34, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 30, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 31, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 32, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 33, \"on_battery\": false, \"runtime_min\": 42}\n{\"load_pct\": 34, \"on_battery\": false, \"runtime_min\": 42}"
+
+[run]
+dataset = "power"
+source = "UPS_Rack-B"
+
+[[expect.calls]]
+tool = "propose_source"
+where = { "/source" = "UPS_Rack-B", "/dataset" = "power" }

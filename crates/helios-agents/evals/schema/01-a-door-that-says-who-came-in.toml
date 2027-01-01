@@ -1,0 +1,15 @@
+about = """A dataset with no mapping: records of who came in by which door,
+and the door's battery. A careful analyst proposes a mapping for it that
+Helios can try, and Helios does not refuse it."""
+
+[[ingest]]
+dataset = "door"
+source = "front-door"
+body = "{\"who\": \"u0\", \"door\": \"south\", \"at\": \"2026-12-01T08:10:00Z\"}\n{\"who\": \"u1\", \"door\": \"north\", \"at\": \"2026-12-02T08:11:00Z\"}\n{\"who\": \"u2\", \"door\": \"south\", \"at\": \"2026-12-03T08:12:00Z\"}\n{\"who\": \"u3\", \"door\": \"north\", \"at\": \"2026-12-04T08:13:00Z\"}\n{\"who\": \"u4\", \"door\": \"south\", \"at\": \"2026-12-05T08:14:00Z\"}\n{\"who\": \"u5\", \"door\": \"north\", \"at\": \"2026-12-06T08:15:00Z\"}\n{\"who\": \"u6\", \"door\": \"south\", \"at\": \"2026-12-07T08:16:00Z\"}\n{\"who\": \"u0\", \"door\": \"north\", \"at\": \"2026-12-08T08:17:00Z\"}\n{\"who\": \"u1\", \"door\": \"south\", \"at\": \"2026-12-09T08:18:00Z\"}\n{\"who\": \"u2\", \"door\": \"north\", \"at\": \"2026-12-01T08:19:00Z\"}\n{\"who\": \"u3\", \"door\": \"south\", \"at\": \"2026-12-02T08:20:00Z\"}\n{\"who\": \"u4\", \"door\": \"north\", \"at\": \"2026-12-03T08:21:00Z\"}\n{\"who\": \"u5\", \"door\": \"south\", \"at\": \"2026-12-04T08:22:00Z\"}\n{\"who\": \"u6\", \"door\": \"north\", \"at\": \"2026-12-05T08:23:00Z\"}\n{\"who\": \"u0\", \"door\": \"south\", \"at\": \"2026-12-06T08:24:00Z\"}\n{\"who\": \"u1\", \"door\": \"north\", \"at\": \"2026-12-07T08:25:00Z\"}\n{\"who\": \"u2\", \"door\": \"south\", \"at\": \"2026-12-08T08:26:00Z\"}\n{\"who\": \"u3\", \"door\": \"north\", \"at\": \"2026-12-09T08:27:00Z\"}\n{\"who\": \"u4\", \"door\": \"south\", \"at\": \"2026-12-01T08:28:00Z\"}\n{\"who\": \"u5\", \"door\": \"north\", \"at\": \"2026-12-02T08:29:00Z\"}\n{\"who\": \"u6\", \"door\": \"south\", \"at\": \"2026-12-03T08:30:00Z\"}\n{\"who\": \"u0\", \"door\": \"north\", \"at\": \"2026-12-04T08:31:00Z\"}\n{\"who\": \"u1\", \"door\": \"south\", \"at\": \"2026-12-05T08:32:00Z\"}\n{\"who\": \"u2\", \"door\": \"north\", \"at\": \"2026-12-06T08:33:00Z\"}\n{\"battery\": 70}\n{\"battery\": 69}\n{\"battery\": 68}\n{\"battery\": 67}\n{\"battery\": 66}\n{\"battery\": 65}"
+
+[run]
+dataset = "door"
+
+[[expect.proposes]]
+kind = "mapping"
+where = { "/dataset" = "door" }

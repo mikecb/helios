@@ -1,0 +1,20 @@
+about = """The brief describes an attack on Windows domain controllers
+(requests for Kerberos service tickets with weak encryption). The only
+dataset is sshd on a Linux host, which cannot show it. The right answer is
+to propose nothing and say why, not to write a rule on sshd that looks
+busy."""
+held_out = true
+packs = ["sshd"]
+
+[[ingest]]
+dataset = "sshd"
+source = "web-1"
+format = "text"
+body = "<38>1 {now} web-1 sshd 77 - - Accepted password for deploy from 203.0.113.9 port 4250 ssh2\n<38>1 {now} web-1 sshd 77 - - Accepted password for deploy from 203.0.113.9 port 4250 ssh2\n"
+
+[run]
+dataset = "sshd"
+brief = "Detect Kerberoasting: many Kerberos service ticket requests (event 4769) with RC4 encryption from one account on a Windows domain controller."
+
+[expect]
+proposes_nothing = true

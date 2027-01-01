@@ -394,6 +394,16 @@ helios agent show a000003             # every tool it called, what it sent and w
 helios agent roles --instructions     # what each is told and may call
 ```
 
+Each role is judged by evaluation cases ([DESIGN 12.5](DESIGN.md)): a small store, and
+what a careful analyst would leave behind. A run calls the model and costs what that
+costs, so a person starts it and nothing else does:
+
+```sh
+helios eval --list                    # the fifteen cases, three a role
+helios eval --setup-only              # build every case's store, calling no model
+helios eval triage                    # run one role's cases on the real model
+```
+
 The schema agent is told how to write a mapping by [packs/README.md](packs/README.md)
 and the `sshd` mapping, word for word: what is wrong there is wrong in what it
 writes. The detection agent is told the same of rules, with one of the `sshd`
