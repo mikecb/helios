@@ -183,7 +183,7 @@ async fn of_this_node(State(api): State<Api>, request: Request, next: Next) -> R
     ) {
         None
     } else {
-        (!core.decides).then_some(
+        (!core.leads).then_some(
             "this node does not decide: detections, cases, the graph and the rest are \
              at the node that keeps the store (keeps_the_store in its /v1/stats)",
         )
@@ -2257,6 +2257,9 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
     stats["refreshed_tables"] = load(&s.refreshed_tables).into();
     stats["refresh_failures"] = load(&s.refresh_failures).into();
     stats["decides"] = api.core.decides.into();
+    stats["leads"] = api.core.leads.into();
+    stats["detections_on"] = api.core.detections.on().len().into();
+    stats["share"] = api.core.share.to_string().into();
     stats["followed_commits"] = load(&s.followed_commits).into();
     stats["followed_rows"] = load(&s.followed_rows).into();
     stats["follow_failures"] = load(&s.follow_failures).into();

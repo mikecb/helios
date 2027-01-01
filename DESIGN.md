@@ -2466,13 +2466,54 @@ now is what keeps this from being a rewrite.
     begins with each table as it is when it starts. A table made later is
     followed from its first commit.
 
-  What this is not: deciding spread over nodes. Processors and derivers are
-  not partitioned by dataset and entity key; there is one, and it is as big
-  as one machine. Nothing sees it stop, and what it holds that is not in the
-  tables (which detections are on, cases, what the derivations hold, its log)
-  is on its disk, so a node that takes over does not take that over. Who is
-  heard from is each node's own account. All of that wants the keeper's own
-  state in the shared database, and is not built.
+  **Deciding shared, as built** (after step 8). A node that decides can be
+  given a share of the deciding, `i/n`, and then decides whether or not it
+  keeps the store. The keeper, with a share like the others, leads.
+  - *What is divided, and by what.* Derivers are partitioned by entity key and
+    not by dataset: a group of a derivation belongs to the node whose share
+    its key hashes into, whichever dataset and whichever node its events
+    came by. The key is the one the group is held under, after an
+    interaction's ends are named, and the hash is of the key alone, without
+    the derivation's name, so groups of two derivations with one key are at
+    one node and a sequence over both waits for nothing. Rules and indicators
+    need no state: a node runs them over what it takes as it comes, and its
+    commits say it did (`helios.decided` in the snapshot); over a commit that
+    does not say so, each file is one node's by the hash of its name.
+  - *What is not divided.* Every deciding node reads every event: its own
+    from memory, the others' from the files they commit, as the keeper did
+    alone before. So adding a node divides what is held and computed per
+    group, and does not divide the reading. Bindings are held whole by each,
+    because any event may need a name resolved, and written by the leader.
+    A published rate is the leader's whole: its points are one series.
+  - *What one makes and another needs.* It goes by the tables, like
+    everything else between nodes. A deciding node follows the tables of
+    derived datasets that a derivation of its own reads, and takes each row
+    as the telling its columns say it is: open, whole, or ended. The leader
+    follows the tables of edges and of signals, and of published datasets,
+    and gives the others' rows to the graph, its baselines and patterns, the
+    cases and the feeds as it gives its own. A rule over a derived dataset
+    runs where the event is made and never over a followed row.
+  - *One place for what is on.* Detections are turned on, and indicators
+    learned, at the leader. It writes the whole of both as one object beside
+    the tables when either changes, and each other deciding node asks for it
+    when it asks the catalog what moved, by the object's tag, so an unchanged
+    one costs a request and no bytes. Such a node keeps none of it: at start
+    it has nothing on until it has read what is said.
+  - *What it costs.* A signal made away from the leader is part of a case a
+    flush interval later. A derivation that reads another's events held at
+    another node is a commit and a `follow-slack` behind for each such step.
+    The graph, its baselines, patterns, rings, cases, scheduled detections
+    and agents are still one node's, and as big as one machine. Changing `n`
+    moves groups between nodes, and nothing moves what was held for them:
+    each node drops what it held and begins again.
+
+  What this is not: membership. Nobody hands shares out or notices that a
+  node holding one has stopped; what that node held is on its disk, and its
+  share waits for it. Two nodes told the same share are not noticed. What the
+  leader holds that is not in the tables (cases, what its derivations hold,
+  its log) is on its disk, so a node that takes over does not take that over.
+  Who is heard from is each node's own account. All of that wants the nodes'
+  own state in the shared database, and is not built.
 - **Without the siblings.** Helios watching a product's customers, such as an AI API
   for distillation, has no Nomos to join: customers are not inventory. Entities,
   shares, profiles and rings are all Helios's own there, and what is particular to
@@ -2654,9 +2695,11 @@ Licence: MIT, as the siblings.
    PostgreSQL (8.5); the tables' files in S3 (8.1); any number of nodes writing
    one store, each with its own log, and one of them keeping it; roles, with that
    one deciding for what all take (15); and what that carries, measured on one
-   machine (8.4). Not built: deciding spread over nodes, which is what 20 TB a day
-   wants; the keeper's own state in the shared database, so that another can take
-   it over whole; the log on object storage; and the REST catalog.*
+   machine (8.4). Built since: the deciding shared among nodes by the key of
+   what is counted (15), with the graph and the cases still one node's. Not
+   built: anything that hands shares out or sees a node stop; the nodes' own
+   state in the shared database, so that another can take it over whole; the
+   log on object storage; and the REST catalog.*
 9. **Heavier models.** Sequence, embedding and graph models, each against its
    baseline. Threat intelligence backwards. A pack for abuse of an API.
 
@@ -2784,6 +2827,7 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Where a derived event keeps what OCSF has no place for | One object, `helios`, on every class, beside OCSF's own `metadata.uid`, `count`, `start_time`, `end_time` and `duration`. Unregistered and unprefixed until 20.3 is settled (6.6) | 2026-12-31 |
 | What a crash may repeat | A telling, never a count. Derivations' state is written after each commit and the log kept until it is, so an event of a window closed in between is written twice, with one id and revision (6.6) | 2026-12-31 |
 | Regular expressions in rules | Rust's, which take time in proportion to what they read. Lookaround and backreferences are not offered; a rule using them is refused (9.1) | 2026-12-31 |
+| How deciding is divided among nodes | By the key of what is counted, hashed, and for rules over receivers' events by the file. Every deciding node reads every event; the graph and the cases stay with the node that keeps the store; what is on is said by that node in one object beside the tables (15) | 2027-01-01 |
 
 ## 19. Prior art and what was taken from it
 

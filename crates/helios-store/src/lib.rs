@@ -82,6 +82,9 @@ pub const LOG_PROPERTY: &str = "helios.log.";
 /// node whose flush it was.
 pub const COMMIT_PROPERTY: &str = "helios.commit";
 pub const NODE_PROPERTY: &str = "helios.node";
+/// The snapshot property that says whether the node decided on the rows a
+/// commit brought as it took them (DESIGN 15).
+pub const DECIDED_PROPERTY: &str = "helios.decided";
 
 /// The snapshot property that held the last log segment a commit covered,
 /// while a store had one writer. Read still: see [`table::wal_seq`].
@@ -138,6 +141,12 @@ fn node_of(dir: &Path) -> Result<String> {
     Ok(name)
 }
 
+/// Where what is said to every node of a store is kept: beside the tables,
+/// and part of none of them, so that tidying a table leaves it be.
+fn said_at(at: &str, name: &str) -> String {
+    format!("{at}/said/{name}")
+}
+
 pub struct Store {
     catalog: Arc<dyn Catalog>,
     /// The catalog's database and the name its rows are kept under, for the
@@ -148,6 +157,8 @@ pub struct Store {
     node: String,
     /// Whether it is the one that keeps the store.
     keeps: bool,
+    /// Whether it decides on the rows it takes, which its commits say.
+    decides: std::sync::atomic::AtomicBool,
     /// The object storage the tables' files are in, where they are not on
     /// this node's disk.
     remote: Option<files::Remote>,
@@ -333,6 +344,7 @@ impl Store {
             catalog_name,
             node,
             keeps,
+            decides: std::sync::atomic::AtomicBool::new(false),
             remote,
             maintaining: tokio::sync::Mutex::new(()),
             skipped: Arc::default(),
@@ -372,6 +384,35 @@ impl Store {
     /// they can reach them.
     pub fn shared(&self) -> bool {
         self.remote.is_some()
+    }
+
+    /// Says whether this node decides on the rows it takes, for its
+    /// commits to say from now on. A node that follows what this one
+    /// commits goes by it.
+    pub fn deciding(&self, decides: bool) {
+        self.decides
+            .store(decides, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Writes something every node of the store goes by, under a name, in
+    /// place of what was said under it before. Only where the store is
+    /// shared: elsewhere there is nobody to tell, and nothing is written.
+    pub async fn say(&self, name: &str, bytes: Vec<u8>) -> Result<()> {
+        let Some(remote) = &self.remote else {
+            return Ok(());
+        };
+        remote.put(&said_at(&remote.at, name), bytes).await
+    }
+
+    /// What was last said under a name, unless it is what was read before:
+    /// `known` is what came with it then. Returns what is said and what to
+    /// give as `known` the next time; nothing where nothing has changed,
+    /// nothing was ever said, or the store is not shared.
+    pub async fn said(&self, name: &str, known: Option<&str>) -> Result<Option<(Vec<u8>, String)>> {
+        let Some(remote) = &self.remote else {
+            return Ok(None);
+        };
+        remote.get_changed(&said_at(&remote.at, name), known).await
     }
 
     fn of(&self) -> table::Of<'_> {
@@ -874,7 +915,10 @@ impl Store {
             self.catalog.as_ref(),
             &table,
             files,
-            &self.node,
+            (
+                &self.node,
+                self.decides.load(std::sync::atomic::Ordering::Relaxed),
+            ),
             wal_seq,
             &id,
         )

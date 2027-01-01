@@ -333,6 +333,20 @@ impl Derivation {
     /// Adds a batch of one dataset's events to the groups. Returns the
     /// groups that are now to be told of for the first time.
     pub fn take(&self, state: &mut State, dataset: &str, batch: &RecordBatch) -> Vec<Telling> {
+        self.take_share(state, dataset, batch, None)
+    }
+
+    /// The same, at a node that shares the deciding with others (DESIGN
+    /// 15): of the events picked, only those whose group is this node's
+    /// are taken, and the rest are another's to take. An event with no key
+    /// is nobody's group and is counted by every node that sees it.
+    pub fn take_share(
+        &self,
+        state: &mut State,
+        dataset: &str,
+        batch: &RecordBatch,
+        share: Option<helios_types::Share>,
+    ) -> Vec<Telling> {
         let Some((source, input)) = self
             .inputs
             .iter()
@@ -375,6 +389,12 @@ impl Derivation {
                 .into_iter()
                 .filter(|row| steps.iter().any(|step| among(step, *row)))
                 .collect(),
+            _ => rows,
+        };
+        let rows = match share {
+            Some(share) if !share.is_whole() && self.definition.binds.is_none() => {
+                self.of_share(input, batch, rows, share)
+            }
             _ => rows,
         };
         state.counts.picked += rows.len() as u64;
@@ -531,6 +551,57 @@ impl Derivation {
                 .ordered
                 .advance(&self.definition, &mut state.counts, now),
         }
+    }
+
+    /// Of some rows, those whose group is a share's, and those with no
+    /// key. Only the key is read here, so that what is another node's costs
+    /// this one no more than finding that out.
+    fn of_share(
+        &self,
+        input: &Input,
+        batch: &RecordBatch,
+        rows: Vec<u32>,
+        share: helios_types::Share,
+    ) -> Vec<u32> {
+        let of_records: Vec<&str> = input
+            .key
+            .iter()
+            .filter_map(|spot| match spot {
+                Spot::Record(path) => Some(path.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut from_records =
+            read::of_records(batch, &input.raw_column, &of_records, &rows).into_iter();
+        let key: Vec<Vec<Option<String>>> = input
+            .key
+            .iter()
+            .map(|spot| match spot {
+                Spot::Column(path) => read::texts(batch, path, &rows),
+                Spot::Record(_) => from_records.next().unwrap_or_default(),
+                Spot::Rules => vec![None; rows.len()],
+            })
+            .collect();
+        let mut mine = Vec::with_capacity(rows.len() / share.of() as usize + 1);
+        for (at, row) in rows.iter().enumerate() {
+            let parts = key.iter().map(|part| part[at].as_deref());
+            let named = match &self.definition.edge {
+                None => parts
+                    .map(|part| part.map(str::to_string))
+                    .collect::<Option<Vec<_>>>(),
+                Some(edge) => self.ends(edge, parts),
+            };
+            let held = match named {
+                Some(named) => {
+                    share.holds(helios_types::Share::hash(named.iter().map(String::as_str)))
+                }
+                None => true,
+            };
+            if held {
+                mine.push(*row);
+            }
+        }
+        mine
     }
 
     /// The key of an event an interaction takes: the entities at its two

@@ -323,3 +323,157 @@ fn what_is_kept_across_a_restart_goes_on_where_it_was() {
     assert_eq!(at(&whole[0], "count"), Some(7.into()));
     assert_eq!(whole, second);
 }
+
+/// Nodes that share the deciding (DESIGN 15) each see every event and
+/// hold a part of the groups. Together they make what one node makes:
+/// every group once, whichever of them a group falls to, and what one of
+/// them makes reaches what another holds of the level above.
+#[test]
+fn nodes_that_share_the_groups_make_together_what_one_node_makes() {
+    use helios_derive::Made;
+
+    let pack = sshd();
+    let mut all = sources(&pack, &helios_derive::pack::load(&pack).unwrap());
+    all.push(accounts_guessed("0s"));
+    let (compiled, refused) = compile(&all, &mapped(&pack));
+    assert_eq!(refused, []);
+    let dataset = &pack.datasets[0];
+    let mut records = Vec::new();
+    for second in 0..6 {
+        for account in 0..12 {
+            for address in 0..5 {
+                let line = format!(
+                    "<38>Dec 31 08:{account:02}:{second:02} web-{address} sshd[200]: Failed password for user{account} from 203.0.113.{address} port 6000 ssh2"
+                );
+                let mut record = dataset
+                    .record(&helios_map::Sample {
+                        name: String::new(),
+                        record: line.into(),
+                        format: None,
+                        received_at: None,
+                        source: None,
+                        event: serde_json::Value::Null,
+                    })
+                    .unwrap();
+                record.received_at =
+                    helios_parse::parse(record.format, &record.body, record.received_at)
+                        .time
+                        .unwrap();
+                records.push(record);
+            }
+        }
+    }
+    let newest = records.iter().map(|r| r.received_at).max().unwrap();
+    let events = dataset.events(&records).unwrap();
+    let bounds = TimeBounds::default();
+    // Late enough that everything below the hour-long count is over, and
+    // that is not.
+    let sooner = newest + 40 * 60 * 1_000_000;
+
+    let mut whole = Engine::new(compiled.clone());
+    let mut of_whole = whole.take("sshd", &events, bounds);
+    of_whole.extend(whole.close(sooner, bounds));
+    of_whole.extend(whole.close(i64::MAX, bounds));
+
+    let mut nodes: Vec<Engine> = (1..=3)
+        .map(|which| {
+            let mut engine = Engine::new(compiled.clone());
+            engine.sharing(format!("{which}/3").parse().unwrap(), which == 1);
+            engine
+        })
+        .collect();
+    // What each made goes to the others, as they would read it from its
+    // table, until nothing more comes of that.
+    fn pass(nodes: &mut [Engine], mut made: Vec<Vec<Made>>, all: &mut [Vec<Made>]) {
+        let bounds = TimeBounds::default();
+        while made.iter().any(|of| !of.is_empty()) {
+            let mut next: Vec<Vec<Made>> = nodes.iter().map(|_| Vec::new()).collect();
+            for (to, node) in nodes.iter_mut().enumerate() {
+                for (from, of) in made.iter().enumerate() {
+                    if from == to {
+                        continue;
+                    }
+                    for one in of {
+                        next[to].extend(node.take_made(&one.dataset, &one.batch, bounds));
+                    }
+                }
+            }
+            for (at, of) in made.into_iter().enumerate() {
+                all[at].extend(of);
+            }
+            made = next;
+        }
+    }
+    let mut of_nodes: Vec<Vec<Made>> = nodes.iter().map(|_| Vec::new()).collect();
+    let taken = nodes
+        .iter_mut()
+        .map(|node| node.take("sshd", &events, bounds))
+        .collect();
+    pass(&mut nodes, taken, &mut of_nodes);
+    for clock in [sooner, i64::MAX] {
+        let closed = nodes
+            .iter_mut()
+            .map(|node| node.close(clock, bounds))
+            .collect();
+        pass(&mut nodes, closed, &mut of_nodes);
+    }
+
+    let mut datasets: Vec<&str> = of_whole.iter().map(|m| m.dataset.as_str()).collect();
+    datasets.sort();
+    datasets.dedup();
+    assert!(datasets.contains(&"sshd.accounts_guessed"), "{datasets:?}");
+    assert!(datasets.contains(&"sshd.password_guessed"), "{datasets:?}");
+    let sorted = |made: &[&Made], dataset: &str| {
+        let of: Vec<Made> = made
+            .iter()
+            .map(|m| Made {
+                dataset: m.dataset.clone(),
+                batch: m.batch.clone(),
+            })
+            .collect();
+        let mut events: Vec<String> = closed(&of, dataset)
+            .unwrap()
+            .iter()
+            .map(|event| event.to_string())
+            .collect();
+        events.sort();
+        events
+    };
+    for dataset in &datasets {
+        let one = sorted(&of_whole.iter().collect::<Vec<_>>(), dataset);
+        let together = sorted(&of_nodes.iter().flatten().collect::<Vec<_>>(), dataset);
+        assert_eq!(one.len(), together.len(), "{dataset}");
+        assert_eq!(one, together, "{dataset}");
+        assert!(!one.is_empty(), "{dataset}");
+    }
+    // And it was shared: more than one of them made the bursts, each made
+    // fewer than all, and none read fewer events than there were.
+    let bursts: Vec<usize> = of_nodes
+        .iter()
+        .map(|of| sorted(&of.iter().collect::<Vec<_>>(), "sshd.password_guessed").len())
+        .collect();
+    assert!(bursts.iter().filter(|n| **n > 0).count() > 1, "{bursts:?}");
+    assert_eq!(bursts.iter().sum::<usize>(), 60, "{bursts:?}");
+    for node in &nodes {
+        let guessed = node
+            .running()
+            .iter()
+            .find(|r| r.derivation.name == "sshd/password_guessed")
+            .unwrap();
+        assert_eq!(guessed.counts().read, 360);
+        assert!(guessed.counts().picked < 360);
+    }
+
+    // A node that comes back with another share than it held begins its
+    // groups again, and keeps what names mean.
+    let kept = serde_json::to_string(&nodes[1].keep()).unwrap();
+    let mut same = Engine::new(compiled.clone());
+    same.sharing("2/3".parse().unwrap(), false);
+    same.restore(serde_json::from_str(&kept).unwrap());
+    let held = |engine: &Engine| engine.running().iter().map(|r| r.held()).sum::<usize>();
+    assert_eq!(held(&same), held(&nodes[1]));
+    let mut other = Engine::new(compiled.clone());
+    other.sharing("1/2".parse().unwrap(), false);
+    other.restore(serde_json::from_str(&kept).unwrap());
+    assert_eq!(held(&other), 0);
+}

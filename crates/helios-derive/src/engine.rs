@@ -95,6 +95,9 @@ pub struct Snapshot {
     /// What each name means, as the bindings have said.
     #[serde(default)]
     pub bindings: helios_graph::Bindings,
+    /// The share of the groups these are, where it is not all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,7 +106,6 @@ pub struct KeptDerivation {
     pub state: Kept,
 }
 
-#[derive(Default)]
 pub struct Engine {
     /// In the order they are run: by level, then by name.
     running: Vec<Running>,
@@ -113,6 +115,12 @@ pub struct Engine {
     /// What each name means, as the bindings have said: every binding
     /// says into the one, and every interaction asks it.
     bindings: helios_graph::Bindings,
+    /// This node's part of the groups, where several nodes share them.
+    share: helios_types::Share,
+    /// Whether this is the node that says what all the nodes agree on
+    /// alike: the rows of the table of bindings, which every node works
+    /// out, and the published rates, which only this one does.
+    leads: bool,
 }
 
 /// Compiles derivations against the datasets there are to read, each one
@@ -240,6 +248,12 @@ pub fn compile(
     (compiled, refused)
 }
 
+impl Default for Engine {
+    fn default() -> Self {
+        Engine::new(Vec::new())
+    }
+}
+
 impl Engine {
     /// `derivations` in the order [`compile`] gives them.
     pub fn new(derivations: Vec<Arc<Derivation>>) -> Engine {
@@ -260,7 +274,38 @@ impl Engine {
             readers,
             through: None,
             bindings: helios_graph::Bindings::default(),
+            share: helios_types::Share::WHOLE,
+            leads: true,
         }
+    }
+
+    /// Makes this the engine of a node that shares the deciding (DESIGN
+    /// 15): of each derivation's groups it holds its share's, and the rest
+    /// are other nodes'. Two things are not shared out. What names mean is
+    /// learned whole by every node, since any of them may have to ask; the
+    /// node that leads writes it down. And a rate that is published is the
+    /// leading node's whole, since its points are published where they are
+    /// worked out. Before anything is taken or restored.
+    pub fn sharing(&mut self, share: helios_types::Share, leads: bool) {
+        self.share = share;
+        self.leads = leads;
+    }
+
+    pub fn share(&self) -> helios_types::Share {
+        self.share
+    }
+
+    /// Whether a derivation is run here at all, and over which of its
+    /// groups: `None` is all of them.
+    fn part(&self, at: usize) -> Option<Option<helios_types::Share>> {
+        let definition = &self.running[at].derivation.definition;
+        if self.share.is_whole() || definition.binds.is_some() {
+            return Some(None);
+        }
+        if definition.is_rate() && definition.publish {
+            return self.leads.then_some(None);
+        }
+        Some(Some(self.share))
     }
 
     /// What each name means, as the bindings have said.
@@ -330,6 +375,56 @@ impl Engine {
         made
     }
 
+    /// Takes a batch of derived events that another node made and kept,
+    /// for whatever here reads their dataset (DESIGN 15). Each row says
+    /// which telling of its event it is, and is taken as that telling
+    /// would have been had it been made here.
+    pub fn take_made(
+        &mut self,
+        dataset: &str,
+        batch: &RecordBatch,
+        bounds: TimeBounds,
+    ) -> Vec<Made> {
+        let mut made = Vec::new();
+        if !self.readers.contains_key(dataset) {
+            return made;
+        }
+        let rows: Vec<u32> = (0..batch.num_rows() as u32).collect();
+        let path = |name: &str| vec![helios_ocsf::EXTENSION.to_string(), name.to_string()];
+        let open = crate::read::texts(batch, &path("is_open"), &rows);
+        let revision = crate::read::texts(batch, &path("revision"), &rows);
+        let mut parts: [(Told, Vec<u32>); 3] = [
+            (Told::Open, Vec::new()),
+            (Told::Whole, Vec::new()),
+            (Told::Ended, Vec::new()),
+        ];
+        for row in rows {
+            let at = row as usize;
+            let told = revision[at]
+                .as_deref()
+                .and_then(|told| told.parse::<i64>().ok())
+                .unwrap_or(0);
+            let which = match (open[at].as_deref() == Some("true"), told) {
+                (true, _) => 0,
+                (false, 0 | 1) => 1,
+                (false, _) => 2,
+            };
+            parts[which].1.push(row);
+        }
+        let mut queue = Queue::new();
+        for (told, rows) in parts {
+            if rows.is_empty() {
+                continue;
+            }
+            let rows = arrow::array::UInt32Array::from(rows);
+            if let Ok(part) = arrow::compute::take_record_batch(batch, &rows) {
+                queue.push_back((dataset.to_string(), part, Some(told)));
+            }
+        }
+        self.run(&mut queue, bounds, &mut made);
+        made
+    }
+
     /// Closes every window that is over at `now`, by the clock records are
     /// received by. Returns the events that makes.
     pub fn close(&mut self, now: i64, bounds: TimeBounds) -> Vec<Made> {
@@ -376,6 +471,9 @@ impl Engine {
                 continue;
             };
             for at in readers {
+                let Some(share) = self.part(at) else {
+                    continue;
+                };
                 let running = &mut self.running[at];
                 // A derived event is one event however often it is told
                 // of, and is taken once: as it ends, or as it is first
@@ -384,9 +482,10 @@ impl Engine {
                 if told.is_some_and(|told| !told.is_for(takes)) {
                     continue;
                 }
-                let tellings = running
-                    .derivation
-                    .take(&mut running.state, &dataset, &batch);
+                let tellings =
+                    running
+                        .derivation
+                        .take_share(&mut running.state, &dataset, &batch, share);
                 self.bind(at, made);
                 self.tell(at, &tellings, bounds, made, queue);
             }
@@ -420,7 +519,9 @@ impl Engine {
                 ),
             });
         }
-        if changes.is_empty() {
+        // Every node that shares the deciding has learned the same, and
+        // one of them writes it down.
+        if changes.is_empty() || !self.leads {
             return;
         }
         match helios_graph::bindings::batch(&changes) {
@@ -482,6 +583,7 @@ impl Engine {
     pub fn keep(&self) -> Snapshot {
         Snapshot {
             through: self.through,
+            share: (!self.share.is_whole()).then(|| self.share.to_string()),
             bindings: self.bindings.clone(),
             derivations: self
                 .running
@@ -499,9 +601,19 @@ impl Engine {
 
     /// Takes up what was kept. A derivation whose text has changed since
     /// begins again with nothing: what it held was counted another way.
+    ///
+    /// Nor is anything taken up that was held as another share of the
+    /// groups than this node now has: some of it is no longer this node's,
+    /// and what has become this node's is not in it. What names mean is
+    /// kept, being whole at every node.
     pub fn restore(&mut self, mut snapshot: Snapshot) {
         self.through = snapshot.through;
         self.bindings = std::mem::take(&mut snapshot.bindings);
+        let held_as = snapshot.share.take();
+        let now = (!self.share.is_whole()).then(|| self.share.to_string());
+        if held_as != now {
+            return;
+        }
         for running in &mut self.running {
             if let Some(kept) = snapshot.derivations.remove(&running.derivation.name)
                 && kept.version == running.derivation.version

@@ -81,6 +81,8 @@ struct Inner {
 
 pub struct Derivations {
     path: PathBuf,
+    /// This node's part of the groups, and whether it leads (DESIGN 15).
+    sharing: Mutex<(helios_types::Share, bool)>,
     inner: Mutex<Inner>,
     /// The segment the file last written says everything is taken through.
     saved_through: Mutex<Option<u64>>,
@@ -102,6 +104,7 @@ impl Derivations {
         };
         Ok(Derivations {
             path,
+            sharing: Mutex::new((helios_types::Share::WHOLE, true)),
             saved_through: Mutex::new(waiting.as_ref().and_then(|kept| kept.through)),
             inner: Mutex::new(Inner {
                 engine: Engine::default(),
@@ -111,6 +114,12 @@ impl Derivations {
                 waiting,
             }),
         })
+    }
+
+    /// Says which part of the groups is this node's, and whether it leads
+    /// the nodes that share them. Before the derivations are taken up.
+    pub fn sharing(&self, share: helios_types::Share, leads: bool) {
+        *self.sharing.lock().unwrap() = (share, leads);
     }
 
     /// Takes up the derivations of the packs: compiles each against the
@@ -212,6 +221,8 @@ impl Derivations {
         }
 
         let mut engine = Engine::new(running);
+        let (share, leads) = *self.sharing.lock().unwrap();
+        engine.sharing(share, leads);
         let mut inner = self.inner.lock().unwrap();
         match inner.waiting.take() {
             Some(snapshot) => engine.restore(snapshot),
@@ -267,10 +278,14 @@ impl Derivations {
     /// over by `clock`, and records that the segment is taken. All at once,
     /// so that what is held is never part of a segment. Returns what was
     /// made, each batch with its table and in its table's columns.
+    ///
+    /// `elsewhere` are derived events other nodes made and kept, which
+    /// reach whatever here reads their datasets.
     pub fn segment(
         &self,
         seq: u64,
         events: &[(&str, &[RecordBatch])],
+        elsewhere: &[(String, Vec<RecordBatch>)],
         clock: Option<i64>,
         bounds: TimeBounds,
     ) -> Vec<Told> {
@@ -280,6 +295,11 @@ impl Derivations {
         for (dataset, batches) in events {
             for batch in *batches {
                 made.extend(inner.engine.take(dataset, batch, bounds));
+            }
+        }
+        for (dataset, batches) in elsewhere {
+            for batch in batches {
+                made.extend(inner.engine.take_made(dataset, batch, bounds));
             }
         }
         if let Some(clock) = clock {

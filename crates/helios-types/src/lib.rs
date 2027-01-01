@@ -169,3 +169,134 @@ impl TimeBounds {
         }
     }
 }
+
+/// One node's part of the deciding, where several nodes share it (DESIGN
+/// 15): the `index`th of `of` equal parts, counted from nothing.
+///
+/// What is shared is named by a hash: a derivation's group by its key, a
+/// file of events by its name. A node holds what its part of the hashes
+/// names, so every group and every file is one node's and no two nodes'.
+/// Written as people count, `2/3` being the second of three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Share {
+    index: u32,
+    of: u32,
+}
+
+impl Share {
+    /// All of it: the share of a node that shares with nobody.
+    pub const WHOLE: Share = Share { index: 0, of: 1 };
+
+    /// The most parts deciding is split into.
+    pub const MOST: u32 = 64;
+
+    pub fn is_whole(&self) -> bool {
+        self.of == 1
+    }
+
+    /// How many parts there are.
+    pub fn of(&self) -> u32 {
+        self.of
+    }
+
+    /// Whether what a hash names is this node's.
+    pub fn holds(&self, hash: u64) -> bool {
+        hash % self.of as u64 == self.index as u64
+    }
+
+    /// The hash of what some parts name, the same on every node and in
+    /// every version: the parts in order, each ended, so that `ab` and `c`
+    /// are not `a` and `bc`.
+    pub fn hash<'a>(parts: impl IntoIterator<Item = &'a str>) -> u64 {
+        // FNV-1a, then mixed, so that its low bits are as good as its high.
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut take = |byte: u8| {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        for part in parts {
+            part.bytes().for_each(&mut take);
+            take(0x1f);
+        }
+        hash ^= hash >> 33;
+        hash = hash.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        hash ^= hash >> 33;
+        hash = hash.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        hash ^ (hash >> 33)
+    }
+}
+
+impl Default for Share {
+    fn default() -> Self {
+        Share::WHOLE
+    }
+}
+
+impl std::fmt::Display for Share {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.index + 1, self.of)
+    }
+}
+
+impl std::str::FromStr for Share {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let wrong = || {
+            format!(
+                "{text:?} is not a share: it is written 2/3, the second of three, and there \
+                 are at most {} of them",
+                Share::MOST
+            )
+        };
+        let (which, of) = text.trim().split_once('/').ok_or_else(wrong)?;
+        let which: u32 = which.trim().parse().map_err(|_| wrong())?;
+        let of: u32 = of.trim().parse().map_err(|_| wrong())?;
+        if which == 0 || which > of || of > Share::MOST {
+            return Err(wrong());
+        }
+        Ok(Share {
+            index: which - 1,
+            of,
+        })
+    }
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::Share;
+
+    #[test]
+    fn a_share_is_written_as_people_count_and_every_hash_is_one_nodes() {
+        let shares: Vec<Share> = ["1/3", "2/3", " 3 / 3 "]
+            .iter()
+            .map(|text| text.parse().unwrap())
+            .collect();
+        assert_eq!(shares[1].to_string(), "2/3");
+        assert!(!shares[0].is_whole() && Share::WHOLE.is_whole());
+        for wrong in ["", "3", "0/3", "4/3", "a/b", "1/65", "-1/2"] {
+            assert!(wrong.parse::<Share>().is_err(), "{wrong}");
+        }
+        let mut held = [0usize; 3];
+        for n in 0..3000 {
+            let name = format!("user{n}");
+            let hash = Share::hash([name.as_str(), "10.0.0.1"]);
+            let holders: Vec<usize> = (0..3).filter(|at| shares[*at].holds(hash)).collect();
+            assert_eq!(holders.len(), 1);
+            held[holders[0]] += 1;
+            assert!(Share::WHOLE.holds(hash));
+        }
+        // Near enough to thirds that no node is left with nothing to do.
+        assert!(held.iter().all(|n| (800..1200).contains(n)), "{held:?}");
+    }
+
+    #[test]
+    fn a_hash_is_of_the_parts_and_where_they_end_and_never_changes() {
+        assert_ne!(Share::hash(["ab", "c"]), Share::hash(["a", "bc"]));
+        assert_ne!(Share::hash(["a"]), Share::hash(["a", ""]));
+        // Written down: a node that hashed otherwise would take what is
+        // another's and leave what is its own.
+        assert_eq!(Share::hash(["root", "10.0.0.1"]), 0xaaf1_077f_dee7_533a);
+        assert_eq!(Share::hash([]), 0xefd0_1f60_ba99_2926);
+    }
+}

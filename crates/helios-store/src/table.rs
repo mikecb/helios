@@ -37,7 +37,9 @@ use parquet::file::properties::WriterProperties;
 
 use crate::files::{Objects, Remote};
 use crate::recover::{self, Damaged, SteppedBack};
-use crate::{COMMIT_PROPERTY, Kept, LOG_PROPERTY, NODE_PROPERTY, RECORDS, WAL_SEQ_PROPERTY};
+use crate::{
+    COMMIT_PROPERTY, DECIDED_PROPERTY, Kept, LOG_PROPERTY, NODE_PROPERTY, RECORDS, WAL_SEQ_PROPERTY,
+};
 
 const NAMESPACE: &str = "helios";
 /// The catalog's own name, under which its rows are kept.
@@ -516,12 +518,13 @@ pub async fn write_files(
 /// The commit is made on the table as the catalog has it at that moment,
 /// which another node may have moved on: the library looks again and makes
 /// it anew if it lost the race. `id` is put in the snapshot so that the
-/// commit can be known again ([`has_commit`]).
+/// commit can be known again ([`has_commit`]), and `decided` says whether
+/// the node decided on the rows as it took them.
 pub async fn commit(
     catalog: &dyn Catalog,
     table: &Table,
     files: Vec<DataFile>,
-    node: &str,
+    (node, decided): (&str, bool),
     wal_seq: Option<u64>,
     id: &str,
 ) -> Result<Table> {
@@ -535,6 +538,7 @@ pub async fn commit(
             .set_snapshot_properties(HashMap::from([
                 (COMMIT_PROPERTY.to_string(), id.to_string()),
                 (NODE_PROPERTY.to_string(), node.to_string()),
+                (DECIDED_PROPERTY.to_string(), decided.to_string()),
             ]));
         let mut tx = append.apply(tx)?;
         if let Some(seq) = wal_seq {

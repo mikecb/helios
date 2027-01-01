@@ -12,7 +12,7 @@ use iceberg::spec::{Manifest, ManifestStatus, Operation};
 use iceberg::table::Table;
 use serde::{Deserialize, Serialize};
 
-use crate::NODE_PROPERTY;
+use crate::{DECIDED_PROPERTY, NODE_PROPERTY};
 
 /// How far a table has been followed: the commit it was at, and when that
 /// commit was made, by which to go on if the commit has since been expired.
@@ -35,6 +35,9 @@ pub struct Added {
 pub struct Commit {
     /// The node that made it.
     pub node: String,
+    /// Whether that node decided on these rows as it took them: ran the
+    /// rules and the indicators over them. Where it did, nobody does again.
+    pub decided: bool,
     pub files: Vec<Added>,
     /// The table is followed through this once these files are taken.
     pub through: Through,
@@ -117,6 +120,11 @@ pub async fn since(table: &Table, node: &str, through: Through) -> Result<Vec<Co
         }
         commits.push(Commit {
             node: by.clone(),
+            decided: summary
+                .additional_properties
+                .get(DECIDED_PROPERTY)
+                .map(String::as_str)
+                == Some("true"),
             files,
             through: Through {
                 snapshot: snapshot.snapshot_id(),

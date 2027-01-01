@@ -27,6 +27,9 @@ pub struct Told {
     pub table: String,
     /// The node that made the commit.
     pub node: String,
+    /// Whether that node ran the rules over these rows as it took them.
+    #[serde(default)]
+    pub decided: bool,
     pub files: Vec<Added>,
     /// How far the table is followed once this is in the log.
     pub through: Through,
@@ -37,6 +40,7 @@ impl Told {
         Told {
             table: table.to_string(),
             node: commit.node,
+            decided: commit.decided,
             files: commit.files,
             through: commit.through,
         }
@@ -143,17 +147,65 @@ impl crate::process::Core {
     /// Where a node that has not followed this store before begins: at
     /// each table as it is now, at start. What the others committed before
     /// was decided on by whoever decided then, or by nobody.
+    ///
+    /// Where the deciding is shared there is more to follow than events,
+    /// and it begins at start too. What a node makes of derived events
+    /// others made is not made of those from before it read them. And the
+    /// leading node has just read the graph and what signals add up to
+    /// from their tables, whole: it follows both from there, every time
+    /// it starts. So the edges and the signals other nodes kept while it
+    /// was stopped are in the graph and the cases, and were never asked
+    /// about by its baselines and patterns.
     pub fn begin_following(&self) -> Result<()> {
-        if !self.decides || !self.store.shared() || !self.followed.is_new() {
+        if !self.decides || !self.store.shared() {
             return Ok(());
         }
+        let now = |table: &str| self.store.followed_to(table).unwrap_or(FROM_THE_FIRST);
+        let new = self.followed.is_new();
         let routes = self.routes.read().unwrap().clone();
-        for target in &routes.targets {
-            let now = self.store.followed_to(&target.table);
-            self.followed
-                .reached(&target.table, now.unwrap_or(FROM_THE_FIRST));
+        for (table, _) in self.to_follow() {
+            let of_events = routes.targets.iter().any(|t| t.table == table);
+            let read_at_start = table == helios_store::SIGNALS || table == helios_graph::EDGES;
+            let begin = match of_events {
+                true => new,
+                false => read_at_start || self.followed.through(&table).is_none(),
+            };
+            if begin {
+                self.followed.reached(&table, now(&table));
+            }
         }
         self.followed.save()
+    }
+
+    /// The tables this node follows, each with the dataset its rows are
+    /// of: those of events, always; and, where the deciding is shared,
+    /// those of derived events that something here reads or that this
+    /// node publishes, and at the node that leads those of signals and of
+    /// edges.
+    fn to_follow(&self) -> Vec<(String, String)> {
+        let routes = self.routes.read().unwrap().clone();
+        let mut all: Vec<(String, String)> = routes
+            .targets
+            .iter()
+            .map(|target| (target.table.clone(), target.dataset.clone()))
+            .collect();
+        if self.share.is_whole() {
+            return all;
+        }
+        let published = self.derivations.published();
+        for place in self.derivations.places() {
+            let wanted = self.derivations.reads(&place.dataset)
+                || (self.leads && published.contains_key(&place.dataset));
+            if wanted && !all.iter().any(|(table, _)| *table == place.table) {
+                all.push((place.table, place.dataset));
+            }
+        }
+        if self.leads {
+            for table in [helios_store::SIGNALS, helios_graph::EDGES] {
+                all.push((table.to_string(), table.to_string()));
+            }
+        }
+        all
     }
 
     /// Writes into this node's log the commits other nodes have made since
@@ -172,11 +224,10 @@ impl crate::process::Core {
             self.store.written_by_others(),
             std::sync::atomic::Ordering::Relaxed,
         );
-        let routes = self.routes.read().unwrap().clone();
         let mut taken = 0;
         let mut failed = None;
-        for target in &routes.targets {
-            let table = target.table.as_str();
+        for (table, dataset) in self.to_follow() {
+            let table = table.as_str();
             let through = match self.followed.through(table) {
                 Some(through) => through,
                 // A table that has come to be since this node began.
@@ -201,7 +252,7 @@ impl crate::process::Core {
             let mut all = true;
             for commit in commits.into_iter().filter(|c| !c.files.is_empty()) {
                 let told = Told::of(table, commit);
-                let record = told.record(&target.dataset, helios_types::now_micros());
+                let record = told.record(&dataset, helios_types::now_micros());
                 if let Err(e) = ingest.submit(vec![record]).await {
                     failed.get_or_insert(anyhow::anyhow!(
                         "writing a commit to the table {table} into the log: {e:?}"
@@ -257,6 +308,7 @@ mod tests {
         let told = Told {
             table: "sshd".into(),
             node: "another".into(),
+            decided: true,
             files: vec![Added {
                 file: "s3://bucket/sshd/data/a.parquet".into(),
                 rows: 3,
