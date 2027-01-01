@@ -111,6 +111,17 @@ struct Serve {
     /// comes to keep a store, whichever starts first.
     #[arg(long, env = "HELIOS_ROLES", default_value = "ingest,query,decide")]
     roles: helios_server::Roles,
+    /// This node's part of the deciding, where several nodes of one store
+    /// share it: `2/3` is the second of three. Each of them is told a
+    /// different part of the same number, and one of them is the node
+    /// that keeps the store. Each reads what every node takes, holds its
+    /// part of what the derivations count and runs the rules over its
+    /// part of what nodes that do not decide took; the one that keeps
+    /// the store has the graph and the cases, and is where detections
+    /// are turned on. Changing the number begins the derivations' counts
+    /// again. The whole, unless said.
+    #[arg(long, env = "HELIOS_SHARE", default_value = "1/1")]
+    share: helios_server::Share,
     /// Seconds after it happened that an event another node took may reach
     /// the node that decides: the derivations wait this long for it while
     /// other nodes write the store. Unless said, the flush interval and
@@ -294,6 +305,7 @@ async fn serve(args: Serve) -> Result<()> {
     config.files = args.files;
     config.take_over = args.take_over;
     config.roles = args.roles;
+    config.share = args.share;
     config.follow_slack =
         Duration::from_secs(args.follow_slack.unwrap_or(args.flush_interval.max(1) + 30));
     config.packs = args.packs;

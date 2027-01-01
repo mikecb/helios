@@ -2902,6 +2902,270 @@ async fn the_node_that_keeps_a_store_decides_on_what_every_node_takes() {
     b.shutdown().await.unwrap();
 }
 
+/// The packs Helios ships with, and beside sshd's own derivations two of
+/// this test's whose windows close within seconds: bursts of failed
+/// logins to one account from one address, and addresses that made
+/// several such bursts. The second reads what the first makes and groups
+/// it otherwise, so what one node makes of the first another may hold of
+/// the second.
+fn packs_with_quick(dir: &Path) -> std::path::PathBuf {
+    copy_dir(&packs(), dir);
+    std::fs::write(
+        dir.join("sshd/derivations/quick_guessed.yml"),
+        "title: Failed logins to one account from one address\nkind: aggregate\n\
+         dataset: sshd.quick_guessed\nreads: sshd\n\
+         where:\n  failed:\n    class_uid: 3002\n    activity_id: 1\n    status_id: 2\n  condition: failed\n\
+         key:\n  user: user.name\n  address: src_endpoint.ip\nwithin: 1s\nwait: 1s\n\
+         when:\n  count:\n    gte: 3\n\
+         emit: |\n  .class_uid = 3002\n  .activity_id = 1\n  .status_id = 2\n  \
+         .user.name = .record.key.user\n  .src_endpoint.ip = .record.key.address\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("sshd/derivations/quick_accounts.yml"),
+        "title: One address guessed at several accounts\nkind: aggregate\n\
+         dataset: sshd.quick_accounts\nreads: sshd.quick_guessed\n\
+         key:\n  address: src_endpoint.ip\nwithin: 1h\nwait: 0s\n\
+         when:\n  count:\n    gte: 2\n\
+         emit: |\n  .class_uid = 3002\n  .activity_id = 1\n  .src_endpoint.ip = .record.key.address\n",
+    )
+    .unwrap();
+    dir.to_path_buf()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nodes_that_share_the_deciding_make_together_what_one_would() {
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let packs = tempfile::tempdir().unwrap();
+    let mut first = with_packs(dirs[0].path());
+    if first.catalog.is_none() || first.files.is_none() {
+        // A share is a share among the nodes of one store, and a store on
+        // one node's disk has the one.
+        first.share = "1/2".parse().unwrap();
+        let refused = start(first).await.err().unwrap();
+        assert!(format!("{refused:#}").contains("share"), "{refused:#}");
+        return;
+    }
+    // Two that decide, a half each, and one that only takes records.
+    let shared = |at: usize, share: &str, roles: &str| {
+        let mut config = with_shared(dirs[at].path(), dirs[0].path());
+        config.packs = Some(packs_with_quick(packs.path()));
+        config.share = share.parse().unwrap();
+        config.roles = roles.parse().unwrap();
+        config.follow_slack = Duration::ZERO;
+        config.refresh_interval = Duration::from_millis(100);
+        config
+    };
+    let first = shared(0, "1/2", "ingest,query,decide");
+    let second = shared(1, "2/2", "ingest,query,decide");
+    let a = start(first.clone()).await.unwrap();
+    let b = start(second.clone()).await.unwrap();
+    let c = start(shared(2, "1/1", "ingest,query")).await.unwrap();
+    let (to_a, to_b, to_c) = (Client::new(&a), Client::new(&b), Client::new(&c));
+    let (of_a, of_b, of_c) = (to_a.stats().await, to_b.stats().await, to_c.stats().await);
+    let about = |of: &Value| {
+        ["keeps_the_store", "decides", "leads", "share"]
+            .map(|what| of[what].clone())
+            .to_vec()
+    };
+    let is = |keeps: bool, decides: bool, leads: bool, share: &str| -> Vec<Value> {
+        vec![keeps.into(), decides.into(), leads.into(), share.into()]
+    };
+    assert_eq!(about(&of_a), is(true, true, true, "1/2"));
+    assert_eq!(about(&of_b), is(false, true, false, "2/2"));
+    assert_eq!(about(&of_c), is(false, false, false, "1/1"));
+
+    // Detections are turned on at the node that leads, and the other that
+    // decides goes by what was decided there.
+    let (status, said) = to_b.switch("sshd/root_login_accepted", true).await;
+    assert_eq!(status, 409, "{said}");
+    for detection in ["sshd/root_login_accepted", "sshd/many_names_tried"] {
+        let (status, said) = to_a.turn_on(detection).await;
+        assert_eq!(status, 200, "{said}");
+    }
+    for _ in 0..400 {
+        if to_b.stats().await["detections_on"] == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(to_b.stats().await["detections_on"], 2);
+
+    // What a node that decides takes, it decides on as it comes. What
+    // signals add up to is the leading node's to say, once the signal is
+    // committed: here, how many entities it holds signals about.
+    let entities = |n: u64| {
+        let to_a = &to_a;
+        async move {
+            let mut stats = Value::Null;
+            for _ in 0..600 {
+                stats = to_a.stats().await;
+                if stats["cases"]["entities_with_signals"] == n {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("expected signals about {n} entities at the node that leads: {stats}");
+        }
+    };
+    to_b.syslog(&b, &[ROOT_IN]).await;
+    to_b.wait_for_signals(1).await;
+    entities(0).await;
+    b.flush().await.unwrap();
+    // The account, the address and the host.
+    entities(3).await;
+
+    // What the node that does not decide takes is decided on by one of
+    // the two, file by file: each root login once, whichever it falls to.
+    for _ in 0..3 {
+        to_c.syslog(&c, &[ROOT_IN, ACCEPTED]).await;
+        for _ in 0..200 {
+            if to_c.stats().await["processed_records"].as_u64().unwrap() % 2 == 0
+                && to_c.count_in("sshd").await % 2 == 1
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        c.flush().await.unwrap();
+    }
+    // Everything the two have made is committed, and the third answers
+    // for it.
+    let committed = |table: &'static str, n: i64| {
+        let (a, b, to_c) = (&a, &b, &to_c);
+        async move {
+            let mut found = 0;
+            for _ in 0..400 {
+                a.flush().await.unwrap();
+                b.flush().await.unwrap();
+                found = to_c.count_in(table).await;
+                if found == n {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("expected {n} in {table}, found {found}");
+        }
+    };
+    committed("signals", 4).await;
+    entities(3).await;
+
+    // Five names from each of eight addresses, three times each, all to
+    // the node that does not decide. Both of the others read all of it
+    // and each holds its part of the addresses.
+    let now = chrono::Utc::now().format("%b %e %H:%M:%S").to_string();
+    let mut lines = Vec::new();
+    for address in 1..=8 {
+        for user in ["admin", "test", "oracle", "postgres", "ubuntu"] {
+            for _ in 0..3 {
+                lines.push(format!(
+                    "<38>{now} web-1 sshd[814]: Failed password for {user} from 198.51.100.{address} port 4242 ssh2"
+                ));
+            }
+        }
+    }
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    to_c.syslog(&c, &lines).await;
+    for _ in 0..400 {
+        if to_c.count_in("sshd").await == 127 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    c.flush().await.unwrap();
+    // What each has made and not yet committed is its own to answer for.
+    let each = |sql: &'static str| {
+        let (to_a, to_b) = (&to_a, &to_b);
+        async move {
+            let n = |rows: Vec<Value>| rows[0]["n"].as_i64().unwrap();
+            (n(to_a.query(sql).await), n(to_b.query(sql).await))
+        }
+    };
+    let tried = "SELECT count(*) AS n FROM sshd_names_tried";
+    let mut made = (0, 0);
+    for _ in 0..600 {
+        made = each(tried).await;
+        if made.0 + made.1 == 8 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(made.0 + made.1, 8, "{made:?}");
+    assert!(made.0 > 0 && made.1 > 0, "{made:?}");
+    for to in [&to_a, &to_b] {
+        let derived = to.stats().await;
+        assert_eq!(derived["follow_failures"], 0, "{derived}");
+    }
+    // The bursts close within seconds, each at the node that holds it.
+    let closed = "SELECT count(*) AS n FROM sshd_quick_guessed WHERE NOT helios.is_open";
+    let mut bursts = (0, 0);
+    for _ in 0..1500 {
+        bursts = each(closed).await;
+        if bursts.0 + bursts.1 == 40 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(bursts.0 + bursts.1, 40, "{bursts:?}");
+    assert!(bursts.0 > 0 && bursts.1 > 0, "{bursts:?}");
+    // And what reads them is told of each once, whoever made it: every
+    // address guessed at several accounts, and is said to have, once.
+    committed("sshd_quick_accounts", 8).await;
+    let addresses = to_c
+        .query("SELECT count(DISTINCT src_endpoint.ip) AS n FROM sshd_quick_accounts")
+        .await;
+    assert_eq!(addresses[0]["n"], 8);
+    committed("sshd_names_tried", 8).await;
+    // The rule on what was derived ran where it was derived, and the
+    // signals of both are the leading node's to add up: eight addresses
+    // more.
+    committed("signals", 12).await;
+    entities(11).await;
+    let by = to_c
+        .query("SELECT count(*) AS n FROM signals WHERE detection = 'sshd/many_names_tried'")
+        .await;
+    assert_eq!(by[0]["n"], 8);
+
+    // The leading node is cut off and comes back. What the others
+    // committed is in the tables it reads at start, and nothing is there
+    // twice.
+    a.abort();
+    let a = start(first).await.unwrap();
+    let to_a = Client::new(&a);
+    let mut held = Value::Null;
+    for _ in 0..600 {
+        held = to_a.stats().await["cases"]["entities_with_signals"].clone();
+        if held == 11 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(held, 11);
+    to_c.syslog(&c, &[ROOT_IN]).await;
+    for _ in 0..200 {
+        if to_c.count_in("sshd").await == 128 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    c.flush().await.unwrap();
+    for _ in 0..400 {
+        a.flush().await.unwrap();
+        b.flush().await.unwrap();
+        if to_c.count_in("signals").await == 13 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(to_c.count_in("signals").await, 13);
+    for to in [&to_a, &to_b] {
+        assert_eq!(to.stats().await["follow_failures"], 0);
+    }
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+    c.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_node_answers_only_for_the_roles_it_has() {
     let dir = tempfile::tempdir().unwrap();

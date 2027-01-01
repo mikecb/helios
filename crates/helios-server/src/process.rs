@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use arrow::array::RecordBatch;
+use futures::StreamExt;
 use helios_ingest::Segment;
 use helios_map::{Mapper, STACK_BYTES};
 use helios_parse::{Parsed, parse};
@@ -133,10 +134,20 @@ pub struct Core {
     pub flush_now: Notify,
     /// What this node does of all that Helios does.
     pub roles: crate::Roles,
-    /// Whether this node decides: runs the rules, the indicators, the
-    /// derivations and the graph, and has the cases. Of the nodes that
-    /// write a store it is the one that keeps it (DESIGN 15).
+    /// Whether this node decides: runs the rules and the indicators over
+    /// events, and the derivations. The node that keeps a store does, and
+    /// so does any that was given a share of the deciding (DESIGN 15).
     pub decides: bool,
+    /// Whether it leads: is the node that decides and keeps the store.
+    /// The graph, the rings, the patterns, the cases and the feeds are
+    /// its, whoever made the edges and the signals they are of, and
+    /// people turn detections on at it.
+    pub leads: bool,
+    /// This node's part of the deciding: all of it, unless it was given
+    /// a share.
+    pub share: helios_types::Share,
+    /// What was last said or heard of what is on.
+    pub said: crate::said::Said,
     /// How far each table has been followed for what others commit.
     pub followed: crate::follow::Followed,
     /// How long after it happened another node's event may reach this
@@ -304,7 +315,12 @@ impl Core {
         .await;
         match made {
             Ok((mut made, mut found, lines)) => {
-                let edges = edges_among(&made);
+                // The graph is the leading node's. Another that decides
+                // keeps the edges it makes, for that one to read.
+                let edges = match self.leads {
+                    true => edges_among(&made),
+                    false => Vec::new(),
+                };
                 // What the baselines find of the edges, before the graph
                 // has them.
                 for batch in &edges {
@@ -325,9 +341,11 @@ impl Core {
                     for batch in edges.iter().filter(|_| !taken) {
                         self.graph.take(batch);
                     }
-                    self.used(&edges).await;
-                    self.alert(&signals).await;
-                    self.publish(&lines).await;
+                    if self.leads {
+                        self.used(&edges).await;
+                        self.alert(&signals).await;
+                        self.publish(&lines).await;
+                    }
                     self.stats
                         .derived_events
                         .fetch_add(found.derived, Ordering::Relaxed);
@@ -424,8 +442,19 @@ impl Core {
         let oldest = records.iter().map(|r| r.received_at).min();
         let count = records.len() as u64;
 
-        // The events other nodes committed that this segment says to take.
-        let mut theirs: HashMap<usize, Vec<RecordBatch>> = HashMap::new();
+        // What other nodes committed that this segment says to take: the
+        // events of a dataset, each batch with whether this node runs the
+        // rules over it; derived events for what here reads them or
+        // publishes them; and, at the node that leads, signals and edges.
+        enum Theirs {
+            Events(usize, bool),
+            Made,
+            Signals,
+            Edges,
+        }
+        let mut theirs: HashMap<usize, Vec<(RecordBatch, bool)>> = HashMap::new();
+        let mut made_elsewhere: Vec<(String, Vec<RecordBatch>)> = Vec::new();
+        let (mut their_signals, mut their_edges) = (Vec::new(), Vec::new());
         for record in &told {
             let told = match crate::follow::Told::read(record) {
                 Ok(told) => told,
@@ -440,22 +469,80 @@ impl Core {
             if committed.is_some() {
                 self.followed.reached(&told.table, told.through);
             }
-            let Some(at) = routes.targets.iter().position(|t| t.table == told.table) else {
-                continue;
+            let what = if let Some(at) = routes.targets.iter().position(|t| t.table == told.table) {
+                // The rules are run over a file by one node: the one
+                // that took its events, if it decides, and otherwise
+                // the one whose share the file's name falls in.
+                let dataset = &routes.targets[at].dataset;
+                let judged = !skip_signals
+                    && !told.decided
+                    && (!indicators.is_empty() || running.set(dataset).is_some());
+                if !judged && !read[at] {
+                    continue;
+                }
+                Theirs::Events(at, judged)
+            } else if told.table == SIGNALS {
+                // What signals add up to was read from the table at
+                // start, with these in it, where the log gives them again.
+                if !self.leads || committed.is_some() {
+                    continue;
+                }
+                Theirs::Signals
+            } else if told.table == helios_graph::EDGES {
+                // And so was the graph.
+                if !self.leads || committed.is_some() {
+                    continue;
+                }
+                Theirs::Edges
+            } else {
+                let wanted = (!skip_derived && derive.reads(&record.dataset))
+                    || (self.leads && published.contains_key(&record.dataset));
+                if !wanted {
+                    continue;
+                }
+                Theirs::Made
             };
-            let dataset = &routes.targets[at].dataset;
-            let judged =
-                !skip_signals && (!indicators.is_empty() || running.set(dataset).is_some());
-            if !judged && !read[at] {
-                continue;
+            // Which of its files are wanted here, and of those of events
+            // whether the rules over them fall to this node.
+            let wanted: Vec<(&helios_store::follow::Added, bool)> = told
+                .files
+                .iter()
+                .filter_map(|file| match what {
+                    Theirs::Events(at, judged) => {
+                        let judge = judged
+                            && self
+                                .share
+                                .holds(helios_types::Share::hash([file.file.as_str()]));
+                        (judge || read[at]).then_some((file, judge))
+                    }
+                    _ => Some((file, false)),
+                })
+                .collect();
+            // Read several at a time: most of the wait is for the storage.
+            let mut reading = Vec::with_capacity(wanted.len());
+            for (file, _) in &wanted {
+                reading.push(self.store.rows_of(&told.table, &file.file));
             }
-            for file in &told.files {
-                match self.store.rows_of(&told.table, &file.file).await {
+            let rows: Vec<_> = futures::stream::iter(reading)
+                .buffered(FOLLOWED_AT_ONCE)
+                .collect()
+                .await;
+            let mut made = Vec::new();
+            for ((file, judge), rows) in wanted.into_iter().zip(rows) {
+                match rows {
                     Ok(rows) => {
                         self.stats
                             .followed_rows
                             .fetch_add(file.rows, Ordering::Relaxed);
-                        theirs.entry(at).or_default().extend(rows);
+                        match what {
+                            Theirs::Events(at, _) => theirs
+                                .entry(at)
+                                .or_default()
+                                .extend(rows.into_iter().map(|batch| (batch, judge))),
+                            Theirs::Made => made.extend(rows),
+                            Theirs::Signals => their_signals.extend(rows),
+                            Theirs::Edges => their_edges.extend(rows),
+                        }
                     }
                     // Long after, it may be gone: merged into another file
                     // and removed.
@@ -470,8 +557,12 @@ impl Core {
                     }
                 }
             }
+            if !made.is_empty() {
+                made_elsewhere.push((record.dataset.clone(), made));
+            }
             self.stats.followed_commits.fetch_add(1, Ordering::Relaxed);
         }
+        let leads = self.leads;
 
         let (mut batches, errors, heard, mut found, lines) = tokio::task::spawn_blocking(move || -> Result<_> {
             let parsed = parse_all(&routes, records);
@@ -522,10 +613,19 @@ impl Core {
                         .with_context(|| format!("mapping the dataset {}", target.dataset))?
                 };
                 // Decided on alike: the events this node made and those
-                // another did. Only its own are kept by it.
-                let made: Vec<RecordBatch> = mine.iter().chain(&theirs).cloned().collect();
+                // another did, where the rules over them fall to this
+                // one. Only its own are kept by it.
+                let judged: Vec<&RecordBatch> = mine
+                    .iter()
+                    .chain(theirs.iter().filter(|(_, judge)| *judge).map(|(b, _)| b))
+                    .collect();
+                let made: Vec<RecordBatch> = mine
+                    .iter()
+                    .chain(theirs.iter().map(|(batch, _)| batch))
+                    .cloned()
+                    .collect();
                 if !skip_signals && let Some(set) = running.set(&target.dataset) {
-                    for events in &made {
+                    for events in &judged {
                         // Signals that cannot be made must not stop the
                         // events they are about from being kept.
                         match set.signals(events, &signals_schema, now) {
@@ -552,7 +652,7 @@ impl Core {
                         target.mapping.schema(),
                         target.schema.fields(),
                     );
-                    for events in &made {
+                    for events in &judged {
                         let signals = indicators
                             .signals(events, &target.dataset, &places, now)
                             .map_err(|why| anyhow!(why))
@@ -601,7 +701,7 @@ impl Core {
                     .iter()
                     .map(|(dataset, batches)| (dataset.as_str(), batches.as_slice()))
                     .collect();
-                for told in derive.segment(seq, &events, newest, bounds) {
+                for told in derive.segment(seq, &events, &made_elsewhere, newest, bounds) {
                     publish_events(&published, &told, &mut lines);
                     // A rule on what a derivation makes is asked of each
                     // telling of it, as it is made.
@@ -629,12 +729,36 @@ impl Core {
                 }
                 lines.extend(derive.series());
             }
+            // What other nodes made of what is published, the leading
+            // node publishes: the feeds are read at it.
+            if leads {
+                for (dataset, made) in &made_elsewhere {
+                    let Some(by) = published.get(dataset) else {
+                        continue;
+                    };
+                    for batch in made {
+                        match crate::feeds::event_lines(batch, by) {
+                            Ok(made) => lines.extend(made),
+                            Err(e) => tracing::error!(
+                                dataset,
+                                "derived events another node made could not be made lines of the events feed: {e:#}"
+                            ),
+                        }
+                    }
+                }
+            }
             Ok((batches, errors, heard, found, lines))
         })
         .await?
         .with_context(|| format!("building rows from log segment {seq}"))?;
-        let edges = edges_among(&batches);
-        if !skip_signals {
+        // The graph is the leading node's: the edges it made itself, which
+        // it is about to keep, and those other nodes made and kept.
+        let mut edges = match self.leads {
+            true => edges_among(&batches),
+            false => Vec::new(),
+        };
+        edges.extend(their_edges);
+        if !skip_signals && self.leads {
             for batch in &edges {
                 if let Some(signals) = self.graph.judge(batch, &judged_schema, now) {
                     found.signals += signals.num_rows() as u64;
@@ -646,20 +770,25 @@ impl Core {
                 }
             }
         }
-        let taken =
-            !skip_signals && self.judge_patterns(&edges, &judged_schema, &mut batches, &mut found);
+        let taken = !skip_signals
+            && self.leads
+            && self.judge_patterns(&edges, &judged_schema, &mut batches, &mut found);
         let rows = batches.iter().map(|(_, b)| b.num_rows()).sum();
-        let signals = signals_among(&batches);
+        let mut signals = signals_among(&batches);
+        signals.extend(their_signals);
         self.store.append(Some(seq), batches)?;
         for batch in edges.iter().filter(|_| !taken) {
             self.graph.take(batch);
         }
-        self.used(&edges).await;
-        self.alert(&signals).await;
-        // While the gate is held, so before what the derivations hold can
-        // be written down: what is lost here by a crash is told of again
-        // from the log, and what is told of twice is published once.
-        self.publish(&lines).await;
+        if self.leads {
+            self.used(&edges).await;
+            self.alert(&signals).await;
+            // While the gate is held, so before what the derivations hold
+            // can be written down: what is lost here by a crash is told of
+            // again from the log, and what is told of twice is published
+            // once.
+            self.publish(&lines).await;
+        }
         // A segment replayed after a crash may have been counted before it.
         if committed.is_none() || self.coverage.through() < Some(seq) {
             self.coverage.hear(seq, heard);
@@ -763,6 +892,18 @@ impl Core {
         }
     }
 
+    /// Says what is on to the nodes that share the deciding, or hears it
+    /// said, whichever this node does. A failure is said and tried again
+    /// at the next look: until then a node goes by what it last heard.
+    pub async fn agree(&self) {
+        if let Err(e) = self.say_what_is_on().await {
+            tracing::warn!("{e:#}");
+        }
+        if let Err(e) = self.hear_what_is_on().await {
+            tracing::warn!("{e:#}");
+        }
+    }
+
     /// Does so now and then, until told to stop; and takes what they
     /// have committed, where this node decides for them.
     pub async fn refresh_periodically(
@@ -779,9 +920,11 @@ impl Core {
                 _ = tick.tick() => {}
                 _ = stop.changed() => return,
             }
-            if self.refresh().await.is_ok()
-                && let Err(e) = self.follow(&ingest).await
-            {
+            if self.refresh().await.is_err() {
+                continue;
+            }
+            self.agree().await;
+            if let Err(e) = self.follow(&ingest).await {
                 tracing::warn!("what other nodes committed could not all be taken: {e:#}");
             }
         }
@@ -1359,6 +1502,9 @@ impl Core {
 
 /// How often, with no segment to take, the derivations' windows are looked
 /// at for any that are over.
+/// How many of the files other nodes committed are read at a time.
+const FOLLOWED_AT_ONCE: usize = 8;
+
 const IDLE_LOOK: Duration = Duration::from_secs(1);
 /// How far behind the clock that look is, so that a record received is in
 /// a segment taken before the clock is believed past it.

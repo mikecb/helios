@@ -52,6 +52,8 @@ pub struct Indicators {
     held: RwLock<Arc<indicator::Indicators>>,
     /// How many signals they have made since start.
     pub named: AtomicU64,
+    /// How often they have changed since start.
+    changes: AtomicU64,
 }
 
 impl Indicators {
@@ -117,6 +119,7 @@ impl Indicators {
             all: RwLock::new(all),
             held: RwLock::new(held),
             named: AtomicU64::new(0),
+            changes: AtomicU64::new(0),
         })
     }
 
@@ -238,6 +241,25 @@ impl Indicators {
         let held = Arc::new(indicator::Indicators::new(all.values().cloned().collect()));
         *self.all.write().unwrap() = all;
         *self.held.write().unwrap() = held;
+        self.changes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How often they have changed since start.
+    pub fn changes(&self) -> u64 {
+        self.changes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Every one of them.
+    pub fn all(&self) -> Vec<Indicator> {
+        self.all.read().unwrap().values().cloned().collect()
+    }
+
+    /// Goes by these and no others from now on, and keeps none of them:
+    /// for a node that is told what is held bad by the node that learns
+    /// of it (DESIGN 15), and is told again whenever it starts.
+    pub fn given(&self, all: Vec<Indicator>) {
+        self.swap(all.into_iter().map(|one| (key(&one), one)).collect());
     }
 
     /// The indicators that mark a value, whenever they were held: for an

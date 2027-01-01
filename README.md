@@ -584,9 +584,9 @@ What a node has taken is queried there at once. What another node has taken is
 queried there once that node has committed it, which is about once a minute,
 and this one has asked the catalog what is new, which is every five seconds.
 
-**One node keeps the store and decides for all of them.** It is the first to
-open the store, and `/v1/stats` says of each node whether it is the one
-(`keeps_the_store`, `decides`). It expires snapshots, removes files nothing
+**One node keeps the store and, unless the deciding is shared, decides for
+all of them.** It is the first to open the store, and `/v1/stats` says of each
+node whether it is the one (`keeps_the_store`, `decides`, `leads`). It expires snapshots, removes files nothing
 refers to and merges small files. And the detections, the indicators, the
 derivations, the graph and the cases are its. The other nodes make events of
 the records they take and commit them; the keeper reads each commit of theirs
@@ -605,7 +605,65 @@ other nodes answer 409 and say so: they are asked for records and queries.
 | `ingest` | Takes records only. |
 | `query` | Answers queries only, and listens for no records. |
 
-What to know about it:
+**The deciding can be shared among several nodes.** Give each node that is to
+decide a part of it with `--share` (or `HELIOS_SHARE`), the same number of
+parts to all of them and a different part to each, the keeper among them:
+
+```bash
+helios serve --data-dir /var/lib/helios --share 1/3
+```
+
+A node with a share decides whether or not it keeps the store (`decides` and
+`share` in `/v1/stats`). What is shared, and what is not:
+
+| | Where it is done |
+|---|---|
+| Rules and indicators over events a deciding node took | That node, as they come. |
+| Rules and indicators over events a node that does not decide took | One deciding node for each file that node commits, by the file's name. |
+| Derivations: counts, sequences, sessions, what is new, edges | Every deciding node reads every event, its own as they come and the others' from the tables, and holds its part of the groups, by each group's key. A group is held by one node, whoever took its events. |
+| A derivation that reads what another makes | The node that holds the group reads what the other nodes made from their tables, a commit later. |
+| Rules over derived events | The node that made the event, as it makes it. |
+| What names mean (bindings) | Every deciding node holds all of it; the keeper writes it down. |
+| Rates published in the `series` feed | The keeper, whole. |
+| The graph, its baselines, patterns and rings; alerts and cases; scheduled detections; the feeds; Helios's agents | The keeper, which reads the edges and the signals the other nodes commit. It leads (`leads` in `/v1/stats`). |
+| Turning detections on and off, indicators, everything else asked over the API | The keeper. It writes what is on beside the tables (`said/on.json`) and the others go by it within five seconds. |
+
+What to know about sharing it:
+
+- **Every deciding node reads everything.** A share divides what is held and
+  counted, and the rules over what receivers took. It does not divide the
+  reading: each deciding node fetches and decodes every file the others
+  commit. What that comes to is under [Measured so far](#measured-so-far).
+- **What a deciding node other than the keeper finds reaches the cases once it
+  has committed it**, up to its flush interval later, because the keeper adds
+  signals up from the table. The signal itself is made as quickly as on one
+  node, and is queried at the node that made it at once.
+- **A derivation over what another derivation makes is a commit behind** where
+  the two groups are held by different nodes, and a further `--follow-slack`
+  behind the clock for each such step. Groups with the same key are held by
+  the same node and wait for nothing.
+- **Tell every node the same number of parts, and each a different part.** A
+  node told another number than the keeper says so in its log and counts it
+  in `follow_failures`; between them some groups are then held twice and some
+  by nobody. Two nodes told the same part are not noticed: each makes the same
+  events, and they are there twice.
+- **Changing the number of parts begins the counts again.** What a node held
+  for its old part is not what it holds for the new one, and is dropped when
+  it starts with another share. Bindings are kept. Change it on all of them
+  together, stopped.
+- **While the keeper is stopped the others go on deciding** their part of the
+  rules and the derivations, by what was on when they last heard. Nothing is
+  added up into cases, the graph takes nothing and no detection can be turned
+  on or off until it is back. It then reads the signals and the edges from the
+  tables, so none is lost; the edges committed meanwhile are in the graph and
+  were never asked of its baselines and patterns.
+- **A deciding node that starts before it can read what is on decides with
+  nothing on** until it can. It keeps none of it on its own disk.
+- **`/v1/derivations` is the keeper's and shows the keeper's part**: the groups
+  it holds and the events it read. Each node's own counters are in its
+  `/v1/stats`.
+
+What to know about more than one node, shared or not:
 
 - **The keeper decides on another node's events once that node has committed
   them**, which is up to its flush interval (a minute) and five seconds after
@@ -1921,11 +1979,13 @@ the changes after it. What to know about it:
 
 ### What it does not do yet
 
-- More than one node can take records into a store and answer queries of it,
-  with the catalog in PostgreSQL and the tables' files in S3, but one node
-  decides for them all, and its cases, what its derivations hold and its log
-  are on its own disk. Deciding is not spread over nodes, nothing notices
-  that node stopping, and what it has decided does not move with the store.
+- More than one node can take records into a store, answer queries of it and
+  share the deciding, with the catalog in PostgreSQL and the tables' files in
+  S3. But the graph, the cases and the feeds are one node's, every deciding
+  node reads every event, and each node's log, what its derivations hold and
+  the keeper's cases are on its own disk. Nothing notices a node stopping,
+  nothing moves a stopped node's share to another, and what the keeper has
+  decided does not move with the store.
 - A replay is of one detection, takes ten minutes at most, and is not kept
   beyond its counts. A rule on a derived dataset replays over the events
   that were derived, and not over what the derivation would make now.

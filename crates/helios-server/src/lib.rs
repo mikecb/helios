@@ -15,6 +15,9 @@ pub mod derive;
 pub mod detect;
 pub mod feeds;
 mod follow;
+mod said;
+
+pub use helios_types::Share;
 pub mod graph;
 pub mod indicators;
 mod mcp;
@@ -69,6 +72,10 @@ pub struct Config {
     pub take_over: Option<String>,
     /// What this node does of all that Helios does.
     pub roles: Roles,
+    /// This node's part of the deciding, where several nodes of a store
+    /// share it: all of it unless told. Every node that decides is told
+    /// a different part of the same number of parts.
+    pub share: helios_types::Share,
     /// How long after it happened an event another node took may reach
     /// this one: as long as that node may hold it before committing, and
     /// a little. The derivations wait this long for it, while other nodes
@@ -182,6 +189,7 @@ impl Config {
             files: None,
             take_over: None,
             roles: Roles::default(),
+            share: helios_types::Share::WHOLE,
             follow_slack: Duration::from_secs(90),
             packs: None,
             trier: None,
@@ -226,9 +234,11 @@ pub struct Roles {
     pub ingest: bool,
     /// Answers queries.
     pub query: bool,
-    /// Decides, if it is the node that keeps the store: runs the rules,
-    /// the indicators, the derivations and the graph, and has the cases.
-    /// A node without this never comes to keep a store others write.
+    /// Decides: runs the rules, the indicators and the derivations, if it
+    /// is the node that keeps the store or was given a share of the
+    /// deciding; and the one that keeps the store has the graph and the
+    /// cases. A node without this never comes to keep a store others
+    /// write.
     pub decide: bool,
 }
 
@@ -294,6 +304,13 @@ pub struct Running {
 /// Opens the data directory, replays whatever the log holds that the table
 /// does not, and starts listening.
 pub async fn start(mut config: Config) -> Result<Running> {
+    if !config.share.is_whole() && !config.roles.decide {
+        bail!(
+            "a share of the deciding ({}) is for a node that decides, and this one's roles \
+             do not say it does",
+            config.share
+        );
+    }
     if !config.roles.ingest {
         config.syslog_udp = None;
         config.syslog_tcp = None;
@@ -339,12 +356,24 @@ pub async fn start(mut config: Config) -> Result<Running> {
         .await
         .context("opening the store")?,
     );
-    // Of the nodes that write a store, the one that keeps it decides.
-    let decides = config.roles.decide && store.keeps();
+    // Of the nodes that write a store, the one that keeps it decides, and
+    // so does any that was given a share of the deciding. The one that
+    // does both leads.
+    let share = config.share;
+    if !share.is_whole() && !store.shared() {
+        bail!(
+            "a share of the deciding ({share}) is a share among the nodes of one store, and              this store's files are on this node's disk, where no other node can reach them"
+        );
+    }
+    let leads = config.roles.decide && store.keeps();
+    let decides = config.roles.decide && (store.keeps() || !share.is_whole());
+    store.deciding(decides);
     tracing::info!(
         node = store.node(),
         keeps = store.keeps(),
         decides,
+        leads,
+        share = %share,
         catalog = store.catalog(),
         files = store.files().unwrap_or("the data directory"),
         "the store"
@@ -409,6 +438,7 @@ pub async fn start(mut config: Config) -> Result<Running> {
     // The derivations that read the tables there are, each with what it
     // held when Helios stopped: the log is replayed into that.
     let derivations = Arc::new(derive::Derivations::open(&config.data_dir)?);
+    derivations.sharing(share, leads);
     derivations.take_up(&store, &derived, &routes).await?;
     // Rules after them: a rule may be for what a derivation makes.
     detections.take_up(&rules, &attacks, &routes, &derivations.places());
@@ -440,6 +470,9 @@ pub async fn start(mut config: Config) -> Result<Running> {
         flush_now: Notify::new(),
         roles: config.roles,
         decides,
+        leads,
+        share,
+        said: said::Said::default(),
         followed: follow::Followed::open(&config.data_dir)?,
         follow_slack: config.follow_slack.as_micros() as i64,
         others: std::sync::atomic::AtomicBool::new(false),
@@ -480,6 +513,15 @@ pub async fn start(mut config: Config) -> Result<Running> {
         tracing::error!("cases could not be published in the feeds: {e:#}");
     }
     tracing::info!(signals, "the signals that still count were read");
+    // A node that decides a share goes by what was decided at the node
+    // that leads, and by nothing it holds itself; and that one says it.
+    // Before the log is given again, so that what it holds is decided on
+    // as what comes after it will be.
+    if decides && !leads {
+        core.detections.decided_elsewhere(&Default::default());
+        core.indicators.given(Vec::new());
+    }
+    core.agree().await;
     let next_seq = core
         .recover()
         .await
@@ -553,13 +595,13 @@ pub async fn start(mut config: Config) -> Result<Running> {
             stopped.clone(),
         )));
     }
-    if decides && !config.rings_interval.is_zero() {
+    if leads && !config.rings_interval.is_zero() {
         listeners.push(tokio::spawn(
             core.clone()
                 .find_rings_periodically(config.rings_interval, stopped.clone()),
         ));
     }
-    if decides && !config.slow_interval.is_zero() {
+    if leads && !config.slow_interval.is_zero() {
         listeners.push(tokio::spawn(
             core.clone()
                 .run_scheduled_periodically(config.slow_interval, stopped.clone()),
@@ -595,7 +637,7 @@ pub async fn start(mut config: Config) -> Result<Running> {
     );
     if let Some(agents) = agents
         && let Some(every) = agents.settings().every
-        && decides
+        && leads
     {
         listeners.push(tokio::spawn(agents.look_periodically(
             api.clone(),
@@ -746,6 +788,7 @@ impl Running {
     /// they have committed if this node decides for them.
     pub async fn refresh(&self) -> Result<usize> {
         let moved = self.core.refresh().await?;
+        self.core.agree().await;
         self.core.follow(&self.ingest).await?;
         Ok(moved)
     }

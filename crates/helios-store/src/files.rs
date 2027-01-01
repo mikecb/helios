@@ -138,6 +138,49 @@ impl Remote {
             .collect())
     }
 
+    /// Writes an object whole, in place of whatever was there.
+    pub async fn put(&self, location: &str, bytes: Vec<u8>) -> Result<()> {
+        let path = self.path(location).map_err(anyhow::Error::from)?;
+        self.client
+            .put(&path, bytes.into())
+            .await
+            .with_context(|| format!("writing {location}"))?;
+        Ok(())
+    }
+
+    /// Reads an object, unless it is still the one read before: `known`
+    /// is what was said of it then. Returns its bytes and what to say the
+    /// next time, or nothing where it has not changed or is not there.
+    pub async fn get_changed(
+        &self,
+        location: &str,
+        known: Option<&str>,
+    ) -> Result<Option<(Vec<u8>, String)>> {
+        let path = self.path(location).map_err(anyhow::Error::from)?;
+        let options = object_store::GetOptions {
+            if_none_match: known.map(str::to_string),
+            ..Default::default()
+        };
+        let found = match self.client.get_opts(&path, options).await {
+            Ok(found) => found,
+            Err(object_store::Error::NotFound { .. } | object_store::Error::NotModified { .. }) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e).with_context(|| format!("reading {location}")),
+        };
+        let tag = found.meta.e_tag.clone().unwrap_or_default();
+        // A storage that does not say when an object is the same says it
+        // every time, and it is read every time.
+        if known.is_some_and(|known| !tag.is_empty() && known == tag) {
+            return Ok(None);
+        }
+        let bytes = found
+            .bytes()
+            .await
+            .with_context(|| format!("reading {location}"))?;
+        Ok(Some((bytes.to_vec(), tag)))
+    }
+
     /// Removes an object. One that is not there was removed already.
     pub async fn remove(&self, location: &str) -> Result<()> {
         let path = self.path(location).map_err(anyhow::Error::from)?;

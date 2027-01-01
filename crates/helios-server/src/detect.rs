@@ -514,6 +514,53 @@ impl Detections {
             .ok_or(Refused::Unknown)
     }
 
+    /// The detections that are on, each at the version it was turned on.
+    pub fn on(&self) -> BTreeMap<String, String> {
+        let state = self.state.lock().unwrap();
+        state
+            .decided
+            .iter()
+            .filter_map(|(id, decided)| Some((id.clone(), decided.enabled.clone()?)))
+            .collect()
+    }
+
+    /// Goes by what was decided at another node, and by nothing decided
+    /// here: for a node that decides a share of what is taken and is not
+    /// the one people turn detections on at (DESIGN 15). Nothing of it is
+    /// kept here; it is said again whenever this node starts. A detection
+    /// that is on there at another version than this node's pack has it
+    /// does not run here, and that is said.
+    pub fn decided_elsewhere(&self, on: &BTreeMap<String, String>) {
+        let mut state = self.state.lock().unwrap();
+        state.decided = on
+            .iter()
+            .map(|(id, version)| {
+                let decided = Decided {
+                    enabled: Some(version.clone()),
+                    by: "the node that keeps the store".to_string(),
+                    note: String::new(),
+                    at: 0,
+                };
+                (id.clone(), decided)
+            })
+            .collect();
+        for (id, version) in on {
+            match state.known.iter().find(|one| one.detection.id == *id) {
+                Some(one) if one.detection.version == *version => {}
+                Some(_) => tracing::warn!(
+                    detection = id,
+                    "this detection is on at the node that keeps the store as another version                      than this node's packs have it, and does not run here: the packs differ"
+                ),
+                None => tracing::warn!(
+                    detection = id,
+                    "this detection is on at the node that keeps the store and this node's                      packs do not have it: the packs differ"
+                ),
+            }
+        }
+        let running = compile(&state.known, &state.decided, &state.places);
+        *self.running.write().unwrap() = Arc::new(running);
+    }
+
     /// A detection as it now is, with its rule, to be replayed.
     pub fn rule(&self, id: &str) -> Option<(Arc<Detection>, helios_detect::Rule)> {
         let state = self.state.lock().unwrap();
