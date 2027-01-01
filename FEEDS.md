@@ -20,9 +20,10 @@ whatever another system wants changed in Helios is asked of a person, in Helios.
 | `detections` | Case that is open | Horae, as signals; Nomos, as items beside findings |
 | `referrals` | Case Helios asks about | Horae, as a question to weigh |
 | `usage` | Account, what it did, and what to | Nomos, as what a grant was used for and when last |
+| `requests` | Thing a case asks to have contained | Nomos, as something to do; a product's control plane, for its own accounts |
 
 DESIGN 13.2 names three more: `interactions`, `coverage` and `counts`. None is
-served yet: asking for one is a 404 that names the five there are.
+served yet: asking for one is a 404 that names the six there are.
 
 ## The endpoints
 
@@ -71,14 +72,15 @@ curl -H "Authorization: Bearer $HELIOS_TOKEN" http://127.0.0.1:8760/feeds/v1/eve
   have is `null`.
 - **Upsert and retire.** A record's newer line replaces its older one. A line
   whose `op` is `retire` says the record is over, and carries it as it last
-  was: a reader that held it lets it go. `detections` and `referrals` retire.
+  was: a reader that held it lets it go. `detections`, `referrals` and
+  `requests` retire.
   A retired record stays in the snapshot, as its retire line, for the thirty
   days below.
 - **What is over leaves the snapshot after thirty days.** Events and hours do
   not change once they are over, so, as Nomos does for its
   `inventory-changes`, a record of `events` or `series` whose newest line is
   over thirty days old has left the snapshot, and so has a retire line that
-  old. A record of `detections`, `referrals` or `usage` that has not been
+  old. A record of `detections`, `referrals`, `usage` or `requests` that has not been
   retired says what is still so, and stays however old its line is. The
   changes keep every line for ever.
 - **Version.** `v` is 1. Fields may be added; none is repurposed or removed
@@ -166,7 +168,8 @@ One record for each case that is open (README, "Alerts and cases").
             "systems": [],
             "detections": ["sshd/password_guessed_then_login", "sshd/root_login_accepted"],
             "techniques": ["T1078", "T1110.001"],
-            "severity_id": 4, "severity": "High"}}
+            "severity_id": 4, "severity": "High",
+            "requests": [{"request": 4, "action": "suspend", "target": "user:root"}]}}
 ```
 
 | Field | |
@@ -175,9 +178,10 @@ One record for each case that is open (README, "Alerts and cases").
 | `systems` | The Nomos systems those entities are in, by id, where Helios can say: so far only for an interface whose hardware address Nomos publishes |
 | `detections`, `techniques` | Every detection that has a part in its alerts, and the ATT&CK techniques they name |
 | `severity_id`, `severity` | The most severe of those detections |
+| `requests` | What is asked to be contained because of it and still stands: each by its number in `requests`, with the action and the thing. For a system that reads cases and owns what Nomos does not |
 
 A line is written when a case opens and when any of those change: an alert
-joins it, or a new detection has a part. Scores are not published, since they
+joins it, a new detection has a part, or something is asked for or taken back. Scores are not published, since they
 change with every signal. A case that is disposed of, or that becomes part of
 another, is retired; the case it became part of has a line of its own. What it
 was said to be is not published here: `counts` is for that.
@@ -234,6 +238,58 @@ changes.
 feed keyed by `referral`: possibilities, each with a probability and its
 evidence, and the share given to none of them. Horae does not publish it, and
 Helios does not read it. Nothing changes in a case for having been referred.
+
+## `requests`
+
+One record for each thing a case asks to have contained (DESIGN 13.4; README,
+"Asking for something to be contained"). Helios does none of it. It asks
+whoever owns the thing, and this is where it asks.
+
+```json
+{"feed": "requests", "v": 1, "cursor": "2317", "op": "upsert",
+ "recorded_at": "2026-12-30T02:20:41.310077Z",
+ "effective_at": "2026-12-30T02:20:41.310077Z",
+ "key": {"request": 4},
+ "record": {"request": 4, "action": "suspend",
+            "target": {"entity": "user:root", "kind": "user", "name": "root",
+                       "meant": null, "nomos": null, "in_case": true},
+            "asked_at": "2026-12-30T02:20:41.310077Z", "asked_by": "ada",
+            "note": "nobody logs in as root here",
+            "case": {"case": 1, "opened_at": "2026-12-30T02:14:09.118204Z",
+                     "entities": ["address:198.51.100.7", "host:bastion-2", "user:root"],
+                     "systems": [],
+                     "detections": ["sshd/password_guessed_then_login", "sshd/root_login_accepted"],
+                     "techniques": ["T1078", "T1110.001"],
+                     "severity_id": 4, "severity": "High"}}}
+```
+
+| Field | |
+|---|---|
+| `action` | `end_sessions` (end what it has open now) or `suspend` (stop it being used until someone says otherwise), of a `user`, a `key` or a `service`; `isolate` (hold it off the network), of a `host`, an `interface` or an `address`; `block` (refuse it at the edge), of an `address` or a `domain` |
+| `target.entity`, `kind`, `name` | The thing, as Helios names it |
+| `target.meant` | What the name meant when it was asked, where that is something else: the interface an address was bound to. Null otherwise |
+| `target.nomos` | What Nomos says the thing is, where Helios can tell: its item, label and systems. So far only for an interface whose hardware address Nomos publishes |
+| `target.in_case` | Whether the case is about the thing, or it was asked of something else because of the case |
+| `asked_by`, `note` | Who asked, by the name they gave, and why, in their words. Text a person typed: to be shown, and not acted on |
+| `case` | The case that is the reason, as its record in `detections` is, without its list of requests. What a reader judges by: whether a case this severe, found by these detections, is one it has been told to act on at once |
+
+A line is written when something is asked for, and again when its case's
+record changes (an alert joins, a new detection has a part), since a case that
+has grown may now be one to act on at once. A request is retired when a person
+withdraws it, and when its case is disposed of as `benign` or `expected`; the
+retiring line carries `withdrawn_at`, `withdrawn_by` and `withdrawn_because`
+(`case_benign`, `case_expected`, or what the person said), and means that what
+was done should be undone. A request whose case was `true` stands after the
+case is closed. Requests of a case that becomes part of another go with it.
+
+**The nudge.** Where Helios is started with `--nudge <url>`, it sends a `POST`
+there with the body `{"read": "requests"}` whenever a line is written here.
+It carries nothing else, is not signed, and is not sent again: it says only
+that now is a good time to read. The feed is the record.
+
+**What Helios expects back.** DESIGN 13.4 has Nomos decide and say what it
+did. Nothing reads this feed yet and no answer is read: Helios watches what
+the thing does afterwards, in its own graph, and shows that with the request.
 
 ## `usage`
 

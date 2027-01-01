@@ -68,6 +68,44 @@ enum CaseCommand {
         #[arg(long, env = "USER")]
         by: String,
     },
+    /// Ask, with a case as the reason, that something be contained: its
+    /// sessions ended, an account or a key suspended, a host held off the
+    /// network, an address blocked. Helios does none of it. The request
+    /// is published in the `requests` feed for whoever owns the thing,
+    /// and Helios then watches whether the thing still gets anywhere.
+    Contain {
+        id: i64,
+        /// end_sessions, suspend, isolate or block.
+        action: String,
+        /// What, as user:deploy or host:web-1.
+        target: String,
+        /// Why.
+        #[arg(long, default_value = "")]
+        note: String,
+        /// Who asks. Recorded as given: Helios does not yet know people.
+        #[arg(long, env = "USER")]
+        by: String,
+    },
+    /// Take a request back: what it asked for is asked for no longer.
+    Withdraw {
+        /// The request, as `helios case requests` numbers it.
+        request: i64,
+        /// Why.
+        #[arg(long, default_value = "")]
+        note: String,
+        /// Who says so.
+        #[arg(long, env = "USER")]
+        by: String,
+    },
+    /// What has been asked for and still stands, and what each thing has
+    /// done since.
+    Requests {
+        /// Those withdrawn too.
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Where a case could go next: what its entities could get to from
     /// where they are, and how near that is to a system Nomos holds to be
     /// critical. What is possible, and not what happened.
@@ -229,11 +267,70 @@ fn next(found: &Value) {
     }
 }
 
+/// A request, and what has been seen of the thing since.
+fn asked_for(request: &Value) -> String {
+    let mut line = format!(
+        "  request {}  {} {}  by {} at {}",
+        request["request"],
+        text(&request["action"]).replace('_', " "),
+        plain(text(&request["target"])),
+        plain(text(&request["by"])),
+        text(&request["at"]),
+    );
+    if let Some(meant) = request["meant"].as_str() {
+        line.push_str(&format!("\n      which was {}", plain(meant)));
+    }
+    if let Some(label) = request["nomos"]["label"].as_str() {
+        line.push_str(&format!("\n      Nomos has it as {}", plain(label)));
+    }
+    match request["note"].as_str() {
+        Some(note) if !note.is_empty() => line.push_str(&format!("\n      {}", plain(note))),
+        _ => {}
+    }
+    if request["state"] != "open" {
+        line.push_str(&format!(
+            "\n      withdrawn by {} at {}: {}",
+            plain(text(&request["withdrawn_by"])),
+            text(&request["withdrawn_at"]),
+            plain(text(&request["withdrawn_because"])).replace('_', " "),
+        ));
+        return line;
+    }
+    let since = &request["since"];
+    let seen = match since["reading"].as_str() {
+        Some("still_succeeding") => format!(
+            "since then it has still got somewhere: {} times, last at {}",
+            since["succeeded"],
+            text(&since["last_succeeded"])
+        ),
+        Some("only_refused") => format!(
+            "since then it has only been refused: {} times, last at {}",
+            since["refused"],
+            text(&since["last_refused"])
+        ),
+        Some(_) if since["known"] == false => {
+            "the graph knows nothing of it, so nothing will show".to_string()
+        }
+        Some(_) => "nothing has been seen of it since".to_string(),
+        None => return line,
+    };
+    line.push_str(&format!("\n      {seen}"));
+    line
+}
+
 fn show(case: &Value) {
     println!("{}", headline(case));
     if let Some(by) = case["disposed_by"].as_str() {
         let note = case["note"].as_str().unwrap_or("");
         println!("  said by {}: {}", plain(by), plain(note));
+    }
+    // What was asked to be done about it, and whether it shows.
+    let requests = case["requests"].as_array().map_or(&[][..], Vec::as_slice);
+    if !requests.is_empty() {
+        println!("\nasked for:");
+    }
+    for request in requests {
+        println!("{}", asked_for(request));
     }
     // What Horae was asked of it. Nothing reads an answer yet.
     for referral in case["referrals"].as_array().into_iter().flatten() {
@@ -369,6 +466,60 @@ pub async fn run(args: CaseArgs) -> Result<()> {
                 .post(&format!("/v1/cases/{id}/dispose"), body)
                 .await?;
             println!("{}", headline(&case));
+        }
+        CaseCommand::Contain {
+            id,
+            action,
+            target,
+            note,
+            by,
+        } => {
+            let body = json!({ "by": by, "action": action, "target": target, "note": note });
+            let case = client
+                .post(&format!("/v1/cases/{id}/contain"), body)
+                .await?;
+            println!("{}", headline(&case));
+            if let Some(request) = case["requests"].get(0) {
+                println!("{}", asked_for(request));
+                println!(
+                    "  it is published for whoever owns {} to do; Helios does not do it",
+                    plain(text(&request["target"]))
+                );
+            }
+        }
+        CaseCommand::Withdraw { request, note, by } => {
+            let body = json!({ "by": by, "note": note });
+            let case = client
+                .post(&format!("/v1/requests/{request}/withdraw"), body)
+                .await?;
+            println!("{}", headline(&case));
+            let taken_back = case["requests"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|one| one["request"] == request);
+            if let Some(request) = taken_back {
+                println!("{}", asked_for(request));
+            }
+        }
+        CaseCommand::Requests { all, json } => {
+            let path = match all {
+                true => "/v1/requests?state=all",
+                false => "/v1/requests",
+            };
+            let found = client.get(path).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&found)?);
+                return Ok(());
+            }
+            let requests = found["requests"].as_array().map_or(&[][..], Vec::as_slice);
+            if requests.is_empty() {
+                println!("nothing is asked for");
+            }
+            for request in requests {
+                println!("case {}", request["case"]);
+                println!("{}", asked_for(request));
+            }
         }
         CaseCommand::Refer { id, question, by } => {
             let body = json!({ "by": by, "question": question });

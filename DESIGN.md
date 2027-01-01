@@ -2034,6 +2034,31 @@ limit or a key in the product's control plane, which Nomos does not hold. Helios
 publishes the request on `detections` for that system to act on, and watches for
 the effect in the same way.
 
+*As built (step 6).* Helios's side of this, and none of Nomos's:
+
+- A person asks, with an open case as the reason, for one of four things:
+  `end_sessions` or `suspend` of an account, a key or a service, `isolate` of a
+  host, an interface or an address, `block` of an address or a domain. The thing
+  need not be one the case is about.
+- The request is kept with the case and published on a feed of its own,
+  `requests`, whoever the owner is, with the case's record inside it: its severity,
+  its detections and techniques are what pre-approval would be conditional on. The
+  case's line on `detections` lists its standing requests, which is where a
+  product's control plane reads them. One feed for the record is simpler than two,
+  and a reader takes the requests whose thing is its own.
+- The nudge is a `POST` of `{"read": "requests"}` to each address Helios was
+  started with, whenever a line is written there. It is unsigned, since all a
+  forged one can do is have a feed read early, and it is not retried, since the
+  poll is the fallback.
+- Watching for the effect: of each standing request Helios says what the thing has
+  done since it was asked, from the graph: whether it still succeeds, is only
+  refused, or has not been seen. No answer from Nomos is read, so Helios does not
+  know when an action took, only what the logs show afterwards.
+- A request stands until a person withdraws it. Disposing of its case as benign or
+  expected withdraws it; as true does not, since the thing is still what it was.
+- Not built: anything in Nomos; reading an answer; a detection or an agent asking
+  by itself, which waits on pre-approval existing to make it safe.
+
 ### 13.5 What this asks of the siblings
 
 - **Nomos:** grants and network reachability readable from `structure` in enough
@@ -2249,8 +2274,11 @@ Licence: MIT, as the siblings.
    about each edge as it is told of, with their questions answered from the graph
    and from Nomos, three-valued, tried before they are turned on (9.2); an
    exploration pattern and a decoy pattern in the `sshd` pack; where a case could
-   go next, and how near each open case is to a critical system (7.1, 9.5).
-   Outcomes have been on edges since step 5.*
+   go next, and how near each open case is to a critical system (7.1, 9.5);
+   requests for containment, published with a nudge and watched for their effect
+   (13.4), which is Helios's side only. Outcomes have been on edges since step 5.
+   Left from 9.2: a grant never used now used, and a path that avoids kinds of
+   thing, both of which wait on Nomos publishing grants.*
 7. **Rings and the slow path.** Profiles, shares and resembles, ring finding,
    scheduled detections over months, signals on rings, ring marks as indicators.
    Restricted cases.

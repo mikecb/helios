@@ -17,6 +17,7 @@ pub mod feeds;
 pub mod graph;
 mod mcp;
 pub mod nomos;
+pub mod nudge;
 pub mod patterns;
 mod process;
 pub mod proposals;
@@ -76,6 +77,9 @@ pub struct Config {
     /// as `data.deployment` (DESIGN 9.2): a file of JSON. Its decoys, for
     /// one, until Nomos says which they are.
     pub pattern_data: Option<PathBuf>,
+    /// Where to say that a feed has something to read now, when a request
+    /// to contain something is made or withdrawn (DESIGN 13.4).
+    pub nudge: Vec<String>,
     /// Where Nomos is, for reading what the estate is (DESIGN 13.1).
     /// `None`: it is not read, and what was read before is still held.
     pub nomos: Option<nomos::Settings>,
@@ -145,6 +149,7 @@ impl Config {
             agents: None,
             baselines: None,
             pattern_data: None,
+            nudge: Vec::new(),
             nomos: None,
             alerts: cases::Settings::default(),
             http: SocketAddr::from(([127, 0, 0, 1], 8760)),
@@ -290,6 +295,7 @@ pub async fn start(config: Config) -> Result<Running> {
         graph: graph::Edges::new(config.baselines),
         cases: cases::Cases::open(&config.data_dir, config.alerts).await?,
         nomos: Arc::new(nomos::Nomos::open(&config.data_dir)?),
+        nudges: nudge::Nudges::new(&config.nudge)?,
         stats,
         time_bounds: config.time_bounds,
         flush_bytes: config.flush_bytes,
