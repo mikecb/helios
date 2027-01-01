@@ -112,6 +112,8 @@ pub struct Core {
     pub cases: crate::cases::Cases,
     /// Where to say that a feed has something to read now.
     pub nudges: Arc<crate::nudge::Nudges>,
+    /// The rings that stand, as last found.
+    pub rings: Arc<crate::rings::Rings>,
     pub stats: ServerStats,
     pub time_bounds: TimeBounds,
     pub flush_bytes: usize,
@@ -280,6 +282,10 @@ impl Core {
                 // has them.
                 for batch in &edges {
                     if let Some(signals) = self.graph.judge(batch, &signals_schema, now_micros()) {
+                        found.signals += signals.num_rows() as u64;
+                        made.push((SIGNALS.to_string(), signals));
+                    }
+                    if let Some(signals) = self.rings.judge(batch, &signals_schema, now_micros()) {
                         found.signals += signals.num_rows() as u64;
                         made.push((SIGNALS.to_string(), signals));
                     }
@@ -481,6 +487,10 @@ impl Core {
                     found.signals += signals.num_rows() as u64;
                     batches.push((SIGNALS.to_string(), signals));
                 }
+                if let Some(signals) = self.rings.judge(batch, &judged_schema, now) {
+                    found.signals += signals.num_rows() as u64;
+                    batches.push((SIGNALS.to_string(), signals));
+                }
             }
         }
         let taken =
@@ -593,6 +603,91 @@ impl Core {
                 _ = stop.changed() => return,
             }
             self.check_sources(now_micros()).await;
+        }
+    }
+
+    /// Looks for rings in what the graph holds of the last ninety days
+    /// (DESIGN 7.3), keeps what is found, and adds up again the signals
+    /// of rings that have members they had not. Returns what changed.
+    ///
+    /// The search reads the whole graph and compares every two of a kind,
+    /// off the threads that serve requests. While it reads, edges wait to
+    /// be added to the graph.
+    pub async fn find_rings(self: &Arc<Self>, now: i64) -> Result<serde_json::Value> {
+        let started = Instant::now();
+        let window = helios_graph::Window {
+            from: Some(now - crate::graph::SHARE_BACK),
+            to: None,
+        };
+        let core = self.clone();
+        let finding = tokio::task::spawn_blocking(move || {
+            let together = |a: &str, b: &str| core.rings.together(a, b);
+            core.graph
+                .with(|graph| helios_graph::rings::find(graph, window, &together))
+        })
+        .await
+        .context("looking for rings")?;
+        let searched = started.elapsed();
+        // While no signal is being taken: what a ring's signals come to
+        // is then added up from all of them, each once.
+        let held = self.gate.lock().await;
+        let kept = self.rings.keep(&finding, now).await?;
+        let joined = kept.joined();
+        let mut not_added_up = None;
+        if !joined.is_empty() {
+            let (store, events) = (&self.store, &self.every_event);
+            let added = self
+                .cases
+                .rings_changed(&joined, store, events, &self.graph, &self.nomos, now)
+                .await;
+            match added {
+                Ok(lines) => self.publish(&lines).await,
+                // They are added up from the table at the next start.
+                Err(e) => {
+                    tracing::error!("the signals of rings could not be added up: {e:#}");
+                    not_added_up = Some(format!("{e:#}"));
+                }
+            }
+        }
+        drop(held);
+        tracing::info!(
+            standing = kept.standing,
+            new = kept.new.len(),
+            gone = kept.gone.len(),
+            millis = searched.as_millis() as u64,
+            "rings were looked for"
+        );
+        Ok(serde_json::json!({
+            "standing": kept.standing,
+            "new": kept.new,
+            "grew": kept.grew,
+            "shrank": kept.shrank,
+            "gone": kept.gone,
+            "pairs_tied": finding.tied,
+            "pairs_joined": finding.joined,
+            "too_large": finding.too_large,
+            "search_millis": searched.as_millis() as u64,
+            "signals_not_added_up": not_added_up,
+        }))
+    }
+
+    /// Looks for rings now and then, until told to stop. Not at once:
+    /// at start the log is still being given again.
+    pub async fn find_rings_periodically(
+        self: Arc<Self>,
+        every: Duration,
+        mut stop: watch::Receiver<bool>,
+    ) {
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = stop.changed() => return,
+            }
+            if let Err(e) = self.find_rings(now_micros()).await {
+                tracing::error!("rings could not be looked for: {e:#}");
+            }
         }
     }
 

@@ -255,6 +255,7 @@ the same token as the rest:
 | `graph_shares` | What an entity shares that few share, such as an address only two accounts come from, and with whom |
 | `graph_profile` | What an entity did over a time, summed up: how much, at what hours and on which days, what kinds of thing, and how much was refused |
 | `graph_resembles` | Who an entity acts like beyond what its peers do, and who it takes turns with |
+| `rings` | The rings an entity is or was in, or one ring by number: who is in it, since when, and what ties them |
 | `graph_reach` | Where a case or any entities could go next: what they could get to by what they have done before, by who is left on a host, and by what Nomos says rests on or is connected to a thing, and how near that is to a critical system |
 | `list_cases`, `get_case` | The cases there are and what a person said each was; one case with its alerts, what has been said of it, and the signals on its entities with the events they fired on |
 | `assess_case` | Leaves with an open case what a reader made of it: what happened, what is usual, and what it proposes the case was. The case stays open |
@@ -639,7 +640,7 @@ is made and before it can be queried, and each event it fires on is a row of
 |---|---|
 | `time` | When what was found happened: the event's time |
 | `detected_at` | When it was found |
-| `detection`, `title`, `kind` | Which detection, and what kind it is: `rule`, or `baseline` |
+| `detection`, `title`, `kind` | Which detection, and what kind it is: `rule`, `baseline`, `pattern` or `indicator` |
 | `version` | Which text of the detection: a hash of its file |
 | `severity_id`, `severity` | The rule's level, numbered as OCSF numbers severity |
 | `techniques` | The ATT&CK techniques the rule's tags name |
@@ -752,6 +753,10 @@ what the signals on one entity add up to is its score (DESIGN 9.5):
   entity is several detections agreeing.
 - Where Nomos says the entity is in a system of `tier_1`, the score is
   doubled; `tier_2`, half as much again.
+
+A signal on a member of a ring is a signal on the ring too
+([below](#rings)), so a ring's score is what its members' signals come to
+between them.
 
 Where a score reaches 100 (`--alert-at`), an alert is opened on the entity. An
 alert joins the case of an open alert it is tied to: one signal named both
@@ -1035,7 +1040,7 @@ meant in the last three days. Both of the others give, with each entity, the
 names it went by in the events (`written_as`). An entity is written
 `kind:name`. Agents ask the same questions over MCP (`graph_neighbours`,
 `graph_between`, `graph_meant`, `graph_walk`, `graph_path`, `graph_reach`,
-`graph_shares`, `graph_profile`, `graph_resembles`).
+`graph_shares`, `graph_profile`, `graph_resembles`, `rings`).
 
 `walk` follows edges from an entity, and only ever in the order they happened
 (DESIGN 7.4). Forward (the default) it gives what followed: each entity that
@@ -1185,6 +1190,69 @@ worked in shifts, or one load split across several to keep each under a line.
 - It is worked out when asked, from the edges in memory, by reading every
   edge of every peer. Profiles are not yet kept, so one is only as old as
   the edges are.
+
+#### Rings
+
+A ring is a set of entities tied together more tightly than chance allows
+(DESIGN 7.3): accounts that come from one address nobody else does, two that
+each approve the other's changes, accounts worked in shifts. Helios looks for
+them once an hour over the last ninety days of the graph, and when asked:
+
+```bash
+helios ring find          # look now
+helios ring list          # those that stand; --all for those gone too
+helios ring show 1        # who is in it, since when, and what ties them
+curl -sS http://127.0.0.1:8760/v1/rings
+curl -sS 'http://127.0.0.1:8760/v1/rings?entity=user:deploy'
+```
+
+What ties two entities, and what each counts for:
+
+| Tie | Counts for |
+|---|---|
+| They share a thing few carry (`shares`) | One over how many others carry it: 1 where only the two do, a half where three do, a quarter where five do. Several things add up |
+| Each did to the other what the other did, and it worked | A half |
+| They take turns (`resembles`) | A half |
+| They act alike beyond what their peers do (`resembles`) | A quarter |
+
+Two are **joined** when what ties them comes to a half. A ring is everything
+joined to each other, directly or through others: two at least and fifty at
+most. Acting alike is the least sure of the four, so alone it joins nobody; it
+makes up the difference where four or five share one thing.
+
+- **A ring accuses nobody.** Two accounts of one person that come from their
+  home address are a ring. `bonds` says why each two are tied; read it first.
+- **A signal on a member is a signal on the ring**, once however many members
+  it names. The ring is named `ring:1` where an entity is named, and has a
+  score, alerts and a place in cases as any entity does. So two detections
+  that each fired once on a different member add up on the ring where neither
+  member has enough. When a ring is found, or gains a member, its signals are
+  added up again from the table: what was known of its members before counts.
+- **A ring's marks are the things its members are joined by sharing.** When
+  somebody who is not a member uses one and it works, that is a row of
+  `signals` of kind `indicator`, `ring/mark_used`, of medium severity, on them,
+  on the thing and on the ring (DESIGN 9.4). It is said once for the three of
+  them from start to stop.
+- **A ring is the same ring while it keeps members.** Found again, it is the
+  ring it shares the most members with, and keeps its number. Members are kept
+  with when each joined and left. One that nothing found shares a member with
+  is gone, and can still be read. Where two are found as one, the smaller is
+  gone into the other.
+- **A ring that stands holds more easily than one forms**: two of its members
+  stay joined while what ties them comes to a quarter. Otherwise three that
+  share one address would stop being a ring on the day a fourth came from it.
+  The fourth is a signal on the ring that day, and is not a member: a third of
+  a share does not join anybody without something else.
+- A case that has an alert on a ring says under `rings` who is in it and what
+  ties them, and its `signals` are those on the ring's members.
+- Only accounts, services and keys are compared for how they act. Anything
+  can share, and any two of one kind can do to each other.
+- More than fifty joined is no ring, and is counted (`too_large`): something
+  taken for rare was not.
+- The search reads the whole graph and compares every two of a kind. While it
+  reads, new edges wait to be added to the graph. How long that takes on a
+  large graph is not measured.
+- Every number here is a guess.
 
 A pack's patterns say what to make of an edge and the graph around it
 ([packs/README.md](packs/README.md#patterns); DESIGN 9.2). Each is a file of

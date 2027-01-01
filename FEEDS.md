@@ -174,7 +174,7 @@ One record for each case that is open (README, "Alerts and cases").
 
 | Field | |
 |---|---|
-| `entities` | The entities its alerts are on, each as `kind:name` |
+| `entities` | The entities its alerts are on, each as `kind:name`. One named `ring:7` is a ring Helios found: a set of entities, which `GET /v1/rings/7` gives. It is Helios's own and means nothing to Nomos |
 | `systems` | The Nomos systems those entities are in, by id, where Helios can say: so far only for an interface whose hardware address Nomos publishes |
 | `detections`, `techniques` | Every detection that has a part in its alerts, and the ATT&CK techniques they name |
 | `severity_id`, `severity` | The most severe of those detections |

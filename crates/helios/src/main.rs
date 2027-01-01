@@ -8,6 +8,7 @@ mod pack;
 mod pattern;
 mod proposal;
 mod replay;
+mod ring;
 mod rule;
 
 use std::net::SocketAddr;
@@ -51,6 +52,9 @@ enum Command {
     Pattern(pattern::PatternArgs),
     /// See the cases a running Helios has open, and say what one was.
     Case(case::CaseArgs),
+    /// See the rings a running Helios has found: who is in each and what
+    /// ties them.
+    Ring(ring::RingArgs),
     /// See the planted attacks a running Helios's packs hold, and which
     /// detections would see each.
     Attack(attack::AttackArgs),
@@ -220,6 +224,7 @@ fn main() -> Result<()> {
             Command::Detection(args) => detection::run(args).await,
             Command::Pattern(args) => pattern::run(args).await,
             Command::Case(args) => case::run(args).await,
+            Command::Ring(args) => ring::run(args).await,
             Command::Attack(args) => attack::run(args).await,
             Command::Derivation(args) => derivation::run(args).await,
             Command::Replay(args) => replay::run(args).await,

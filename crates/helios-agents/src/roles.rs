@@ -111,6 +111,7 @@ pub const TRIAGE: Role = Role {
         "graph_shares",
         "graph_profile",
         "graph_resembles",
+        "rings",
         "refer_case",
         "assess_case",
     ],
