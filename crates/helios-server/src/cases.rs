@@ -360,6 +360,18 @@ impl Cases {
                 published TEXT,
                 meant TEXT)",
             "CREATE INDEX IF NOT EXISTS requests_of_case ON requests (case_id)",
+            "CREATE TABLE IF NOT EXISTS assigned (
+                case_id INTEGER NOT NULL,
+                person TEXT NOT NULL,
+                assigned_by TEXT NOT NULL,
+                at INTEGER NOT NULL,
+                PRIMARY KEY (case_id, person))",
+            "CREATE TABLE IF NOT EXISTS reads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                case_id INTEGER NOT NULL,
+                who TEXT NOT NULL,
+                at INTEGER NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS reads_of_case ON reads (case_id)",
         ] {
             sqlx::query(statement)
                 .execute(&mut db)
@@ -673,6 +685,16 @@ impl Cases {
                 .bind(other)
                 .execute(&mut inner.db)
                 .await?;
+            // Whoever had the one has the whole: it is one thing to look
+            // into now. Who may not read it still may not (DESIGN 14).
+            sqlx::query(
+                "INSERT OR IGNORE INTO assigned (case_id, person, assigned_by, at) \
+                 SELECT ?, person, assigned_by, at FROM assigned WHERE case_id = ?",
+            )
+            .bind(case)
+            .bind(other)
+            .execute(&mut inner.db)
+            .await?;
             // What was asked for the one is asked for by the other.
             sqlx::query("UPDATE requests SET case_id = ? WHERE case_id = ?")
                 .bind(case)
@@ -1516,6 +1538,68 @@ impl Cases {
         one(&mut self.inner.lock().await.db, case).await
     }
 
+    /// Assigns a case to somebody, or takes it from them: who may read
+    /// it, where it is about people (DESIGN 14). Whether they may is the
+    /// caller's to have checked. Returns the case.
+    pub async fn assign(
+        &self,
+        case: i64,
+        person: &str,
+        assign: bool,
+        by: &str,
+        now: i64,
+    ) -> std::result::Result<Value, Refused> {
+        let mut inner = self.inner.lock().await;
+        let state: Option<String> = sqlx::query("SELECT state FROM cases WHERE id = ?")
+            .bind(case)
+            .fetch_optional(&mut inner.db)
+            .await?
+            .map(|row| row.get(0));
+        match state.as_deref() {
+            None => return Err(Refused::Unknown),
+            Some("merged") => {
+                return Err(Refused::Cannot(format!(
+                    "case {case} became part of another, which is the one to assign"
+                )));
+            }
+            Some(_) => {}
+        }
+        if assign {
+            sqlx::query(
+                "INSERT OR IGNORE INTO assigned (case_id, person, assigned_by, at) \
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(case)
+            .bind(person)
+            .bind(by)
+            .bind(now)
+            .execute(&mut inner.db)
+            .await?;
+        } else {
+            sqlx::query("DELETE FROM assigned WHERE case_id = ? AND person = ?")
+                .bind(case)
+                .bind(person)
+                .execute(&mut inner.db)
+                .await?;
+        }
+        one(&mut inner.db, case)
+            .await
+            .map_err(Refused::Failed)?
+            .ok_or(Refused::Unknown)
+    }
+
+    /// Records that somebody read a case about people.
+    pub async fn read_by(&self, case: i64, who: &str, now: i64) -> Result<()> {
+        let mut inner = self.inner.lock().await;
+        sqlx::query("INSERT INTO reads (case_id, who, at) VALUES (?, ?, ?)")
+            .bind(case)
+            .bind(who)
+            .bind(now)
+            .execute(&mut inner.db)
+            .await?;
+        Ok(())
+    }
+
     /// The alerts, the newest first: all, or those in one state.
     pub async fn alerts(&self, state: Option<&str>, limit: usize) -> Result<Vec<Value>> {
         let mut inner = self.inner.lock().await;
@@ -2072,8 +2156,48 @@ async fn one(db: &mut SqliteConnection, case: i64) -> Result<Option<Value>> {
             .iter()
             .map(request)
             .collect();
+    let assigned: Vec<Value> = sqlx::query(
+        "SELECT person, assigned_by, at FROM assigned WHERE case_id = ? ORDER BY person",
+    )
+    .bind(case)
+    .fetch_all(&mut *db)
+    .await?
+    .iter()
+    .map(|row| {
+        json!({
+            "person": row.get::<String, _>(0),
+            "by": row.get::<String, _>(1),
+            "at": time(row.get(2)),
+        })
+    })
+    .collect();
+    // Who read it, the latest first: each reader's latest reading.
+    let read_by: Vec<Value> = sqlx::query(
+        "SELECT who, max(at), count(*) FROM reads WHERE case_id = ? GROUP BY who \
+         ORDER BY max(at) DESC LIMIT 50",
+    )
+    .bind(case)
+    .fetch_all(&mut *db)
+    .await?
+    .iter()
+    .map(|row| {
+        json!({
+            "who": row.get::<String, _>(0),
+            "last": time(row.get(1)),
+            "times": row.get::<i64, _>(2),
+        })
+    })
+    .collect();
+    // About people where an alert of it is on an account or on a ring:
+    // read then by those it is assigned to, where Helios knows people.
+    let restricted = entities
+        .iter()
+        .any(|entity| entity.starts_with("user:") || crate::rings::named(entity).is_some());
     Ok(Some(json!({
         "case": case,
+        "restricted": restricted,
+        "assigned": assigned,
+        "read_by": read_by,
         "state": row.get::<String, _>(0),
         "opened_at": time(row.get(1)),
         "updated_at": time(row.get(2)),
@@ -2593,6 +2717,126 @@ mod tests {
             .unwrap()["joined"];
         assert_eq!(joined.as_array().unwrap().len(), 2);
         assert_eq!(joined[0]["because"], "one signal named both");
+    }
+
+    #[tokio::test]
+    async fn a_case_is_assigned_and_whoever_had_a_case_has_what_it_became_part_of() {
+        let tried = tried().await;
+        tried
+            .take(
+                &[
+                    (T, "a/critical", 5, &["user:ann"]),
+                    (T, "a/critical", 5, &["host:web-1"]),
+                    (T, "a/critical", 5, &["user:bob"]),
+                ],
+                T,
+            )
+            .await;
+        let of = |cases: &[Value], entity: &str| -> i64 {
+            cases
+                .iter()
+                .find(|case| case["entities"] == json!([entity]))
+                .unwrap()["case"]
+                .as_i64()
+                .unwrap()
+        };
+        let open = tried.cases.list(&in_state("open"), 10).await.unwrap();
+        let (ann, web, bob) = (
+            of(&open, "user:ann"),
+            of(&open, "host:web-1"),
+            of(&open, "user:bob"),
+        );
+        // A case on an account is about people, and one on a machine is not.
+        let about = |case: i64| {
+            let found = open.iter().find(|one| one["case"] == case).unwrap();
+            found["restricted"] == true
+        };
+        assert!(about(ann) && about(bob) && !about(web));
+
+        let shown = tried
+            .cases
+            .assign(ann, "cy", true, "lead", T + 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            shown["assigned"],
+            json!([{"person": "cy", "by": "lead", "at": time(T + 1)}])
+        );
+        // Twice is once, and who gave it first stands.
+        tried
+            .cases
+            .assign(ann, "cy", true, "other", T + 2)
+            .await
+            .unwrap();
+        let shown = tried
+            .cases
+            .assign(ann, "dee", true, "lead", T + 2)
+            .await
+            .unwrap();
+        let people: Vec<&str> = shown["assigned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|one| one["person"].as_str())
+            .collect();
+        assert_eq!(people, ["cy", "dee"]);
+        assert_eq!(shown["assigned"][0]["by"], "lead");
+        let shown = tried
+            .cases
+            .assign(ann, "dee", false, "lead", T + 3)
+            .await
+            .unwrap();
+        assert_eq!(shown["assigned"].as_array().unwrap().len(), 1);
+        assert!(matches!(
+            tried.cases.assign(99, "cy", true, "lead", T).await,
+            Err(Refused::Unknown)
+        ));
+
+        // Who read it is kept: each reader's count and latest.
+        for (who, at) in [("cy", T + 4), ("cy", T + 6), ("operator", T + 5)] {
+            tried.cases.read_by(ann, who, at).await.unwrap();
+        }
+        let shown = tried.cases.one(ann).await.unwrap().unwrap();
+        assert_eq!(
+            shown["read_by"],
+            json!([
+                {"who": "cy", "last": time(T + 6), "times": 2},
+                {"who": "operator", "last": time(T + 5), "times": 1},
+            ])
+        );
+
+        // Bob's case, which is eve's to read, becomes part of ann's: the
+        // older. Both who had either have the whole.
+        tried
+            .cases
+            .assign(bob, "eve", true, "lead", T + 7)
+            .await
+            .unwrap();
+        tried
+            .take(
+                &[(
+                    T + 8,
+                    "c/critical",
+                    5,
+                    &["user:dee", "user:ann", "user:bob"],
+                )],
+                T + 8,
+            )
+            .await;
+        let (kept, gone) = (ann.min(bob), ann.max(bob));
+        let shown = tried.cases.one(kept).await.unwrap().unwrap();
+        let people: Vec<&str> = shown["assigned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|one| one["person"].as_str())
+            .collect();
+        assert_eq!(people, ["cy", "eve"]);
+        // What it became part of is the one to assign.
+        assert!(matches!(
+            tried.cases.assign(gone, "fay", true, "lead", T + 9).await,
+            Err(Refused::Cannot(_))
+        ));
     }
 
     #[tokio::test]

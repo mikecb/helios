@@ -2151,6 +2151,44 @@ named employees and customers, most of which will be wrong.
   classifier's score, a cluster, sizes and ratios) and not the text. What customers
   wrote does not belong in a SIEM, and the campaign shows in the features.
 
+*As built (step 7).* Of the five, the fourth. Helios knows people where it is
+told of them: `--people` names a file of JSON, each person a name, the SHA-256
+of a token of their own, the entities they are in the graph (`is`), and whether
+they may assign cases. A request is then from the operator (Helios's own
+token), from a person, or refused. A case is *about people* when an alert of it
+is on a `user:` entity or on a ring, and says so (`restricted`) whether or not
+anybody is known. A case *names* a person when an alert of it is on an entity
+they are, of any kind, or on a ring one of those is or was in. For a person:
+named comes first and they are told nothing, as of a case that does not exist;
+otherwise a case that is not about people is read, one that is about people is
+read by those it is assigned to, known of (number, state, times, assignees) by
+those who assign, and unknown to the rest. The same rule is applied to alerts,
+containment requests, the agent runs that read a case, the case tools over MCP,
+and asking for a triage run; a ring is not shown to its members. Assignments
+and each reading of a restricted case are kept in `cases.sqlite`, and a merge
+carries assignments over. What a person does to a case is recorded under their
+token's name whatever name they gave, and nobody else can be recorded under a
+known person's name. A ring is shown with `edges`: for each tie that rests on
+something shared or on each doing something to the other, what the graph holds
+between them.
+
+Decisions taken in building it, each of which could have gone another way:
+whoever is named is not even told the case exists, though they may assign
+cases; an assigner knows of a case without reading it, so that somebody can be
+given it, and asking for cases *of an account* leaves such cases out, since
+that they are there would say whose they are; the operator token reads
+everything, because something must be able to recover from a wrong file;
+agents read as the operator; being about people is worked out from a case's
+alerts and is not a stored mark, so it follows the case as alerts join it; and
+identity covers cases only, so a proposal or a detection is still decided
+under whatever name is given.
+
+What it does not do is the first bullet: nothing is checked by dataset, so a
+token that is kept from a case can still query the signals and events it is
+made of. Restriction as built keeps colleagues out of cases that are not theirs
+and records who read what; it is not yet a barrier against a determined
+insider with a token, and is not described as one. Queries are not recorded.
+
 Later, **deterministic encryption** of the marked fields: the same value always
 encrypts to the same token, so joins, the graph, shares, first-seen and the token
 filters all work on tokens, and a person's name is revealed only by a recorded act
@@ -2339,7 +2377,9 @@ Licence: MIT, as the siblings.
    thing, both of which wait on Nomos publishing grants.*
 7. **Rings and the slow path.** Profiles, shares and resembles, ring finding,
    scheduled detections over months, signals on rings, ring marks as indicators.
-   Restricted cases.
+   Restricted cases. *Built*, with what each falls short of in the notes of
+   7.2, 7.3, 9.7 and 14: indicators from outside (9.4) and access by dataset
+   (14) are not.
 8. **Scale out.** Split roles, PostgreSQL, S3. Load tests at 20 TB a day.
 9. **Heavier models.** Sequence, embedding and graph models, each against its
    baseline. Threat intelligence backwards. A pack for abuse of an API.

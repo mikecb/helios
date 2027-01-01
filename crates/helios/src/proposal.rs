@@ -40,7 +40,7 @@ enum ProposalCommand {
 #[derive(Args)]
 struct Decision {
     id: String,
-    /// Who decides. Recorded as given: Helios does not yet know people.
+    /// Who decides. Recorded as given.
     #[arg(long, env = "USER")]
     by: String,
     /// Why.

@@ -114,6 +114,8 @@ pub struct Core {
     pub nudges: Arc<crate::nudge::Nudges>,
     /// The rings that stand, as last found.
     pub rings: Arc<crate::rings::Rings>,
+    /// The people Helios knows: nobody, where it was told of none.
+    pub people: Arc<crate::people::People>,
     pub stats: ServerStats,
     pub time_bounds: TimeBounds,
     pub flush_bytes: usize,

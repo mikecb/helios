@@ -20,6 +20,7 @@ use datafusion::arrow::datatypes::{DataType, Field, Fields};
 use serde_json::{Value, json};
 
 use crate::api::{Api, NotRun, run_sql, stats_json, write_jsonl};
+use crate::people::{May, Who};
 
 /// One tool, as an agent is told of it.
 pub struct Tool {
@@ -638,22 +639,31 @@ pub fn tools() -> Vec<Tool> {
     ]
 }
 
-/// Who a proposal made over MCP is by, until callers have names.
+/// Who a proposal made over MCP is by, where the caller has no name.
 const CALLER: &str = "mcp";
 
 /// Runs one tool for a caller over MCP. `None` if there is no tool of that
-/// name.
+/// name. A person Helios knows is who anything they propose is by, and
+/// reads the cases they may (DESIGN 14).
 pub(crate) async fn call(
     api: &Api,
+    who: &Who,
     name: &str,
     arguments: &Value,
 ) -> Option<Result<Value, Failed>> {
-    call_as(api, CALLER, name, arguments).await
+    let by = match who {
+        Who::Person(person) => person.name.as_str(),
+        _ => CALLER,
+    };
+    call_as(api, who, by, name, arguments).await
 }
 
-/// Runs one tool as `by`, which is who anything it proposes is by.
+/// Runs one tool as `by`, which is who anything it proposes is by, for
+/// `who`, which says what cases it may read: Helios's own agents work
+/// as the machine does.
 pub(crate) async fn call_as(
     api: &Api,
+    who: &Who,
     by: &str,
     name: &str,
     arguments: &Value,
@@ -681,6 +691,23 @@ pub(crate) async fn call_as(
             format!("{name} takes no argument {unknown:?}"),
         )));
     }
+    // A tool that is given a case is given one its caller may read: to
+    // anybody else there is no such case.
+    if matches!(who, Who::Person(_))
+        && let Some(case) = arguments.get("case").and_then(Value::as_i64)
+    {
+        let theirs = match api.core.cases.one(case).await {
+            Ok(Some(found)) => crate::api::may_see(api, who, &found).await == May::Read,
+            Ok(None) => false,
+            Err(e) => return Some(Err(not_kept(e))),
+        };
+        if !theirs {
+            return Some(Err(failed(
+                "not_found",
+                format!("there is no case {case}; list_cases gives those there are"),
+            )));
+        }
+    }
     Some(match name {
         "list_datasets" => Ok(list_datasets(api)),
         "describe_table" => describe_table(api, arguments),
@@ -702,13 +729,13 @@ pub(crate) async fn call_as(
         "graph_walk" => graph_walk(api, arguments),
         "graph_path" => graph_path(api, arguments),
         "graph_meant" => graph_meant(api, arguments),
-        "list_cases" => list_cases(api, arguments).await,
-        "get_case" => get_case(api, arguments).await,
+        "list_cases" => list_cases(api, who, arguments).await,
+        "get_case" => get_case(api, by, arguments).await,
         "assess_case" => assess_case(api, by, arguments).await,
         "refer_case" => refer_case(api, by, arguments).await,
         "graph_reach" => graph_reach(api, arguments).await,
         "graph_shares" => graph_shares(api, arguments),
-        "rings" => rings(api, arguments).await,
+        "rings" => rings(api, who, arguments).await,
         "graph_profile" => graph_acting(api, arguments, crate::graph::profile),
         "graph_resembles" => graph_acting(api, arguments, crate::graph::resembles),
         "list_proposals" => list_proposals(api, arguments),
@@ -833,7 +860,7 @@ fn case_listed(case: &Value) -> Value {
     })
 }
 
-async fn list_cases(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+async fn list_cases(api: &Api, who: &Who, arguments: &Arguments) -> Result<Value, Failed> {
     let state = text(arguments, "state")?;
     if let Some(state) = state
         && !["open", "closed", "merged"].contains(&state)
@@ -849,15 +876,21 @@ async fn list_cases(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
         entity: text(arguments, "entity")?,
     };
     let limit = number(arguments, "limit", CASES, MOST_CASES)? as usize;
-    let mut found = api.core.cases.list(&which, limit).await.map_err(not_kept)?;
-    for case in &mut found {
-        crate::api::could_reach(api, case);
+    let listed = api.core.cases.list(&which, limit).await.map_err(not_kept)?;
+    let mut found = Vec::new();
+    for mut case in listed {
+        // Only the cases the caller may read: a tool is not told of the
+        // others.
+        if crate::api::may_see(api, who, &case).await == May::Read {
+            crate::api::could_reach(api, &mut case);
+            found.push(case);
+        }
     }
     let cases: Vec<Value> = found.iter().map(case_listed).collect();
     Ok(json!({ "cases": cases }))
 }
 
-async fn get_case(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+async fn get_case(api: &Api, by: &str, arguments: &Arguments) -> Result<Value, Failed> {
     let case = case_number(arguments)?;
     let Some(found) = api.core.cases.one(case).await.map_err(not_kept)? else {
         return Err(failed(
@@ -865,6 +898,7 @@ async fn get_case(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
             format!("there is no case {case}; list_cases gives those there are"),
         ));
     };
+    crate::api::was_read(api, &found, by).await;
     let shown = crate::api::case_shown(api, found, CASE_SIGNALS).await;
     Ok(case_for_agents(shown))
 }
@@ -1076,7 +1110,7 @@ fn graph_shares(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
         .map_err(|why| failed("invalid_arguments", why))
 }
 
-async fn rings(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+async fn rings(api: &Api, who: &Who, arguments: &Arguments) -> Result<Value, Failed> {
     let entity = text(arguments, "entity")?;
     let ring = arguments.get("ring").filter(|given| !given.is_null());
     let found = match (entity, ring) {
@@ -1098,7 +1132,9 @@ async fn rings(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
             ));
         }
     };
-    let found = found.map_err(|e| failed("failed", format!("{e:#}")))?;
+    let mut found = found.map_err(|e| failed("failed", format!("{e:#}")))?;
+    // Nobody reads a ring they are in.
+    found.retain(|ring| !crate::api::in_ring(who, ring));
     Ok(json!({ "rings": found }))
 }
 

@@ -49,13 +49,34 @@ enum CaseCommand {
         /// What it was: true (what it looked like), benign (real, and
         /// harmless), or expected (something known to happen).
         disposition: String,
-        /// Who says so. Recorded as given: Helios does not yet know people.
+        /// Who says so. Recorded as given, unless your token is a
+        /// person's: then it is under their name.
         #[arg(long, env = "USER")]
         by: String,
         /// Why.
         #[arg(long, default_value = "")]
         note: String,
     },
+    /// Give a case about people to somebody to read and decide on. Only
+    /// where Helios knows people (`helios serve --people`), and never to
+    /// somebody the case names.
+    Assign {
+        id: i64,
+        /// Whom, by the name Helios knows them by.
+        person: String,
+        /// Who says so. A person Helios knows is recorded by their token.
+        #[arg(long, env = "USER")]
+        by: String,
+    },
+    /// Take a case from somebody it was assigned to.
+    Unassign {
+        id: i64,
+        person: String,
+        #[arg(long, env = "USER")]
+        by: String,
+    },
+    /// Who Helios takes you to be, by the token you give it.
+    Whoami,
     /// Ask that Horae be asked about a case Helios cannot explain. The
     /// case is published in the `referrals` feed for Horae to read, and
     /// is otherwise as it was.
@@ -64,7 +85,7 @@ enum CaseCommand {
         /// What you want to know.
         #[arg(long, default_value = "")]
         question: String,
-        /// Who asks. Recorded as given: Helios does not yet know people.
+        /// Who asks. Recorded as given, unless your token is a person's.
         #[arg(long, env = "USER")]
         by: String,
     },
@@ -82,7 +103,7 @@ enum CaseCommand {
         /// Why.
         #[arg(long, default_value = "")]
         note: String,
-        /// Who asks. Recorded as given: Helios does not yet know people.
+        /// Who asks. Recorded as given, unless your token is a person's.
         #[arg(long, env = "USER")]
         by: String,
     },
@@ -141,7 +162,31 @@ fn names(value: &Value) -> String {
     all.join(", ")
 }
 
+/// A case whoever asks may know of and not read.
+fn kept_from(case: &Value) -> String {
+    format!(
+        "case {}  {}  opened {}\n  about people, and not assigned to you: {}",
+        case["case"],
+        text(&case["state"]),
+        text(&case["opened_at"]),
+        assigned_to(case).unwrap_or_else(|| "assigned to nobody".to_string()),
+    )
+}
+
+fn assigned_to(case: &Value) -> Option<String> {
+    let to: Vec<String> = case["assigned"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|one| one["person"].as_str().map(plain))
+        .collect();
+    (!to.is_empty()).then(|| format!("assigned to {}", to.join(", ")))
+}
+
 fn headline(case: &Value) -> String {
+    if case["entities"].is_null() && case["restricted"] == true {
+        return kept_from(case);
+    }
     let what = match (case["disposition"].as_str(), case["merged_into"].as_i64()) {
         (Some(disposition), _) => format!("closed, {disposition}"),
         (_, Some(into)) => format!("part of case {into}"),
@@ -154,6 +199,12 @@ fn headline(case: &Value) -> String {
         text(&case["opened_at"]),
         names(&case["entities"]),
     );
+    if case["restricted"] == true {
+        line.push_str(&format!(
+            "\n  about people: {}",
+            assigned_to(case).unwrap_or_else(|| "assigned to nobody".to_string())
+        ));
+    }
     // How near an open case is to what matters most.
     let near = &case["could_reach"];
     if let Some(steps) = near["critical_in"].as_u64() {
@@ -323,6 +374,15 @@ fn show(case: &Value) {
     if let Some(by) = case["disposed_by"].as_str() {
         let note = case["note"].as_str().unwrap_or("");
         println!("  said by {}: {}", plain(by), plain(note));
+    }
+    let readers: Vec<String> = case["read_by"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|one| format!("{} ({})", plain(text(&one["who"])), text(&one["last"])))
+        .collect();
+    if !readers.is_empty() {
+        println!("  read by {}", readers.join(", "));
     }
     // What was asked to be done about it, and whether it shows.
     let requests = case["requests"].as_array().map_or(&[][..], Vec::as_slice);
@@ -519,6 +579,49 @@ pub async fn run(args: CaseArgs) -> Result<()> {
             for request in requests {
                 println!("case {}", request["case"]);
                 println!("{}", asked_for(request));
+            }
+        }
+        CaseCommand::Assign { id, person, by } => {
+            let body = json!({ "to": person, "by": by });
+            let case = client.post(&format!("/v1/cases/{id}/assign"), body).await?;
+            println!("{}", headline(&case));
+        }
+        CaseCommand::Unassign { id, person, by } => {
+            let body = json!({ "to": person, "by": by });
+            let case = client
+                .post(&format!("/v1/cases/{id}/unassign"), body)
+                .await?;
+            println!("{}", headline(&case));
+        }
+        CaseCommand::Whoami => {
+            let said = client.get("/v1/whoami").await?;
+            match said["person"].as_object() {
+                Some(person) => {
+                    let is: Vec<String> = person["is"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|one| one.as_str().map(plain))
+                        .collect();
+                    println!(
+                        "{}, who is {}{}",
+                        plain(text(&said["who"])),
+                        if is.is_empty() {
+                            "no entity Helios was told of".to_string()
+                        } else {
+                            is.join(", ")
+                        },
+                        if person["assigns"] == true {
+                            ", and may assign cases"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+                None => println!("{}", plain(text(&said["who"]))),
+            }
+            if said["people_known"] != true {
+                println!("Helios knows no people: nothing is kept from anybody with a token");
             }
         }
         CaseCommand::Refer { id, question, by } => {

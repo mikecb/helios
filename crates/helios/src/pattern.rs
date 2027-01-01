@@ -46,7 +46,7 @@ enum PatternCommand {
         /// The time to try to, and not including. Now, if not given.
         #[arg(long)]
         to: Option<String>,
-        /// Who asks. Recorded as given: Helios does not yet know people.
+        /// Who asks. Recorded as given.
         #[arg(long, env = "USER")]
         by: String,
         /// Print it all as JSON.
@@ -74,7 +74,7 @@ enum PatternCommand {
 struct Decision {
     /// The pattern: its pack and its file, `sshd/let_in_after_refusals`.
     id: String,
-    /// Who decides. Recorded as given: Helios does not yet know people.
+    /// Who decides. Recorded as given.
     #[arg(long, env = "USER")]
     by: String,
     /// Why.

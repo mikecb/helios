@@ -122,6 +122,23 @@ fn show(ring: &Value) {
             whys.join("; ")
         );
     }
+    // The edges the ties rest on, to check them by.
+    if !all("edges").is_empty() {
+        println!("\nresting on:");
+    }
+    for edge in all("edges") {
+        for did in edge["did"].as_array().into_iter().flatten() {
+            println!(
+                "  {} {} {}  {}  {} times, last {}",
+                plain(edge["subject"].as_str().unwrap_or("")),
+                plain(did["predicate"].as_str().unwrap_or("")),
+                plain(edge["object"].as_str().unwrap_or("")),
+                plain(did["outcome"].as_str().unwrap_or("")),
+                did["count_ever"],
+                plain(did["last_ever"].as_str().unwrap_or("")),
+            );
+        }
+    }
     let marks: Vec<String> = all("marks")
         .iter()
         .filter(|mark| mark["until"].is_null())

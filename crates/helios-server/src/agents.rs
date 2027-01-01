@@ -574,7 +574,9 @@ impl helios_agents::Tools for Reach {
     }
 
     async fn call(&self, by: &str, name: &str, input: &Value) -> Answer {
-        match tools::call_as(&self.api, by, name, input).await {
+        // Helios's own agents read as the machine does.
+        let machine = crate::people::Who::Operator;
+        match tools::call_as(&self.api, &machine, by, name, input).await {
             Some(Ok(content)) => Answer {
                 content,
                 failed: false,

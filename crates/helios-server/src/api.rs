@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use datafusion::arrow::array::RecordBatch;
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::json::LineDelimitedWriter;
@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::Semaphore;
 
+use crate::people::{May, People, Who};
 use crate::process::Core;
 use crate::proposals::{Proposal, Proposals};
 use crate::tools::Failed;
@@ -58,6 +59,7 @@ pub(crate) fn api(
 
 pub(crate) fn router(api: Api, config: &Config) -> Router {
     let ingest = api.ingest.clone();
+    let known = api.core.people.clone();
     let mut app = Router::new()
         .route("/v1/query", post(query))
         .route("/v1/flush", post(flush))
@@ -88,6 +90,10 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/cases/{id}/dispose", post(dispose))
         .route("/v1/cases/{id}/refer", post(refer))
         .route("/v1/cases/{id}/contain", post(contain))
+        .route("/v1/cases/{id}/assign", post(assign))
+        .route("/v1/cases/{id}/unassign", post(unassign))
+        .route("/v1/people", get(people))
+        .route("/v1/whoami", get(whoami))
         .route("/v1/rings", get(rings))
         .route("/v1/rings/find", post(find_rings))
         .route("/v1/rings/{id}", get(one_ring))
@@ -116,38 +122,306 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
             config.max_body_bytes,
         ))
         .merge(helios_ingest::otlp::router(ingest, config.max_body_bytes));
-    if let Some(token) = config.token.clone() {
-        let token: Arc<str> = token.into();
-        app = app.layer(middleware::from_fn(move |request: Request, next: Next| {
-            let token = token.clone();
+    // Every request is somebody's: whoever holds Helios's own token, a
+    // person with one of their own, or anyone at all where it asks for
+    // none. What comes after reads who from the request.
+    let token: Option<Arc<str>> = config.token.clone().map(Into::into);
+    app = app.layer(middleware::from_fn(
+        move |mut request: Request, next: Next| {
+            let (token, known) = (token.clone(), known.clone());
             async move {
-                if authorized(request.headers(), &token) {
-                    next.run(request).await
-                } else if helios_ingest::otlp::is_grpc(request.headers()) {
-                    helios_ingest::otlp::grpc_unauthenticated("missing or wrong token")
-                } else {
-                    error(StatusCode::UNAUTHORIZED, "missing or wrong token")
+                match who_asks(request.headers(), token.as_deref(), &known) {
+                    Some(who) => {
+                        request.extensions_mut().insert(who);
+                        next.run(request).await
+                    }
+                    None if helios_ingest::otlp::is_grpc(request.headers()) => {
+                        helios_ingest::otlp::grpc_unauthenticated("missing or wrong token")
+                    }
+                    None => error(StatusCode::UNAUTHORIZED, "missing or wrong token"),
                 }
             }
-        }));
-    }
+        },
+    ));
     // Liveness says nothing about the data, so it needs no token.
     app.route("/healthz", get(|| async { "ok\n" }))
 }
 
-/// `Authorization: Bearer <token>`, or `Splunk <token>` as collector clients send.
-fn authorized(headers: &HeaderMap, token: &str) -> bool {
-    let Some(value) = headers
+/// Who a request is from, by its `Authorization: Bearer <token>`, or
+/// `Splunk <token>` as collector clients send. `None` where a token is
+/// asked for and the one given is nobody's.
+fn who_asks(headers: &HeaderMap, token: Option<&str>, people: &People) -> Option<Who> {
+    if token.is_none() && people.is_empty() {
+        return Some(Who::Anyone);
+    }
+    let value = headers
         .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return false;
-    };
+        .and_then(|v| v.to_str().ok())?;
     let given = value
         .strip_prefix("Bearer ")
         .or_else(|| value.strip_prefix("Splunk "))
         .unwrap_or("");
-    constant_time_eq(given.as_bytes(), token.as_bytes())
+    // Both are looked at whichever it is.
+    let own = token.is_some_and(|token| constant_time_eq(given.as_bytes(), token.as_bytes()));
+    let person = people.with_token(given);
+    match (own, person) {
+        (true, _) => Some(Who::Operator),
+        (false, Some(person)) => Some(Who::Person(person)),
+        (false, None) => None,
+    }
+}
+
+/// Everybody a ring has or had in it.
+async fn ring_members(api: &Api, ring: i64) -> Vec<String> {
+    let found = api.core.rings.one(ring).await.ok().flatten();
+    found
+        .iter()
+        .flat_map(|ring| ring["members"].as_array().into_iter().flatten())
+        .filter_map(|member| member["entity"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// What somebody may see of a case (DESIGN 14). A case that became part
+/// of another is seen as that one is.
+pub(crate) async fn may_see(api: &Api, who: &Who, case: &serde_json::Value) -> May {
+    if !matches!(who, Who::Person(_)) {
+        return May::Read;
+    }
+    let mut case = std::borrow::Cow::Borrowed(case);
+    for _ in 0..8 {
+        let Some(into) = case["merged_into"].as_i64() else {
+            break;
+        };
+        match api.core.cases.one(into).await {
+            Ok(Some(found)) => case = std::borrow::Cow::Owned(found),
+            _ => return May::Nothing,
+        }
+    }
+    let mut members = std::collections::BTreeMap::new();
+    for entity in case["entities"].as_array().into_iter().flatten() {
+        if let Some(ring) = entity.as_str().and_then(crate::rings::named) {
+            members.insert(ring, ring_members(api, ring).await);
+        }
+    }
+    let members = |ring: i64| members.get(&ring).cloned().unwrap_or_default();
+    crate::people::may(who, &case, &members)
+}
+
+/// Of alerts or requests, those whose case who asks may read.
+async fn of_their_cases(
+    api: &Api,
+    who: &Who,
+    all: Vec<serde_json::Value>,
+) -> Vec<serde_json::Value> {
+    if !matches!(who, Who::Person(_)) {
+        return all;
+    }
+    let mut theirs = std::collections::BTreeMap::new();
+    let mut kept = Vec::new();
+    for one in all {
+        let Some(case) = one["case"].as_i64() else {
+            continue;
+        };
+        let read = match theirs.get(&case) {
+            Some(read) => *read,
+            None => {
+                let read = readable(api, who, case).await.is_ok();
+                theirs.insert(case, read);
+                read
+            }
+        };
+        if read {
+            kept.push(one);
+        }
+    }
+    kept
+}
+
+fn no_case(id: i64) -> Response {
+    error(StatusCode::NOT_FOUND, &format!("there is no case {id}"))
+}
+
+/// A case, for somebody who may read it. Otherwise what to answer them:
+/// that it is not theirs to read, where they may know it is there, and
+/// that there is none, where they may not.
+async fn readable(api: &Api, who: &Who, id: i64) -> Result<serde_json::Value, Response> {
+    let case = match api.core.cases.one(id).await {
+        Ok(Some(case)) => case,
+        Ok(None) => return Err(no_case(id)),
+        Err(e) => return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"))),
+    };
+    match may_see(api, who, &case).await {
+        May::Read => Ok(case),
+        May::Know => Err(not_theirs(id, &case)),
+        May::Nothing => Err(no_case(id)),
+    }
+}
+
+fn not_theirs(id: i64, case: &serde_json::Value) -> Response {
+    let said = json!({
+        "error": format!(
+            "case {id} is about people, and is read by those it is assigned to"
+        ),
+        "case": crate::people::stub(case),
+    });
+    (StatusCode::FORBIDDEN, Json(said)).into_response()
+}
+
+/// Lets a decision on a case go on, where who asks is nobody Helios
+/// knows by name or may read the case.
+async fn may_decide(api: &Api, who: &Who, id: i64) -> Result<(), Response> {
+    match who {
+        Who::Person(_) => readable(api, who, id).await.map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+/// Who a decision is recorded as by: a person under their own name,
+/// and anyone else as they say. Nobody is recorded under the name of a
+/// person Helios knows but that person, by their own token.
+fn said_by(api: &Api, who: &Who, given: &str, missing: &str) -> Result<String, Response> {
+    let by = who.by(given);
+    if by.trim().is_empty() {
+        return Err(error(StatusCode::BAD_REQUEST, missing));
+    }
+    if !matches!(who, Who::Person(_)) && api.core.people.named(&by).is_some() {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            &format!("{by} is somebody Helios knows, and is recorded only by their own token"),
+        ));
+    }
+    Ok(by)
+}
+
+/// Keeps that a case about people was read, and by whom.
+pub(crate) async fn was_read(api: &Api, case: &serde_json::Value, who: &str) {
+    if case["restricted"] != true {
+        return;
+    }
+    let Some(id) = case["case"].as_i64() else {
+        return;
+    };
+    let now = helios_types::now_micros();
+    if let Err(e) = api.core.cases.read_by(id, who, now).await {
+        tracing::error!(case = id, "that it was read could not be kept: {e:#}");
+    }
+}
+
+/// `GET /v1/whoami`: who Helios takes the asker to be.
+async fn whoami(State(api): State<Api>, Extension(who): Extension<Who>) -> Response {
+    let person = match &who {
+        Who::Person(person) => {
+            json!({"name": person.name, "is": person.is, "assigns": person.assigns})
+        }
+        _ => serde_json::Value::Null,
+    };
+    Json(json!({
+        "who": who.name(),
+        "person": person,
+        "people_known": !api.core.people.is_empty(),
+    }))
+    .into_response()
+}
+
+/// `GET /v1/people`: the people Helios knows, without their tokens.
+async fn people(State(api): State<Api>) -> Response {
+    Json(json!({ "people": api.core.people.list() })).into_response()
+}
+
+/// Whom to assign a case to, or take it from.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Assigned {
+    to: String,
+    #[serde(default)]
+    by: String,
+}
+
+/// `POST /v1/cases/{id}/assign`: gives a case to somebody to read and
+/// decide on. Not to somebody it names.
+async fn assign(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
+    assigning(&api, &who, id, &body, true).await
+}
+
+/// `POST /v1/cases/{id}/unassign`: takes a case from somebody.
+async fn unassign(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
+    assigning(&api, &who, id, &body, false).await
+}
+
+async fn assigning(api: &Api, who: &Who, id: i64, body: &Bytes, assign: bool) -> Response {
+    let Ok(said) = serde_json::from_slice::<Assigned>(body) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            r#"expected {"to": "whom", "by": "who says so"}"#,
+        );
+    };
+    if api.core.people.is_empty() {
+        return error(
+            StatusCode::CONFLICT,
+            "Helios knows no people to assign a case to: it is told of them with --people",
+        );
+    }
+    let case = match api.core.cases.one(id).await {
+        Ok(Some(case)) => case,
+        Ok(None) => return no_case(id),
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    };
+    // Somebody who may not know of the case is told there is none,
+    // before anything else is said of it.
+    if may_see(api, who, &case).await == May::Nothing {
+        return no_case(id);
+    }
+    if let Who::Person(person) = who
+        && !person.assigns
+    {
+        return error(
+            StatusCode::FORBIDDEN,
+            &format!("{} may not assign cases", person.name),
+        );
+    }
+    let by = match said_by(api, who, &said.by, "who says so must be said") {
+        Ok(by) => by,
+        Err(answer) => return answer,
+    };
+    let Some(to) = api.core.people.named(&said.to) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            &format!("Helios knows nobody called {:?}", said.to),
+        );
+    };
+    if assign {
+        // As the person they would read it as.
+        let mut theirs = case.clone();
+        theirs["assigned"] = json!([{"person": to.name}]);
+        let them = Who::Person(to.clone());
+        if may_see(api, &them, &theirs).await != May::Read {
+            return error(
+                StatusCode::CONFLICT,
+                &format!(
+                    "{} cannot be given case {id}: it names them, or a ring they are in",
+                    to.name
+                ),
+            );
+        }
+    }
+    let now = helios_types::now_micros();
+    match api.core.cases.assign(id, &to.name, assign, &by, now).await {
+        Ok(case) => match may_see(api, who, &case).await {
+            May::Read => Json(case).into_response(),
+            _ => Json(crate::people::stub(&case)).into_response(),
+        },
+        Err(why) => refused("case", id, why),
+    }
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -1290,24 +1564,48 @@ fn no_agents() -> Response {
 const MOST_RUNS_LISTED: usize = 200;
 
 /// `GET /v1/agents/runs`: the newest runs, the newest first.
-async fn list_runs(State(api): State<Api>) -> Response {
+async fn list_runs(State(api): State<Api>, Extension(who): Extension<Who>) -> Response {
     let Some(agents) = &api.agents else {
         return Json(json!([])).into_response();
     };
     match agents.newest(MOST_RUNS_LISTED) {
-        Ok(all) => Json(all.iter().map(crate::agents::summary).collect::<Vec<_>>()).into_response(),
+        Ok(all) => {
+            // A run that read a case is read by whoever may read the case.
+            let mut shown = Vec::new();
+            for kept in &all {
+                let theirs = match kept.case {
+                    Some(case) => may_decide(&api, &who, case).await.is_ok(),
+                    None => true,
+                };
+                if theirs {
+                    shown.push(crate::agents::summary(kept));
+                }
+            }
+            Json(shown).into_response()
+        }
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
     }
 }
 
 /// `GET /v1/agents/runs/{id}`: one run, with everything it asked and was
 /// told.
-async fn one_run(State(api): State<Api>, Path(id): Path<String>) -> Response {
+async fn one_run(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    Path(id): Path<String>,
+) -> Response {
     let Some(agents) = &api.agents else {
         return error(StatusCode::NOT_FOUND, "there is no such run");
     };
     match agents.get(&id) {
-        Ok(Some(kept)) => Json(kept).into_response(),
+        Ok(Some(kept)) => {
+            if let Some(case) = kept.case
+                && may_decide(&api, &who, case).await.is_err()
+            {
+                return error(StatusCode::NOT_FOUND, "there is no such run");
+            }
+            Json(kept).into_response()
+        }
         Ok(None) => error(StatusCode::NOT_FOUND, "there is no such run"),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
     }
@@ -1330,7 +1628,11 @@ struct RunAsked {
 
 /// `POST /v1/agents/runs`: a person asks for a run. It is started and goes
 /// on behind; the answer is what to ask after it by.
-async fn start_run(State(api): State<Api>, body: Bytes) -> Response {
+async fn start_run(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    body: Bytes,
+) -> Response {
     let Ok(asked) = serde_json::from_slice::<RunAsked>(&body) else {
         return error(
             StatusCode::BAD_REQUEST,
@@ -1346,6 +1648,12 @@ async fn start_run(State(api): State<Api>, body: Bytes) -> Response {
             "the roles are onboarding, schema, detection, triage and tuning",
         );
     };
+    // A case is read for somebody who may read it themselves.
+    if let Some(case) = asked.case
+        && let Err(answer) = may_decide(&api, &who, case).await
+    {
+        return answer;
+    }
     // Only an open case is read: a closed one has been answered.
     if let (crate::agents::TRIAGE, Some(case)) = (role.name, asked.case) {
         match api.core.cases.one(case).await {
@@ -1497,13 +1805,21 @@ fn listed<'a>(
 }
 
 /// `GET /v1/alerts?state=open`: the alerts, the newest first (DESIGN 9.5).
-async fn alerts(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+async fn alerts(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    axum::extract::Query(given): Asked,
+) -> Response {
     let (state, limit, _) = match listed(&given, &["open", "closed"], &[]) {
         Ok(asked) => asked,
         Err(why) => return error(StatusCode::BAD_REQUEST, &why),
     };
     match api.core.cases.alerts(state, limit).await {
-        Ok(found) => Json(json!({ "alerts": found })).into_response(),
+        Ok(found) => {
+            // An alert is read by whoever may read its case.
+            let found = of_their_cases(&api, &who, found).await;
+            Json(json!({ "alerts": found })).into_response()
+        }
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
     }
 }
@@ -1511,7 +1827,11 @@ async fn alerts(State(api): State<Api>, axum::extract::Query(given): Asked) -> R
 /// `GET /v1/cases?state=open`: the cases, the newest first, each with its
 /// alerts. `detection=` gives those a detection had a part in, and
 /// `entity=` those with an alert on an entity.
-async fn cases(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+async fn cases(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    axum::extract::Query(given): Asked,
+) -> Response {
     let (state, limit, more) = match listed(
         &given,
         &["open", "closed", "merged"],
@@ -1525,12 +1845,23 @@ async fn cases(State(api): State<Api>, axum::extract::Query(given): Asked) -> Re
         detection: more[0],
         entity: more[1],
     };
+    // That a case is there says what it is about, where the cases asked
+    // for are those about something.
+    let about = which.detection.is_some() || which.entity.is_some();
     match api.core.cases.list(&which, limit).await {
-        Ok(mut found) => {
-            for case in &mut found {
-                could_reach(&api, case);
+        Ok(found) => {
+            let mut shown = Vec::new();
+            for mut case in found {
+                match may_see(&api, &who, &case).await {
+                    May::Read => {
+                        could_reach(&api, &mut case);
+                        shown.push(case);
+                    }
+                    May::Know if !about => shown.push(crate::people::stub(&case)),
+                    May::Know | May::Nothing => {}
+                }
             }
-            Json(json!({ "cases": found })).into_response()
+            Json(json!({ "cases": shown })).into_response()
         }
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
     }
@@ -1584,13 +1915,13 @@ pub(crate) fn could_reach(api: &Api, case: &mut serde_json::Value) {
 /// within reach, the most critical first (DESIGN 7.1, 7.5).
 async fn case_next(
     State(api): State<Api>,
+    Extension(who): Extension<Who>,
     Path(id): Path<i64>,
     axum::extract::Query(given): Asked,
 ) -> Response {
-    let case = match api.core.cases.one(id).await {
-        Ok(Some(case)) => case,
-        Ok(None) => return error(StatusCode::NOT_FOUND, &format!("there is no case {id}")),
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    let case = match readable(&api, &who, id).await {
+        Ok(case) => case,
+        Err(answer) => return answer,
     };
     let answered = asked(&given, &["from", "depth", "limit"]).and_then(|values| {
         let asked = crate::graph::Reaching {
@@ -1753,11 +2084,17 @@ pub(crate) fn watched(api: &Api, requests: &mut serde_json::Value) {
 
 /// `GET /v1/cases/{id}`: one case, its alerts, and the signals on its
 /// entities.
-async fn one_case(State(api): State<Api>, Path(id): Path<i64>) -> Response {
-    match api.core.cases.one(id).await {
-        Ok(Some(case)) => Json(case_shown(&api, case, CASE_SIGNALS).await).into_response(),
-        Ok(None) => error(StatusCode::NOT_FOUND, &format!("there is no case {id}")),
-        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+async fn one_case(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    Path(id): Path<i64>,
+) -> Response {
+    match readable(&api, &who, id).await {
+        Ok(case) => {
+            was_read(&api, &case, who.name()).await;
+            Json(case_shown(&api, case, CASE_SIGNALS).await).into_response()
+        }
+        Err(answer) => answer,
     }
 }
 
@@ -1767,7 +2104,9 @@ async fn one_case(State(api): State<Api>, Path(id): Path<i64>) -> Response {
 struct Disposed {
     /// `true`, `benign` or `expected`.
     disposition: String,
-    /// Who says so, as they name themselves.
+    /// Who says so, as they name themselves. A person Helios knows is
+    /// recorded under their own name, and may leave it out.
+    #[serde(default)]
     by: String,
     #[serde(default)]
     note: String,
@@ -1775,21 +2114,32 @@ struct Disposed {
 
 /// `POST /v1/cases/{id}/dispose`: a person says what a case was, which
 /// closes it and is recorded against the detections that had a part.
-async fn dispose(State(api): State<Api>, Path(id): Path<i64>, body: Bytes) -> Response {
+async fn dispose(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
     let Ok(said) = serde_json::from_slice::<Disposed>(&body) else {
         return error(
             StatusCode::BAD_REQUEST,
             r#"expected {"disposition": "true, benign or expected", "by": "who says", "note": "why"}"#,
         );
     };
-    if said.by.trim().is_empty() {
-        return error(StatusCode::BAD_REQUEST, "who says so must be said");
+    // Nobody decides on a case they may not read: one that names them
+    // least of all (DESIGN 12.3).
+    if let Err(answer) = may_decide(&api, &who, id).await {
+        return answer;
     }
+    let by = match said_by(&api, &who, &said.by, "who says so must be said") {
+        Ok(by) => by,
+        Err(answer) => return answer,
+    };
     let now = helios_types::now_micros();
     let disposed = api
         .core
         .cases
-        .dispose(id, &said.disposition, &said.by, &said.note, now)
+        .dispose(id, &said.disposition, &by, &said.note, now)
         .await;
     match disposed {
         Ok((case, lines)) => {
@@ -1816,6 +2166,7 @@ async fn dispose(State(api): State<Api>, Path(id): Path<i64>, body: Bytes) -> Re
 #[serde(deny_unknown_fields)]
 struct Referred {
     /// Who asks, as they name themselves.
+    #[serde(default)]
     by: String,
     /// What they want to know.
     #[serde(default)]
@@ -1825,23 +2176,27 @@ struct Referred {
 /// `POST /v1/cases/{id}/refer`: somebody asks that Horae be asked about
 /// a case. It is published in the `referrals` feed, and changes nothing
 /// else about the case.
-async fn refer(State(api): State<Api>, Path(id): Path<i64>, body: Bytes) -> Response {
+async fn refer(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
     let Ok(said) = serde_json::from_slice::<Referred>(&body) else {
         return error(
             StatusCode::BAD_REQUEST,
             r#"expected {"by": "who asks", "question": "what they want to know"}"#,
         );
     };
-    if said.by.trim().is_empty() {
-        return error(StatusCode::BAD_REQUEST, "who asks must be said");
+    if let Err(answer) = may_decide(&api, &who, id).await {
+        return answer;
     }
+    let by = match said_by(&api, &who, &said.by, "who asks must be said") {
+        Ok(by) => by,
+        Err(answer) => return answer,
+    };
     let now = helios_types::now_micros();
-    match api
-        .core
-        .cases
-        .refer(id, &said.by, &said.question, now)
-        .await
-    {
+    match api.core.cases.refer(id, &by, &said.question, now).await {
         Ok((case, lines)) => {
             if let Err(e) = api.core.feeds.publish(&lines, now).await {
                 tracing::error!(case = id, "its referral could not be published: {e:#}");
@@ -1866,6 +2221,7 @@ async fn refer(State(api): State<Api>, Path(id): Path<i64>, body: Bytes) -> Resp
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Contained {
+    #[serde(default)]
     by: String,
     /// `end_sessions`, `suspend`, `isolate` or `block`.
     action: String,
@@ -1913,16 +2269,25 @@ fn refused(what: &str, id: i64, why: crate::cases::Refused) -> Response {
 /// reason, that something be contained (DESIGN 13.4). Helios does not do
 /// it. The request is kept with the case and published in the `requests`
 /// feed for whoever owns the thing, with a nudge to read it now.
-async fn contain(State(api): State<Api>, Path(id): Path<i64>, body: Bytes) -> Response {
+async fn contain(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
     let Ok(said) = serde_json::from_slice::<Contained>(&body) else {
         return error(
             StatusCode::BAD_REQUEST,
             r#"expected {"by": "who asks", "action": "suspend", "target": "user:deploy", "note": "why"}"#,
         );
     };
-    if said.by.trim().is_empty() {
-        return error(StatusCode::BAD_REQUEST, "who asks must be said");
+    if let Err(answer) = may_decide(&api, &who, id).await {
+        return answer;
     }
+    let by = match said_by(&api, &who, &said.by, "who asks must be said") {
+        Ok(by) => by,
+        Err(answer) => return answer,
+    };
     let now = helios_types::now_micros();
     // What the name means now is what Nomos can know it by.
     let meant = helios_graph::Entity::parse(&said.target)
@@ -1939,7 +2304,7 @@ async fn contain(State(api): State<Api>, Path(id): Path<i64>, body: Bytes) -> Re
     let asked = crate::cases::Contain {
         action: &said.action,
         target: &said.target,
-        by: &said.by,
+        by: &by,
         note: &said.note,
         nomos,
         meant,
@@ -1957,6 +2322,7 @@ async fn contain(State(api): State<Api>, Path(id): Path<i64>, body: Bytes) -> Re
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Withdrawn {
+    #[serde(default)]
     by: String,
     #[serde(default)]
     note: String,
@@ -1964,18 +2330,41 @@ struct Withdrawn {
 
 /// `POST /v1/requests/{id}/withdraw`: a person takes a request back.
 /// Whoever did what it asked is told that it is asked no longer.
-async fn withdraw(State(api): State<Api>, Path(id): Path<i64>, body: Bytes) -> Response {
+async fn withdraw(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Response {
     let Ok(said) = serde_json::from_slice::<Withdrawn>(&body) else {
         return error(
             StatusCode::BAD_REQUEST,
             r#"expected {"by": "who says so", "note": "why"}"#,
         );
     };
-    if said.by.trim().is_empty() {
-        return error(StatusCode::BAD_REQUEST, "who says so must be said");
+    // A request is its case's: taken back by whoever may decide on that.
+    if matches!(who, Who::Person(_)) {
+        let all = api.core.cases.requests(false, crate::cases::MOST_LISTED);
+        let case = match all.await {
+            Ok(all) => all
+                .iter()
+                .find(|request| request["request"] == id)
+                .and_then(|request| request["case"].as_i64()),
+            Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+        };
+        let Some(case) = case else {
+            return error(StatusCode::NOT_FOUND, &format!("there is no request {id}"));
+        };
+        if readable(&api, &who, case).await.is_err() {
+            return error(StatusCode::NOT_FOUND, &format!("there is no request {id}"));
+        }
     }
+    let by = match said_by(&api, &who, &said.by, "who says so must be said") {
+        Ok(by) => by,
+        Err(answer) => return answer,
+    };
     let now = helios_types::now_micros();
-    match api.core.cases.withdraw(id, &said.by, &said.note, now).await {
+    match api.core.cases.withdraw(id, &by, &said.note, now).await {
         Ok((case, lines)) => match told(&api, &lines, now).await {
             Ok(()) => Json(case_shown(&api, case, CASE_SIGNALS).await).into_response(),
             Err(answer) => answer,
@@ -1987,7 +2376,11 @@ async fn withdraw(State(api): State<Api>, Path(id): Path<i64>, body: Bytes) -> R
 /// `GET /v1/requests?state=open`: what has been asked for, the newest
 /// first, each that stands with what the thing has done since; and what
 /// can be asked for. `state=all` gives those withdrawn too.
-async fn requests(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+async fn requests(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    axum::extract::Query(given): Asked,
+) -> Response {
     let standing = match asked(&given, &["state"]) {
         Ok(values) => match values[0] {
             None | Some("open") => true,
@@ -2003,6 +2396,8 @@ async fn requests(State(api): State<Api>, axum::extract::Query(given): Asked) ->
         .await
     {
         Ok(found) => {
+            // A request is read by whoever may read its case.
+            let found = of_their_cases(&api, &who, found).await;
             let mut found = serde_json::Value::from(found);
             watched(&api, &mut found);
             Json(json!({ "requests": found, "actions": actions() })).into_response()
@@ -2014,7 +2409,11 @@ async fn requests(State(api): State<Api>, axum::extract::Query(given): Asked) ->
 /// `GET /v1/rings`: the rings that stand, the latest changed first
 /// (DESIGN 7.3). `state=all` gives those that are gone too, and
 /// `entity=user:ann` those an entity is or was in.
-async fn rings(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+async fn rings(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    axum::extract::Query(given): Asked,
+) -> Response {
     let values = match asked(&given, &["state", "entity"]) {
         Ok(values) => values,
         Err(why) => return error(StatusCode::BAD_REQUEST, &why),
@@ -2031,7 +2430,8 @@ async fn rings(State(api): State<Api>, axum::extract::Query(given): Asked) -> Re
         (Some(_), None) => return error(StatusCode::BAD_REQUEST, "state is standing or all"),
     };
     match found {
-        Ok(found) => {
+        Ok(mut found) => {
+            found.retain(|ring| !in_ring(&who, ring));
             Json(json!({ "rings": found, "search": api.core.rings.stats() })).into_response()
         }
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
@@ -2040,12 +2440,85 @@ async fn rings(State(api): State<Api>, axum::extract::Query(given): Asked) -> Re
 
 /// `GET /v1/rings/{id}`: one ring, standing or gone: who is and was in it
 /// and when, what ties its members, and its marks.
-async fn one_ring(State(api): State<Api>, Path(id): Path<i64>) -> Response {
+async fn one_ring(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    Path(id): Path<i64>,
+) -> Response {
     match api.core.rings.one(id).await {
-        Ok(Some(ring)) => Json(ring).into_response(),
-        Ok(None) => error(StatusCode::NOT_FOUND, &format!("there is no ring {id}")),
+        Ok(Some(ring)) if !in_ring(&who, &ring) => {
+            let mut ring = ring;
+            ring["edges"] = ring_edges(&api, &ring).into();
+            Json(ring).into_response()
+        }
+        Ok(_) => error(StatusCode::NOT_FOUND, &format!("there is no ring {id}")),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
     }
+}
+
+/// Whether who asks is or was in a ring: nobody reads a ring they are
+/// in (DESIGN 14).
+pub(crate) fn in_ring(who: &Who, ring: &serde_json::Value) -> bool {
+    let Who::Person(person) = who else {
+        return false;
+    };
+    ring["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|member| member["entity"].as_str())
+        .any(|entity| person.is.contains(entity))
+}
+
+/// The edges a ring's ties rest on, so that "these share a device" can
+/// be checked before anybody is asked about it (DESIGN 14): what each of
+/// two members did to the thing they share, and what each did to the
+/// other, as the graph holds it now.
+pub(crate) fn ring_edges(api: &Api, ring: &serde_json::Value) -> Vec<serde_json::Value> {
+    let mut pairs = std::collections::BTreeSet::new();
+    for bond in ring["bonds"].as_array().into_iter().flatten().take(100) {
+        let (Some(a), Some(b)) = (bond["a"].as_str(), bond["b"].as_str()) else {
+            continue;
+        };
+        for why in bond["why"].as_array().into_iter().flatten() {
+            match why["because"].as_str() {
+                Some("shares") => {
+                    if let Some(shared) = why["observable"].as_str() {
+                        pairs.insert((a.to_string(), shared.to_string()));
+                        pairs.insert((b.to_string(), shared.to_string()));
+                    }
+                }
+                Some("each_did") => {
+                    pairs.insert((a.to_string(), b.to_string()));
+                    pairs.insert((b.to_string(), a.to_string()));
+                }
+                // Taking turns and acting alike rest on no edge between
+                // the two: their profiles show those.
+                _ => {}
+            }
+        }
+    }
+    let window = helios_graph::Window {
+        from: None,
+        to: None,
+    };
+    let mut edges = Vec::new();
+    for (subject, object) in pairs {
+        let (Ok(from), Ok(to)) = (
+            helios_graph::Entity::parse(&subject),
+            helios_graph::Entity::parse(&object),
+        ) else {
+            continue;
+        };
+        let done = api
+            .core
+            .graph
+            .with(|graph| graph.between(&from, &to, window));
+        if !done.is_empty() {
+            edges.push(json!({"subject": subject, "object": object, "did": done}));
+        }
+    }
+    edges
 }
 
 /// `POST /v1/rings/find`: looks for rings now, and not at the next time

@@ -41,7 +41,7 @@ enum DetectionCommand {
 struct Decision {
     /// The detection: its pack and its rule, `sshd/root_login_accepted`.
     id: String,
-    /// Who decides. Recorded as given: Helios does not yet know people.
+    /// Who decides. Recorded as given.
     #[arg(long, env = "USER")]
     by: String,
     /// Why.

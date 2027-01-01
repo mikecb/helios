@@ -19,6 +19,7 @@ mod mcp;
 pub mod nomos;
 pub mod nudge;
 pub mod patterns;
+pub mod people;
 mod process;
 pub mod proposals;
 pub mod replay;
@@ -106,6 +107,10 @@ pub struct Config {
     /// How often rings are looked for (DESIGN 7.3). Nothing, and they are
     /// looked for only when asked.
     pub rings_interval: Duration,
+    /// The people Helios knows, each with a token of their own: a file
+    /// of JSON (DESIGN 14). Nothing, and it knows nobody, and a case
+    /// about people is read by whoever may read any.
+    pub people: Option<PathBuf>,
     /// How often the patterns on a schedule are looked at for any that
     /// are due (DESIGN 9.7). Nothing, and they are asked only when told.
     pub slow_interval: Duration,
@@ -169,6 +174,7 @@ impl Config {
             tidy_interval: Duration::from_secs(600),
             coverage_interval: Duration::from_secs(60),
             rings_interval: Duration::from_secs(3600),
+            people: None,
             slow_interval: Duration::from_secs(300),
             compaction: Compaction::default(),
             retention: Retention::default(),
@@ -203,7 +209,12 @@ pub struct Running {
 /// Opens the data directory, replays whatever the log holds that the table
 /// does not, and starts listening.
 pub async fn start(config: Config) -> Result<Running> {
-    if config.token.is_none() && !config.allow_unauthenticated && !config.http.ip().is_loopback() {
+    let people = people::People::open(config.people.as_deref())?;
+    if config.token.is_none()
+        && people.is_empty()
+        && !config.allow_unauthenticated
+        && !config.http.ip().is_loopback()
+    {
         bail!(
             "refusing to listen on {} with no token: anyone who can reach it could read and \
              write every event. Set HELIOS_TOKEN, or pass --allow-unauthenticated",
@@ -306,6 +317,7 @@ pub async fn start(config: Config) -> Result<Running> {
         nomos: Arc::new(nomos::Nomos::open(&config.data_dir)?),
         nudges: nudge::Nudges::new(&config.nudge)?,
         rings: Arc::new(rings::Rings::open(&config.data_dir).await?),
+        people: Arc::new(people),
         stats,
         time_bounds: config.time_bounds,
         flush_bytes: config.flush_bytes,
