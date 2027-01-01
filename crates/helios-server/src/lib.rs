@@ -63,7 +63,7 @@ pub struct Config {
     /// Where the tables' files are kept, as `s3://bucket/prefix` (DESIGN
     /// 8.1). `None`: in the data directory.
     pub files: Option<String>,
-    /// The name of a Helios that wrote this store and is gone for good,
+    /// The name of a Helios that kept this store and is gone for good,
     /// whose place this one takes.
     pub take_over: Option<String>,
     /// A directory of packs: the mappings that make events of records. Each
@@ -113,6 +113,10 @@ pub struct Config {
     /// How often small files are merged, snapshots expired and unreferenced
     /// files removed.
     pub tidy_interval: Duration,
+    /// How often the catalog is asked what other nodes have written, where
+    /// there can be others (DESIGN 15): what they commit is queried here
+    /// this long after, at most.
+    pub refresh_interval: Duration,
     /// How often Helios looks for sources that have gone silent, and writes
     /// down what it knows of each.
     pub coverage_interval: Duration,
@@ -187,6 +191,7 @@ impl Config {
             allow_unauthenticated: false,
             flush_interval: Duration::from_secs(60),
             tidy_interval: Duration::from_secs(600),
+            refresh_interval: Duration::from_secs(5),
             coverage_interval: Duration::from_secs(60),
             rings_interval: Duration::from_secs(3600),
             people: None,
@@ -266,6 +271,7 @@ pub async fn start(config: Config) -> Result<Running> {
     );
     tracing::info!(
         node = store.node(),
+        keeps = store.keeps(),
         catalog = store.catalog(),
         files = store.files().unwrap_or("the data directory"),
         "the store"
@@ -459,6 +465,14 @@ pub async fn start(config: Config) -> Result<Running> {
     );
 
     let mut listeners = Vec::new();
+    // Only where other nodes can write the store is there anything to
+    // learn from the catalog that this one did not put there.
+    if core.store.shared() {
+        listeners.push(tokio::spawn(
+            core.clone()
+                .refresh_periodically(config.refresh_interval, stopped.clone()),
+        ));
+    }
     if !config.rings_interval.is_zero() {
         listeners.push(tokio::spawn(
             core.clone()
@@ -645,6 +659,11 @@ impl Running {
     /// Flushes the buffer to the table now.
     pub async fn flush(&self) -> Result<()> {
         self.core.flush().await
+    }
+
+    /// Asks the catalog now what other nodes have written.
+    pub async fn refresh(&self) -> Result<usize> {
+        self.core.refresh().await
     }
 
     pub fn stats(&self) -> &ServerStats {

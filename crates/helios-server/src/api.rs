@@ -2215,6 +2215,12 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
         "processed_segments": load(&s.processed_segments),
         "process_cpu_seconds": process_cpu_seconds(),
     });
+    // This node among those that write the store, and what it has learned
+    // of the others' writing.
+    stats["node"] = api.core.store.node().into();
+    stats["keeps_the_store"] = api.core.store.keeps().into();
+    stats["refreshed_tables"] = load(&s.refreshed_tables).into();
+    stats["refresh_failures"] = load(&s.refresh_failures).into();
     // More than the macro will take in one object.
     stats["derived_events"] = load(&s.derived_events).into();
     stats["feed_lines"] = load(&s.feed_lines).into();

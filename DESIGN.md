@@ -960,8 +960,9 @@ routes changed. Three things follow, and each is deliberate:
   start is better than no records taken.
 
 **The log and many tables.** One log segment can hold rows for several tables, and
-they are committed one table at a time. Each commit records, in its snapshot, the
-last log segment all of whose rows for that table it holds. A segment's rows for
+they are committed one table at a time. Each commit records, in the table's
+properties and under the node's name (15), the last segment of that node's log
+all of whose rows for that table it holds. A segment's rows for
 every table are appended together, and a flush takes every table's buffer at one
 moment, so that number is the same for every table a flush commits and none can
 claim a segment it has only part of. The log is trimmed through that segment only
@@ -1162,19 +1163,19 @@ What it is not yet:
 - **It holds table pointers, who writes the store, and nothing else.**
   Definitions, checkpoints, cursors and cases are still files in the data
   directory of the one node.
-- **A catalog is one store's, and a store has one writer.** With the files on a
-  node's disk, a second Helios given the same database would find tables it
-  cannot read and, having a log, would step each back. It is refused instead,
-  before anything is changed: every table the catalog holds must be under the
-  data directory. With the files in object storage it could read them all, and
-  would be told by each table that its own log, numbered from one like the
-  first's, was written long ago. So the catalog names the writer (a property of
-  the namespace, `helios.writer`, holding a name made with the data directory),
-  the first to ask is written down, and any other is refused. A writer that is
-  gone for good is replaced by name (`--take-over`), by a Helios whose log is
-  empty. What this does not catch is a data directory copied whole and started
-  twice: the copy has the name too. That needs the writer to be seen to be
-  alive, which comes with more than one node taking records.
+- **A catalog is one store's.** With the files on a node's disk, a second
+  Helios given the same database would find tables it cannot read and, having a
+  log, would step each back. It is refused instead, before anything is changed:
+  every table the catalog holds must be under the data directory. With the
+  files in object storage it can read them all, and is one more node of the
+  same store (15).
+- **It names the store's keeper and does not watch it.** The node that expires
+  snapshots, removes files and merges them is a property of the namespace
+  (`helios.keeper`): the first to ask is written down, and is replaced only by
+  name (`--take-over`). Nothing sees that a keeper has stopped. Nor is a data
+  directory copied whole and started twice caught: the copy has the node's
+  name, and so its place in every table. Both need a node to be seen to be
+  alive, which nothing yet does.
 - **Helios does not serve Iceberg's REST interface.** Another engine reads the
   tables through the SQL catalog itself, or from a metadata file, as CI does
   with PyIceberg. That reader has not been pointed at the PostgreSQL catalog.
@@ -2384,6 +2385,46 @@ now is what keeps this from being a rewrite.
 - **Scaled out.** The same binary with roles split, an S3-compatible object store,
   and PostgreSQL. Receivers and query nodes scale on load; processors and derivers
   are partitioned by dataset and entity key; one committer per table.
+
+  **As built** (step 8, its third part). Any number of nodes write one store,
+  and there is not one committer per table: there is one log per node, and a
+  table is committed to by every node that has rows for it.
+  - *Whose log.* A node has a name, made with its data directory. Every commit
+    that brings a node's rows also sets a property of the table, named for the
+    node, to the last segment of its log the table now holds all of
+    (`helios.log.<node>`): one metadata file says both, so they cannot come
+    apart, and no node's commit speaks for another's log whichever is made on
+    top of which. Replay at start asks each table for this node's figure, as it
+    asked for the one figure before. A store from before nodes had names said
+    it in each snapshot, of nobody; that is read still, for the keeper alone
+    and until a table names anyone.
+  - *Commits.* Appending files conflicts with nothing, so a commit that loses
+    the race for the catalog's row is made again on the table as the winner
+    left it, by the library or, for the one kind of lost race it gives up on,
+    by Helios, up to eight times. Each commit is marked with the flush that
+    made it, so that after an error the table can be asked whether it
+    happened: that the table moved on no longer says so.
+  - *Learning of the others.* Every five seconds a node asks the catalog, in
+    one question, where every table's metadata now is, and reads again only
+    those that moved. Rows it holds in memory are its own until committed, so
+    a query at one node sees the others' records up to a minute and five
+    seconds late.
+  - *Columns.* A node asks for the columns its packs name and builds rows in
+    them. If another adds columns, this one keeps writing files in the columns
+    it asked for, under the same column numbers, and reads the table in them;
+    Iceberg reads a file without a column as null there. A table a node only
+    reads takes whatever columns it comes to have.
+  - *Keeping.* One node expires snapshots, removes what nothing refers to and
+    merges small files (8.5). It looks at the catalog first, so that what the
+    others committed is part of the table before anything is judged to be part
+    of nothing, and a file is an hour old before it is removed, which is
+    longer than any flush is in flight. Its merge commit is the one Helios
+    writes itself (16), and is made again, up to four times, on a lost race.
+
+  What this does not do is the rest of the line above. Each node runs the whole
+  of Helios on what it takes: rules, derivations, the graph and cases are not
+  partitioned, and are not shared. The receivers do not yet scale apart from
+  the deciding, and no node only answers queries. That is the next part.
 - **Without the siblings.** Helios watching a product's customers, such as an AI API
   for distillation, has no Nomos to join: customers are not inventory. Entities,
   shares, profiles and rings are all Helios's own there, and what is particular to
@@ -2562,9 +2603,10 @@ Licence: MIT, as the siblings.
    nothing yet detects on what was asked (14).
 8. **Scale out.** Split roles, PostgreSQL, S3. Load tests at 20 TB a day.
    *In progress, in this order. Built: the catalog in PostgreSQL (8.5); the
-   tables' files in S3, with one writer to a store (8.1). To come: more than
-   one node writing a store; nodes that do part of the work, taking records or
-   answering queries; and what that is measured to carry.*
+   tables' files in S3 (8.1); any number of nodes writing one store, each with
+   its own log, and one of them keeping it (15). To come: nodes that do part of
+   the work, taking records or answering queries, with one deciding for all;
+   and what that is measured to carry.*
 9. **Heavier models.** Sequence, embedding and graph models, each against its
    baseline. Threat intelligence backwards. A pack for abuse of an API.
 

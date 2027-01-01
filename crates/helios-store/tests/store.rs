@@ -1404,43 +1404,309 @@ async fn a_catalog_that_is_another_stores_is_refused_and_left_alone() {
         )
         .unwrap();
     }
-    let said = failure(Store::open_kept(other.path(), &theirs, Some(&[]))).await;
-    if bucket().is_none() {
-        assert!(
-            said.contains("holds the table records at")
-                && said.contains("A catalog is one store's")
-                && said.contains("nothing has been changed"),
-            "{said}"
-        );
-    } else {
-        // Where the files are objects the second can read them all, and
-        // would write to the first one's tables as if its own log were
-        // theirs. The catalog says who writes, and it is not this one.
-        assert!(
-            said.contains("Two cannot write one store")
-                && said.contains("nothing has been changed")
-                && said.contains("--take-over"),
-            "{said}"
-        );
+    // Where the files are objects the second can read them all, and is
+    // one more node of the same store: see the tests of two nodes.
+    if bucket().is_some() {
+        return;
     }
+    let said = failure(Store::open_kept(other.path(), &theirs, Some(&[]))).await;
+    assert!(
+        said.contains("holds the table records at")
+            && said.contains("A catalog is one store's")
+            && said.contains("nothing has been changed"),
+        "{said}"
+    );
     // It found none of the first one's files, and with a log to make up for
     // them would have stepped each table back. Nothing was: the first opens
     // as it was.
     let store = open(dir.path()).await.unwrap();
     assert!(store.stepped_back().is_empty() && store.damaged().is_empty());
     assert_eq!(committed(&store).await.num_rows(), 1);
-    let first = store.node().to_string();
-    drop(store);
-    if bucket().is_none() {
+}
+
+/// Where these tests have a catalog and a bucket that two nodes can share:
+/// what the first of two data directories is given, for the second to be
+/// given too.
+async fn shared(dir: &Path) -> Option<Kept> {
+    let kept = kept(dir).await;
+    (kept.catalog.is_some() && kept.files.is_some()).then_some(kept)
+}
+
+/// How many rows a table's files hold.
+async fn rows_in(store: &Store, table: &str) -> usize {
+    rows_of_files(store, table).await.len()
+}
+
+#[tokio::test]
+async fn two_nodes_write_one_store_and_each_log_is_its_own() {
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let Some(kept) = shared(dir.path()).await else {
         return;
+    };
+    let a = Arc::new(
+        Store::open_kept(dir.path(), &kept, Some(&[]))
+            .await
+            .unwrap(),
+    );
+    // Three segments of the first one's log are written before the second
+    // is there at all.
+    append(&a, &[json("a", NOON, r#"{"of":"a","n":0}"#)], Some(3));
+    a.flush().await.unwrap().unwrap();
+
+    // The second has a log of its own, numbered from one. None of it is
+    // written, whatever the table says of the first one's.
+    let b = Arc::new(
+        Store::open_kept(other.path(), &kept, Some(&[]))
+            .await
+            .unwrap(),
+    );
+    assert!(a.keeps() && !b.keeps());
+    assert_ne!(a.node(), b.node());
+    assert_eq!(a.committed_wal_seq(RECORDS), Some(3));
+    assert_eq!(b.committed_wal_seq(RECORDS), None);
+    assert_eq!(rows_in(&b, RECORDS).await, 1);
+
+    // Both flush the same table, over and over, at once. A commit that
+    // loses the race is made again on what won.
+    const EACH: u64 = 12;
+    let writing = |store: Arc<Store>, of: &'static str, from: u64| {
+        tokio::spawn(async move {
+            for n in 1..=EACH {
+                let body = format!(r#"{{"of":"{of}","n":{n}}}"#);
+                append(&store, &[json("a", NOON + n as i64, &body)], Some(from + n));
+                store.flush().await.unwrap().unwrap();
+            }
+        })
+    };
+    let (first, second) = (writing(a.clone(), "a", 3), writing(b.clone(), "b", 0));
+    first.await.unwrap();
+    second.await.unwrap();
+
+    // Neither has seen the other's last commits until it looks.
+    assert!(a.refresh().await.unwrap() + b.refresh().await.unwrap() > 0);
+    assert_eq!(a.refresh().await.unwrap(), 0);
+    for store in [&a, &b] {
+        let mut raw: Vec<String> = rows_of_files(store, RECORDS)
+            .await
+            .iter()
+            .map(|row| row["raw"].as_str().unwrap().to_string())
+            .collect();
+        raw.sort();
+        let mut expected = vec![r#"{"of":"a","n":0}"#.to_string()];
+        for of in ["a", "b"] {
+            expected.extend((1..=EACH).map(|n| format!(r#"{{"of":"{of}","n":{n}}}"#)));
+        }
+        expected.sort();
+        assert_eq!(raw, expected);
+    }
+    // Each table says of each log how far it is written, and of no other.
+    assert_eq!(a.committed_wal_seq(RECORDS), Some(3 + EACH));
+    assert_eq!(b.committed_wal_seq(RECORDS), Some(EACH));
+
+    // And says so to each when it starts again.
+    let (a, b) = (Arc::into_inner(a).unwrap(), Arc::into_inner(b).unwrap());
+    drop((a, b));
+    let b = Store::open_kept(other.path(), &kept, Some(&[]))
+        .await
+        .unwrap();
+    let a = Store::open_kept(dir.path(), &kept, Some(&[]))
+        .await
+        .unwrap();
+    assert!(a.keeps() && !b.keeps());
+    assert_eq!(a.committed_wal_seq(RECORDS), Some(3 + EACH));
+    assert_eq!(b.committed_wal_seq(RECORDS), Some(EACH));
+    assert_eq!(rows_in(&a, RECORDS).await as u64, 1 + 2 * EACH);
+}
+
+#[tokio::test]
+async fn one_node_keeps_the_store_while_another_writes_it() {
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let Some(kept) = shared(dir.path()).await else {
+        return;
+    };
+    let a = Arc::new(
+        Store::open_kept(dir.path(), &kept, Some(&[]))
+            .await
+            .unwrap(),
+    );
+    let b = Arc::new(
+        Store::open_kept(other.path(), &kept, Some(&[]))
+            .await
+            .unwrap(),
+    );
+    const FIRST: u64 = 6;
+    const MORE: u64 = 14;
+    let row = |seq: u64| json("a", NOON + seq as i64, &format!(r#"{{"n":{seq}}}"#));
+    for seq in 1..=FIRST {
+        append(&b, &[row(seq)], Some(seq));
+        b.flush().await.unwrap().unwrap();
     }
 
+    // The second writes a settled hour while the first, which has written
+    // none of it, merges its files. The one that is not the keeper merges
+    // nothing and removes nothing, whenever it is asked.
+    let flushing = {
+        let b = b.clone();
+        tokio::spawn(async move {
+            for seq in FIRST + 1..=FIRST + MORE {
+                append(&b, &[row(seq)], Some(seq));
+                b.flush().await.unwrap().unwrap();
+                // A node flushes about once a minute. Even this often, a
+                // merge can lose the race for its commit every time it
+                // tries; it says so, has changed nothing, and is asked
+                // again.
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+        })
+    };
+    let policy = Compaction::default();
+    let mut merged = 0;
+    while !flushing.is_finished() {
+        match a.compact(&policy, clock(2)).await {
+            Ok(done) => merged += done.hours,
+            Err(e) => assert!(format!("{e:#}").contains("changed meanwhile"), "{e:#}"),
+        }
+        assert_eq!(b.compact(&policy, clock(2)).await.unwrap().hours, 0);
+        tokio::task::yield_now().await;
+    }
+    flushing.await.unwrap();
+    merged += a.compact(&policy, clock(2)).await.unwrap().hours;
+    assert!(merged > 0, "the keeper merged nothing");
+
+    b.refresh().await.unwrap();
+    for store in [&a, &b] {
+        let mut raw: Vec<String> = rows_of_files(store, RECORDS)
+            .await
+            .iter()
+            .map(|row| row["raw"].as_str().unwrap().to_string())
+            .collect();
+        raw.sort();
+        let mut expected: Vec<String> = (1..=FIRST + MORE)
+            .map(|n| format!(r#"{{"n":{n}}}"#))
+            .collect();
+        expected.sort();
+        assert_eq!(raw, expected);
+    }
+    assert!(manifests_of(&a, RECORDS).await < FIRST as usize + MORE as usize);
+    // Merging says nothing of anyone's log: the second one's is written
+    // as far as it was.
+    assert_eq!(b.committed_wal_seq(RECORDS), Some(FIRST + MORE));
+    assert_eq!(a.committed_wal_seq(RECORDS), None);
+
+    // What the merges replaced goes when the keeper tidies, and not when
+    // the other is asked to.
+    let retention = Retention {
+        snapshots: std::time::Duration::ZERO,
+        keep_snapshots: 1,
+        unreferenced: std::time::Duration::ZERO,
+    };
+    let later = std::time::SystemTime::now() + hours(7);
+    assert_eq!(b.tidy(&retention, later).await.unwrap(), Tidied::default());
+    let tidied = a.tidy(&retention, later).await.unwrap();
+    assert!(tidied.files > 0, "{tidied:?}");
+    b.refresh().await.unwrap();
+    assert_eq!(rows_in(&b, RECORDS).await as u64, FIRST + MORE);
+}
+
+#[tokio::test]
+async fn a_table_another_node_widens_is_written_in_the_columns_a_node_asked_for() {
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let Some(kept) = shared(dir.path()).await else {
+        return;
+    };
+    let a = Store::open_kept(dir.path(), &kept, Some(&[]))
+        .await
+        .unwrap();
+    let b = Store::open_kept(other.path(), &kept, Some(&[]))
+        .await
+        .unwrap();
+    // Both make the same table at once, and both have it.
+    let narrow = door_fields(false);
+    let (made, also) = tokio::join!(
+        a.ensure_table("door", "door", &narrow, HashMap::new()),
+        b.ensure_table("door", "door", &narrow, HashMap::new()),
+    );
+    assert_eq!(made.unwrap(), also.unwrap());
+
+    // The second holds rows of that shape when the first, started again
+    // with a newer pack, adds columns and writes rows with them.
+    b.append(
+        Some(1),
+        vec![("door".to_string(), door(&b, &narrow, [NOON, NOON]))],
+    )
+    .unwrap();
+    let wide = door_fields(true);
+    a.ensure_table("door", "door", &wide, HashMap::new())
+        .await
+        .unwrap();
+    a.append(
+        Some(1),
+        vec![("door".to_string(), door(&a, &wide, [NOON + 1, NOON + 1]))],
+    )
+    .unwrap();
+    a.flush().await.unwrap().unwrap();
+
+    // The second learns of it, and goes on in the columns it asked for:
+    // its rows are written, and the first one's are there for it to read.
+    assert_eq!(b.refresh().await.unwrap(), 1);
+    assert_eq!(b.schema("door").unwrap().fields().len(), narrow.len());
+    b.flush().await.unwrap().unwrap();
+    b.append(
+        Some(2),
+        vec![("door".to_string(), door(&b, &narrow, [NOON + 2, NOON + 2]))],
+    )
+    .unwrap();
+    b.flush().await.unwrap().unwrap();
+    assert_eq!(b.committed_wal_seq("door"), Some(2));
+    a.refresh().await.unwrap();
+    assert_eq!(rows_in(&a, "door").await, 6);
+    assert_eq!(rows_in(&b, "door").await, 6);
+    let view = a.view();
+    let table = &view.tables.iter().find(|t| t.name == "door").unwrap().table;
+    assert_eq!(
+        table.metadata().current_schema().as_struct().fields().len(),
+        wide.len()
+    );
+
+    // Started again and asking for the same columns, it is given the
+    // table's, and a table it never asked about is read as it is.
+    drop(b);
+    let b = Store::open_kept(other.path(), &kept, Some(&[]))
+        .await
+        .unwrap();
+    assert_eq!(b.schema("door").unwrap().fields().len(), wide.len());
+    b.ensure_table("door", "door", &narrow, HashMap::new())
+        .await
+        .unwrap();
+    assert_eq!(b.schema("door").unwrap().fields().len(), wide.len());
+}
+
+#[tokio::test]
+async fn a_keeper_that_is_gone_is_replaced_by_name() {
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let Some(kept) = shared(dir.path()).await else {
+        return;
+    };
+    let first = {
+        let a = Store::open_kept(dir.path(), &kept, Some(&[]))
+            .await
+            .unwrap();
+        append(&a, &[json("a", NOON, r#"{"n":1}"#)], Some(1));
+        a.flush().await.unwrap().unwrap();
+        a.node().to_string()
+    };
+    // A second node is one more writer, and does not keep the store.
+    let b = Store::open_kept(other.path(), &kept, Some(&[]))
+        .await
+        .unwrap();
+    assert!(!b.keeps());
+    drop(b);
+
     // The first is gone for good, and the second is told to take its
-    // place, by the name the refusal gave. Told the wrong name it is
-    // refused as before.
+    // place, by name. Told the wrong name it is refused.
     let taking = |from: &str| Kept {
         take_over: Some(from.to_string()),
-        ..theirs.clone()
+        ..kept.clone()
     };
     let said = failure(Store::open_kept(
         other.path(),
@@ -1448,34 +1714,35 @@ async fn a_catalog_that_is_another_stores_is_refused_and_left_alone() {
         None,
     ))
     .await;
-    assert!(said.contains("which is not who writes"), "{said}");
-    // Nor may it with a log of its own that holds records: the tables
-    // would take them for the first one's, written long ago.
+    assert!(
+        said.contains(&format!("says {first} keeps it"))
+            && said.contains("Nothing has been changed"),
+        "{said}"
+    );
+    // Nor may it with a log of its own that holds records: a table from
+    // before nodes had names would take them for the first one's.
     let said = failure(Store::open_kept(other.path(), &taking(&first), Some(&[1]))).await;
     assert!(said.contains("its own log holds records"), "{said}");
-    let store = Store::open_kept(other.path(), &taking(&first), Some(&[]))
+    let b = Store::open_kept(other.path(), &taking(&first), Some(&[]))
         .await
         .unwrap();
-    assert_ne!(store.node(), first);
-    assert_eq!(committed(&store).await.num_rows(), 1);
-    // It goes on from where the first left off: the log a table says it
-    // holds is the first one's, and the second's is numbered after it.
-    assert_eq!(store.committed_wal_seq(RECORDS), Some(1));
-    append(&store, &[json("a", NOON, r#"{"n":2}"#)], Some(2));
-    store.flush().await.unwrap().unwrap();
-    drop(store);
-    // And opens again with nothing said.
-    let store = Store::open_kept(other.path(), &theirs, None).await.unwrap();
-    assert_eq!(committed(&store).await.num_rows(), 2);
-    drop(store);
-    // The first, should it come back, is the one refused: where the two
-    // ask the same catalog. A catalog in a file beside each is two
-    // catalogs from the moment it is copied, and neither hears of the
-    // other.
-    if theirs.catalog.is_some() {
-        let said = failure(open(dir.path())).await;
-        assert!(said.contains("Two cannot write one store"), "{said}");
-    }
+    assert!(b.keeps());
+    assert_eq!(rows_in(&b, RECORDS).await, 1);
+    // Its log is its own: none of it is written yet.
+    assert_eq!(b.committed_wal_seq(RECORDS), None);
+    append(&b, &[json("a", NOON, r#"{"n":2}"#)], Some(1));
+    b.flush().await.unwrap().unwrap();
+    drop(b);
+    // It keeps the store from then on with nothing said, and the first,
+    // should it come back, is a writer like any other.
+    let b = Store::open_kept(other.path(), &kept, None).await.unwrap();
+    assert!(b.keeps());
+    let a = Store::open_kept(dir.path(), &kept, Some(&[]))
+        .await
+        .unwrap();
+    assert!(!a.keeps());
+    assert_eq!(a.committed_wal_seq(RECORDS), Some(1));
+    assert_eq!(rows_in(&a, RECORDS).await, 2);
 }
 
 #[tokio::test]

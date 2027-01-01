@@ -73,7 +73,17 @@ pub const QUERIES: &str = "queries";
 /// The table property naming the dataset a table of events holds.
 pub const DATASET_PROPERTY: &str = "helios.dataset";
 
-/// The snapshot property holding the last log segment a commit covers.
+/// The table property, with a node's name after it, holding the last
+/// segment of that node's log whose rows the table has all of.
+pub const LOG_PROPERTY: &str = "helios.log.";
+
+/// The snapshot properties naming the flush that made a commit, and the
+/// node whose flush it was.
+pub const COMMIT_PROPERTY: &str = "helios.commit";
+pub const NODE_PROPERTY: &str = "helios.node";
+
+/// The snapshot property that held the last log segment a commit covered,
+/// while a store had one writer. Read still: see [`table::wal_seq`].
 pub const WAL_SEQ_PROPERTY: &str = "helios.wal-seq";
 
 /// The Arrow schema of the table of records, without opening a store.
@@ -90,17 +100,16 @@ pub struct Kept {
     /// Where the tables' files are, as `s3://bucket/prefix`. Nothing, and
     /// they are in the data directory.
     pub files: Option<String>,
-    /// The name of a Helios that wrote this store and is gone for good,
-    /// whose place this one takes. A store has one writer, which the
-    /// catalog names; see [`Store::node`].
+    /// The name of a Helios that kept this store and is gone for good,
+    /// whose place this one takes: see [`Store::keeps`].
     pub take_over: Option<String>,
 }
 
 /// The name of the Helios whose data directory this is, made on first use.
 ///
-/// The log in this directory is numbered from one, and the tables say how
-/// much of it they hold. The name is what ties the two: a Helios with
-/// another directory, and so another log, is another Helios.
+/// The log in this directory is numbered from one, and each table says how
+/// much of it, by this name, it holds. The name is what ties the two: a
+/// Helios with another directory, and so another log, is another Helios.
 fn node_of(dir: &Path) -> Result<String> {
     let path = dir.join("node");
     match std::fs::read_to_string(&path) {
@@ -132,6 +141,8 @@ pub struct Store {
     catalog_name: &'static str,
     /// What this Helios is called, in the catalog and to whoever runs it.
     node: String,
+    /// Whether it is the one that keeps the store.
+    keeps: bool,
     /// The object storage the tables' files are in, where they are not on
     /// this node's disk.
     remote: Option<files::Remote>,
@@ -165,7 +176,16 @@ struct State {
 struct Held {
     /// The table as of the last commit this process made or loaded.
     table: Table,
+    /// The columns rows are given to this node in, and as files of them
+    /// are written. They are the table's own unless another node has added
+    /// some since this one asked for the columns it needs (`asked`): then
+    /// they are what the table had, which every reader still understands.
     schema: SchemaRef,
+    writes: iceberg::spec::SchemaRef,
+    /// Whether this node has said which columns it needs of the table, and
+    /// so builds rows to `schema`. A table it only reads takes whatever
+    /// columns the table comes to have.
+    asked: bool,
     /// The table's directory, where it has one: its files are synced there
     /// after each commit. Object storage has nothing to sync.
     dir: Option<PathBuf>,
@@ -179,6 +199,8 @@ impl Held {
     fn new(table: Table) -> Result<Self> {
         Ok(Self {
             schema: table::arrow_schema(&table)?,
+            writes: table.metadata().current_schema().clone(),
+            asked: false,
             dir: (!files::is_remote(table.metadata().location()))
                 .then(|| table::local_path(table.metadata().location())),
             table,
@@ -294,6 +316,7 @@ impl Store {
             stepped_back,
             damaged,
             remote,
+            keeps,
         } = table::open(&dir, &node, kept, log).await?;
         let mut tables = BTreeMap::new();
         for table in loaded {
@@ -304,6 +327,7 @@ impl Store {
             db,
             catalog_name,
             node,
+            keeps,
             remote,
             maintaining: tokio::sync::Mutex::new(()),
             skipped: Arc::default(),
@@ -324,10 +348,91 @@ impl Store {
     }
 
     /// What this Helios is called: a name made when its data directory
-    /// was, and kept there. The catalog names the one Helios that writes
-    /// a store by it.
+    /// was, and kept there. Each table says how far this node's log is
+    /// written by it.
     pub fn node(&self) -> &str {
         &self.node
+    }
+
+    /// Whether this is the node that keeps the store: the one of those
+    /// that write it that also expires snapshots, removes what nothing
+    /// refers to and merges small files ([`Store::tidy`],
+    /// [`Store::compact`]). The first to open a store keeps it. Where the
+    /// files are on this node's disk there is no other.
+    pub fn keeps(&self) -> bool {
+        self.keeps
+    }
+
+    /// Whether other nodes can write this store too: its files are where
+    /// they can reach them.
+    pub fn shared(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    fn of(&self) -> table::Of<'_> {
+        table::Of {
+            node: &self.node,
+            keeps: self.keeps,
+        }
+    }
+
+    /// Learns what other nodes have written since this one last looked:
+    /// tables they have made, and commits to the tables it knows. One
+    /// question of the catalog says whether anything has changed, and only
+    /// a table that has is read again.
+    ///
+    /// Rows this node holds in memory are untouched, and so are the columns
+    /// it builds them in: a table another node has added columns to is
+    /// read, and written, in the columns this node asked for until it asks
+    /// again. Returns how many tables were new or had moved on.
+    pub async fn refresh(&self) -> Result<usize> {
+        if !self.shared() {
+            return Ok(0);
+        }
+        let now = recover::locations(&self.db, self.catalog_name, table::namespace_name()).await?;
+        let stale: Vec<String> = {
+            let st = self.state.read().unwrap();
+            now.into_iter()
+                .filter(|(name, location)| {
+                    st.tables
+                        .get(name)
+                        .is_none_or(|held| held.table.metadata_location() != Some(location))
+                })
+                .map(|(name, _)| name)
+                .collect()
+        };
+        let mut moved = 0;
+        for name in stale {
+            let fresh = self
+                .catalog
+                .load_table(&table::ident(&name))
+                .await
+                .with_context(|| format!("reading the table {name} again"))?;
+            if self.adopt(&name, fresh)? {
+                moved += 1;
+            }
+        }
+        Ok(moved)
+    }
+
+    /// Takes a table as the catalog now has it, if that is later than what
+    /// is held. A commit is never undone by a reading that began before it.
+    fn adopt(&self, name: &str, fresh: Table) -> Result<bool> {
+        let mut st = self.state.write().unwrap();
+        let Some(held) = st.tables.get_mut(name) else {
+            st.tables.insert(name.to_string(), Held::new(fresh)?);
+            return Ok(true);
+        };
+        if table::version(&fresh) <= table::version(&held.table) {
+            return Ok(false);
+        }
+        let waiting = held.active.rows + held.frozen.rows > 0;
+        if !held.asked && !waiting {
+            held.schema = table::arrow_schema(&fresh)?;
+            held.writes = fresh.metadata().current_schema().clone();
+        }
+        held.table = fresh;
+        Ok(true)
     }
 
     /// Where the tables' files are, where that is not this node's disk.
@@ -371,7 +476,7 @@ impl Store {
                 dataset: dataset_of(&held.table),
                 schema: held.schema.clone(),
                 properties: held.table.metadata().properties().clone(),
-                wal_seq: table::wal_seq(&held.table),
+                wal_seq: table::wal_seq(&held.table, self.of()),
             })
             .collect()
     }
@@ -387,7 +492,9 @@ impl Store {
     /// The last log segment whose rows for this table are committed.
     pub fn committed_wal_seq(&self, table: &str) -> Option<u64> {
         let st = self.state.read().unwrap();
-        st.tables.get(table).and_then(|h| table::wal_seq(&h.table))
+        st.tables
+            .get(table)
+            .and_then(|h| table::wal_seq(&h.table, self.of()))
     }
 
     /// Makes the table of events for `dataset`, or adds to it whichever of
@@ -441,6 +548,36 @@ impl Store {
         properties: HashMap<String, String>,
     ) -> Result<SchemaRef> {
         let _one = self.flushing.lock().await;
+        // Another node may be making the same table, or adding the same
+        // columns, at this moment. Whichever loses looks again, and finds
+        // most or all of what it wanted done.
+        let mut tried = self.ensure_once(name, dataset, fields, &properties).await;
+        if tried.is_err() && self.shared() {
+            if let Ok(fresh) = self.catalog.load_table(&table::ident(name)).await {
+                self.adopt(name, fresh)?;
+            }
+            tried = self.ensure_once(name, dataset, fields, &properties).await;
+        }
+        let table = tried?;
+        let mut held = Held::new(table)?;
+        held.asked = true;
+        let schema = held.schema.clone();
+        // A new table's files are synced with its first commit.
+        self.state
+            .write()
+            .unwrap()
+            .tables
+            .insert(name.to_string(), held);
+        Ok(schema)
+    }
+
+    async fn ensure_once(
+        &self,
+        name: &str,
+        dataset: Option<&str>,
+        fields: &Fields,
+        properties: &HashMap<String, String>,
+    ) -> Result<Table> {
         let existing = {
             let st = self.state.read().unwrap();
             match st.tables.get(name) {
@@ -451,7 +588,7 @@ impl Store {
                 None => None,
             }
         };
-        let table = match existing {
+        match existing {
             Some(table) => {
                 let held = dataset_of(&table);
                 if held.as_deref() != dataset {
@@ -464,19 +601,10 @@ impl Store {
                         what(dataset)
                     );
                 }
-                table::widen(self.catalog.as_ref(), table, fields, &properties).await?
+                table::widen(self.catalog.as_ref(), table, fields, properties).await
             }
-            None => table::create(self.catalog.as_ref(), name, fields, properties).await?,
-        };
-        let held = Held::new(table)?;
-        let schema = held.schema.clone();
-        // A new table's files are synced with its first commit.
-        self.state
-            .write()
-            .unwrap()
-            .tables
-            .insert(name.to_string(), held);
-        Ok(schema)
+            None => table::create(self.catalog.as_ref(), name, fields, properties.clone()).await,
+        }
     }
 
     /// Adds batches to the in-memory buffers of the tables named, where
@@ -577,6 +705,7 @@ impl Store {
                         name: name.clone(),
                         table: held.table.clone(),
                         schema: held.schema.clone(),
+                        writes: held.writes.clone(),
                         dir: held.dir.clone(),
                         batches: held.frozen.batches.clone(),
                     });
@@ -622,12 +751,12 @@ impl Store {
             name,
             table,
             schema,
+            writes,
             dir,
             batches,
         } = work;
-        // A commit always says how far the log is covered, so carry the last
-        // figure forward when this flush has none of its own.
-        let wal_seq = wal_seq.max(table::wal_seq(&table));
+        // What the table says of this node's log never goes back.
+        let wal_seq = wal_seq.max(table::wal_seq(&table, self.of()));
 
         let rows = batches.iter().map(RecordBatch::num_rows).sum();
         let sorted = tokio::task::spawn_blocking(move || batch::sort_for_write(&schema, &batches))
@@ -640,7 +769,7 @@ impl Store {
             let rows = sorted.clone();
             tokio::task::spawn_blocking(move || words::by_hour(&rows, column))
         });
-        let files = table::write_files(&table, sorted)
+        let files = table::write_files(&table, writes, sorted)
             .await
             .context("writing data files")?;
         let filters = match filters {
@@ -661,15 +790,26 @@ impl Store {
                 .context("writing word filters")?,
         );
 
-        let committed = match table::commit(self.catalog.as_ref(), &table, files, wal_seq).await {
+        let id = uuid::Uuid::now_v7().to_string();
+        let committing = table::commit(
+            self.catalog.as_ref(),
+            &table,
+            files,
+            &self.node,
+            wal_seq,
+            &id,
+        )
+        .await;
+        let committed = match committing {
             Ok(committed) => committed,
             Err(e) => {
-                // An error does not prove the commit did not happen. Helios is
-                // the table's only writer, so if the table has moved on, it was
-                // this commit that moved it; writing the rows again would
-                // duplicate them.
+                // An error does not prove the commit did not happen, and
+                // writing the rows again would duplicate them. The table as
+                // it now is says whether it did: each commit is marked with
+                // the flush that made it. That the table has moved on says
+                // nothing, since other nodes move it too.
                 match table::reload(self.catalog.as_ref(), &table).await {
-                    Ok(now) if table::snapshot_id(&now) != table::snapshot_id(&table) => now,
+                    Ok(now) if table::has_commit(&now, &id) => now,
                     _ => return Err(e.context("committing")),
                 }
             }
@@ -677,7 +817,10 @@ impl Store {
         {
             let mut st = self.state.write().unwrap();
             let held = st.tables.get_mut(&name).expect("tables are not removed");
-            held.table = committed;
+            // Unless a later reading of the catalog got there first.
+            if table::version(&committed) > table::version(&held.table) {
+                held.table = committed;
+            }
             held.frozen = Buffer::default();
         }
 
@@ -708,6 +851,12 @@ impl Store {
     /// A table that cannot be tidied does not stop the others; the first
     /// failure is returned once all have been tried.
     pub async fn tidy(&self, retention: &Retention, now: SystemTime) -> Result<Tidied> {
+        // The store's keeper does this, and nobody else ([`Store::keeps`]),
+        // for every table there is, whoever made it.
+        if !self.keeps {
+            return Ok(Tidied::default());
+        }
+        self.refresh().await?;
         let names: Vec<String> = self.state.read().unwrap().tables.keys().cloned().collect();
         let mut total = Tidied::default();
         let mut failed = None;
@@ -736,6 +885,16 @@ impl Store {
         // No flush runs meanwhile. A flush's files are referred to by nothing
         // until it commits, and must not be taken for ones left behind.
         let _one = self.flushing.lock().await;
+        // What other nodes have committed is part of the table too, and
+        // must be known before anything is judged to be part of nothing.
+        if self.shared() {
+            let fresh = self
+                .catalog
+                .load_table(&table::ident(name))
+                .await
+                .context("reading the table as it is now")?;
+            self.adopt(name, fresh)?;
+        }
         let (mut table, dir) = {
             let st = self.state.read().unwrap();
             let held = st.tables.get(name).expect("tables are not removed");
@@ -756,18 +915,16 @@ impl Store {
             {
                 Ok((after, _)) => after,
                 // As with a flush, an error does not prove the commit did not
-                // happen, and Helios is the table's only writer.
+                // happen. If the table has moved on, by this or by another
+                // node's commit, it is gone on with as it now is: what it
+                // still refers to is asked of it below, whichever it was.
                 Err(e) => match table::reload(self.catalog.as_ref(), &table).await {
                     Ok(now) if now.metadata_location() != table.metadata_location() => now,
                     _ => return Err(e.context("expiring snapshots")),
                 },
             };
             tidied.snapshots = had.saturating_sub(after.metadata().snapshots().len());
-            let mut st = self.state.write().unwrap();
-            st.tables
-                .get_mut(name)
-                .expect("tables are not removed")
-                .table = after.clone();
+            self.adopt(name, after.clone())?;
             table = after;
         }
 
@@ -822,6 +979,11 @@ impl Store {
     /// cannot be compacted does not stop the others; the first failure is
     /// returned once all have been tried.
     pub async fn compact(&self, policy: &Compaction, now: SystemTime) -> Result<Compacted> {
+        // The store's keeper does this, and nobody else ([`Store::keeps`]).
+        if !self.keeps {
+            return Ok(Compacted::default());
+        }
+        self.refresh().await?;
         let names: Vec<String> = self.state.read().unwrap().tables.keys().cloned().collect();
         let mut total = Compacted::default();
         let mut failed = None;
@@ -883,42 +1045,54 @@ impl Store {
             // table as it is now. Only compaction takes files out of a
             // table, so the files read are still in it.
             let _one = self.flushing.lock().await;
-            let current = {
-                let st = self.state.read().unwrap();
-                st.tables
-                    .get(name)
-                    .expect("tables are not removed")
-                    .table
-                    .clone()
-            };
             done.hours += 1;
             done.files_in += inputs.len();
             done.files_out += outputs.len();
             done.bytes_in += bytes_in;
             done.bytes_out += outputs.iter().map(|f| f.file_size_in_bytes()).sum::<u64>();
             done.rows += inputs.iter().map(|f| f.rows).sum::<u64>();
-            let row = recover::CatalogRow::new(&self.db, self.catalog_name, current.identifier());
-            let replaced = {
-                let mut manifests = self.manifests.lock().await;
-                let new = compact::New {
-                    files: outputs,
-                    beside,
-                };
-                compact::replace(&row, &current, dir.as_deref(), &inputs, new, &mut manifests)
-                    .await
-                    .with_context(|| format!("replacing the files of hour {hour}"))
+            let new = compact::New {
+                files: outputs,
+                beside,
             };
-            // Whether or not that worked, the table is what the catalog now
-            // says it is.
-            let after = table::reload(self.catalog.as_ref(), &current).await;
-            if let Ok(after) = after {
-                let mut st = self.state.write().unwrap();
-                st.tables
-                    .get_mut(name)
-                    .expect("tables are not removed")
-                    .table = after;
-            }
-            replaced?;
+            // Other nodes commit too, and a commit of theirs between this
+            // one's reading the table and changing the catalog loses it
+            // the race. It is made again on the table as they left it.
+            let mut tries = 0;
+            let replaced = loop {
+                tries += 1;
+                if self.shared()
+                    && let Ok(fresh) = self.catalog.load_table(&table::ident(name)).await
+                {
+                    self.adopt(name, fresh)?;
+                }
+                let current = {
+                    let st = self.state.read().unwrap();
+                    st.tables
+                        .get(name)
+                        .expect("tables are not removed")
+                        .table
+                        .clone()
+                };
+                let row =
+                    recover::CatalogRow::new(&self.db, self.catalog_name, current.identifier());
+                let replaced = {
+                    let mut manifests = self.manifests.lock().await;
+                    let new = new.clone();
+                    compact::replace(&row, &current, dir.as_deref(), &inputs, new, &mut manifests)
+                        .await
+                };
+                // Whether or not that worked, the table is what the catalog
+                // now says it is.
+                if let Ok(after) = table::reload(self.catalog.as_ref(), &current).await {
+                    self.adopt(name, after)?;
+                }
+                match replaced {
+                    Err(e) if tries < 4 && e.downcast_ref::<recover::Moved>().is_some() => {}
+                    other => break other,
+                }
+            };
+            replaced.with_context(|| format!("replacing the files of hour {hour}"))?;
         }
         Ok(done)
     }
@@ -928,6 +1102,7 @@ struct Work {
     name: String,
     table: Table,
     schema: SchemaRef,
+    writes: iceberg::spec::SchemaRef,
     dir: Option<PathBuf>,
     batches: Vec<RecordBatch>,
 }
@@ -954,6 +1129,62 @@ mod tests {
         let schema = store.schema(RECORDS).unwrap();
         let batch = build_batch(&schema, &[record], &[parsed], TimeBounds::default()).unwrap();
         vec![(RECORDS.to_string(), batch)]
+    }
+
+    #[tokio::test]
+    async fn what_a_table_said_of_its_one_writers_log_is_the_keepers_and_nobody_elses() {
+        use iceberg::transaction::{ApplyTransactionAction, Transaction};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        assert!(store.keeps());
+        // A commit as they were made while a store had one writer: how far
+        // its log was written is said in the snapshot, of nobody by name.
+        let before = store.state.read().unwrap().tables[RECORDS].table.clone();
+        let tx = Transaction::new(&before);
+        let said = HashMap::from([(WAL_SEQ_PROPERTY.to_string(), "5".to_string())]);
+        let old = tx
+            .fast_append()
+            .set_snapshot_properties(said)
+            .apply(tx)
+            .unwrap()
+            .commit(store.catalog.as_ref())
+            .await
+            .unwrap();
+        let keeper = store.of();
+        let another = table::Of {
+            node: "another",
+            keeps: false,
+        };
+        assert_eq!(table::wal_seq(&old, keeper), Some(5));
+        assert_eq!(table::wal_seq(&old, another), None);
+        drop(store);
+
+        // The keeper goes on from there, and now says it by name.
+        let store = Store::open(dir.path()).await.unwrap();
+        assert_eq!(store.committed_wal_seq(RECORDS), Some(5));
+        store.append(Some(6), rows(&store, 6)).unwrap();
+        store.flush().await.unwrap().unwrap();
+        assert_eq!(store.committed_wal_seq(RECORDS), Some(6));
+        let now = store.state.read().unwrap().tables[RECORDS].table.clone();
+        let named = format!("{LOG_PROPERTY}{}", store.node());
+        assert_eq!(now.metadata().properties()[&named], "6");
+        // Once a table names anyone, what it said of nobody counts for
+        // nothing: a node it does not name has written none of its log.
+        assert_eq!(table::wal_seq(&now, another), None);
+        let unnamed = table::Of {
+            node: "unnamed",
+            keeps: true,
+        };
+        assert_eq!(table::wal_seq(&now, unnamed), None);
+        // And each commit can be known again by the flush that made it.
+        let snapshot = now.metadata().current_snapshot().unwrap();
+        let id = &snapshot.summary().additional_properties[COMMIT_PROPERTY];
+        assert!(table::has_commit(&now, id));
+        assert!(!table::has_commit(&now, "some-other-flush"));
+        assert_eq!(
+            snapshot.summary().additional_properties[NODE_PROPERTY],
+            store.node()
+        );
     }
 
     #[tokio::test]
