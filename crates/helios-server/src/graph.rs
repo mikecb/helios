@@ -5,6 +5,7 @@
 //! and added to as rows are stored, so that a question about one entity is
 //! answered without reading the table.
 
+use std::collections::HashSet;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
@@ -246,6 +247,26 @@ impl Edges {
             .unwrap()
             .neighbours(&entity, direction, window, outcome, predicate, limit);
         serde_json::to_value(found).map_err(|e| e.to_string())
+    }
+
+    /// The entities one did something to, or had something done by, from
+    /// a time on: `most` of them at most, the latest.
+    pub fn linked(&self, entity: &str, since: i64, most: usize) -> HashSet<String> {
+        let Ok(entity) = Entity::parse(entity) else {
+            return HashSet::new();
+        };
+        let window = Window {
+            from: Some(since),
+            to: None,
+        };
+        self.graph
+            .read()
+            .unwrap()
+            .neighbours(&entity, Direction::Both, window, None, None, most)
+            .neighbours
+            .into_iter()
+            .map(|neighbour| neighbour.entity)
+            .collect()
     }
 
     /// What one entity did to another.

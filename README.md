@@ -34,7 +34,9 @@ happened and what moved for the systems beside Helios. A pack's interactions
 make edges of events, who did what to what and how it went, and Helios answers
 from them what an entity touched and what touched it. A pack's bindings say what
 a name meant and when, the interface an address was lent to, and an edge is of
-what its names meant when it happened. Nothing gathers signals into alerts yet.
+what its names meant when it happened. A signal lands on the entities its event
+names; what the signals on an entity add up to opens an alert, alerts whose
+entities are tied join one case, and a person says what the case was.
 
 ```bash
 cargo build --release
@@ -595,7 +597,7 @@ is made and before it can be queried, and each event it fires on is a row of
 | `techniques` | The ATT&CK techniques the rule's tags name |
 | `dataset`, `source` | Where the event came from |
 | `event` | The event, whole, as JSON. A baseline's is the edge it judged and what it found of it |
-| `entities` | The entities it concerns, each as `kind:name`. A baseline's are the two ends of its edge; a rule's are not said yet |
+| `entities` | The entities it concerns, each as `kind:name`. A baseline's are the two ends of its edge. A rule's are what its event holds in the columns its dataset's interactions and bindings name entities by, each as what it meant when the event happened |
 
 A signal carries its event and does not point at it, so it still says what was
 found after the event's hour has been removed.
@@ -688,6 +690,82 @@ failures add up to ([derived events](#derived-events)). Two are marked as
 beyond anything here: a stolen key used once from a new address, and two
 people whose ordinary calls on one bucket fit together across a weekend.
 Nothing catches those yet, and the list says so.
+
+### Alerts and cases
+
+Most signals are weak on their own. Each lands on the entities it names, and
+what the signals on one entity add up to is its score (DESIGN 9.5):
+
+- A signal counts for its severity: 1 informational, 5 low, 20 medium, 60
+  high, 100 critical. A day later it counts for half.
+- One detection never counts for more than twice one signal: a second signal
+  of it adds half what the first did, a third a quarter. A rule that fires a
+  thousand times says little more than one that fires twice. What raises an
+  entity is several detections agreeing.
+- Where Nomos says the entity is in a system of `tier_1`, the score is
+  doubled; `tier_2`, half as much again.
+
+Where a score reaches 100 (`--alert-at`), an alert is opened on the entity. An
+alert joins the case of an open alert it is tied to: one signal named both
+entities, or one did something to the other in the graph, from a day before
+the earliest signal of either. Tied to none, it opens a case. Tied to several
+cases, it makes them one.
+
+```bash
+./target/release/helios case list
+```
+
+```bash
+./target/release/helios case show 1
+```
+
+```
+case 1  open  score 110.0  opened 2026-12-30T02:14:09.118204Z
+  address:198.51.100.7, host:bastion-2, user:root
+
+alert 1 on address:198.51.100.7  score 110.0
+    90.0  High          sshd/password_guessed_then_login             2 signals, last 2026-12-30T02:14:07.000000Z
+    20.0  Medium        sshd/root_login_accepted                     1 signals, last 2026-12-30T02:14:07.000000Z
+...
+```
+
+A person says what a case was: `true` (what it looked like), `benign` (real,
+and harmless) or `expected` (known to happen).
+
+```bash
+./target/release/helios case dispose 1 benign --note "the admin, as arranged"
+```
+
+That closes the case and its alerts, and is recorded against every detection
+that had a part in it, which is the main measure of whether a detection earns
+its place:
+
+```bash
+./target/release/helios case detections
+```
+
+Disposing of a case spends its signals: what happened to its entities before
+then does not count towards another alert. The same is over HTTP: `GET
+/v1/alerts`, `GET /v1/cases`, `GET /v1/cases/{id}` (with the signals on its
+entities, in order) and `POST /v1/cases/{id}/dispose`. Cases that are open are
+published in the `detections` [feed](FEEDS.md) and retired there when closed.
+
+- The weights, the half-life and the two tiers are fixed, and are a first
+  guess. Only the line an alert is opened at is set.
+- An alert stays open until its case is disposed of, however old its signals.
+  Nothing closes a case by itself, and nothing reopens one.
+- Signals do not yet land on rings, which is what finds several people each a
+  little odd (step 7). A case has no timeline of attempts and outcomes and no
+  statement of where it could go next (step 6); it shows its signals in order.
+- What is spent goes by the event's time. An event that happened before a
+  case was disposed of and arrives after is not counted for its entities.
+- Scores are held in memory and read again from the last seven days of
+  `signals` at start, all of them at once.
+- A dataset whose pack names no entities has them looked for where OCSF
+  usually holds them: `src_endpoint.ip`, `device.hostname`, `user.name`,
+  `actor.user.name`.
+- Whoever holds the token can dispose of a case, under whatever name they
+  give. Cases about people are not yet kept apart (DESIGN 14).
 
 ### Derived events
 
@@ -896,9 +974,10 @@ counted once. What to know about it:
 ### Feeds
 
 Helios publishes what the systems beside it read, in the shape they all
-publish in ([FEEDS.md](FEEDS.md); DESIGN 13.2). Two feeds so far: `events`,
-the derived events of derivations that say `publish: true`, and `series`, what
-each dataset received an hour and what each key of a published rate did.
+publish in ([FEEDS.md](FEEDS.md); DESIGN 13.2). Three feeds so far: `events`,
+the derived events of derivations that say `publish: true`; `series`, what
+each dataset received an hour and what each key of a published rate did; and
+`detections`, the cases that are open.
 
 ```bash
 curl -sS http://127.0.0.1:8760/feeds/v1/events/snapshot
@@ -910,8 +989,7 @@ the changes after it. What to know about it:
 
 - Nothing reads them yet but a test that reads as the convention says to.
   Horae reading them is a change to Horae.
-- The six other feeds of DESIGN 13.2 wait for what they would publish: there
-  are no alerts, cases, entities or graph yet.
+- The five other feeds of DESIGN 13.2 are not built.
 - An event's `entities` and `system` are null until Helios binds what it sees
   to them.
 
@@ -933,10 +1011,8 @@ the changes after it. What to know about it:
   tried when the other's mapping is proposed, and is not counted on.
 - The detection agent is started by a planted attack nothing would catch, and
   not yet by a technique nothing watches, a Sigma release or a case no
-  detection caught (DESIGN 12.1): there are no cases, and Helios does not yet
-  know which techniques its detections cover between them.
-- A rule's signal names no entities yet, and nothing adds signals up: there
-  are no alerts or cases (DESIGN 9.5).
+  detection caught (DESIGN 12.1): Helios does not yet know which techniques
+  its detections cover between them.
 - A detection that fires on everything writes a signal for everything. Nothing
   bounds it yet but the count in `helios detection list`.
 - Compaction merges files and does not sort across them. Rows stay in the order

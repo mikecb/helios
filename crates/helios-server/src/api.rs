@@ -75,6 +75,10 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/graph/neighbours", get(graph_neighbours))
         .route("/v1/graph/between", get(graph_between))
         .route("/v1/graph/meant", get(graph_meant))
+        .route("/v1/alerts", get(alerts))
+        .route("/v1/cases", get(cases))
+        .route("/v1/cases/{id}", get(one_case))
+        .route("/v1/cases/{id}/dispose", post(dispose))
         .route("/feeds/v1/{feed}/snapshot", get(feed_snapshot))
         .route("/feeds/v1/{feed}/changes", get(feed_changes))
         .route("/v1/detections/{pack}/{rule}/enable", post(enable))
@@ -563,7 +567,13 @@ async fn reject(State(api): State<Api>, Path(id): Path<String>, body: Bytes) -> 
 
 /// `GET /v1/detections`: every rule the packs hold, and whether it runs.
 async fn detections(State(api): State<Api>) -> Response {
-    Json(json!({ "detections": api.core.detections.list() })).into_response()
+    // What became of the cases each had a part in: the main measure of
+    // whether a detection earns its place (DESIGN 9.5).
+    let disposed = match api.core.cases.disposed().await {
+        Ok(disposed) => disposed,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    };
+    Json(json!({ "detections": api.core.detections.list(), "disposed": disposed })).into_response()
 }
 
 /// `GET /v1/attacks`: every planted attack the packs hold, and the
@@ -975,7 +985,186 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
     stats["baselines"] = api.core.graph.baselines();
     stats["bindings"] = api.core.derivations.bound();
     stats["nomos"] = api.core.nomos.status();
+    stats["cases"] = api.core.cases.stats().await;
     stats
+}
+
+/// The state and the most of them that a list of alerts or cases is asked
+/// for, or why not.
+fn listed<'a>(
+    given: &'a [(String, String)],
+    states: &[&str],
+) -> Result<(Option<&'a str>, usize), String> {
+    let values = asked(given, &["state", "limit"])?;
+    if let Some(state) = values[0]
+        && !states.contains(&state)
+    {
+        return Err(format!("state is one of {}", states.join(", ")));
+    }
+    let limit = match values[1] {
+        None => 100,
+        Some(text) => text
+            .parse::<usize>()
+            .ok()
+            .filter(|limit| (1..=crate::cases::MOST_LISTED).contains(limit))
+            .ok_or(format!(
+                "limit is a number from 1 to {}",
+                crate::cases::MOST_LISTED
+            ))?,
+    };
+    Ok((values[0], limit))
+}
+
+/// `GET /v1/alerts?state=open`: the alerts, the newest first (DESIGN 9.5).
+async fn alerts(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+    let (state, limit) = match listed(&given, &["open", "closed"]) {
+        Ok(asked) => asked,
+        Err(why) => return error(StatusCode::BAD_REQUEST, &why),
+    };
+    match api.core.cases.alerts(state, limit).await {
+        Ok(found) => Json(json!({ "alerts": found })).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
+/// `GET /v1/cases?state=open`: the cases, the newest first, each with its
+/// alerts.
+async fn cases(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+    let (state, limit) = match listed(&given, &["open", "closed", "merged"]) {
+        Ok(asked) => asked,
+        Err(why) => return error(StatusCode::BAD_REQUEST, &why),
+    };
+    match api.core.cases.list(state, limit).await {
+        Ok(found) => Json(json!({ "cases": found })).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
+/// The most signals a case is shown with.
+const CASE_SIGNALS: usize = 200;
+
+/// The signals on a case's entities between the first and the last its
+/// alerts are of, in order: `CASE_SIGNALS` at most, and whether there were
+/// more. `Err` where they could not be read, which the case is shown
+/// without them for.
+pub(crate) async fn case_signals(
+    api: &Api,
+    case: &serde_json::Value,
+) -> Result<(Vec<serde_json::Value>, bool), String> {
+    let when = |name: &str| case[name].as_str().and_then(crate::feeds::parse_time);
+    let (Some(from), Some(to)) = (when("first_signal"), when("last_signal")) else {
+        return Ok((Vec::new(), false));
+    };
+    let entities: Vec<String> = case["entities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .take(50)
+        .map(|entity| format!("array_has(entities, '{}')", entity.replace('\'', "''")))
+        .collect();
+    if entities.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let sql = format!(
+        "SELECT time, detected_at, detection, title, kind, severity, techniques, dataset, \
+         source, entities, event FROM signals \
+         WHERE time >= to_timestamp_micros({from}) AND time <= to_timestamp_micros({to}) \
+         AND ({}) ORDER BY time, detection",
+        entities.join(" OR ")
+    );
+    let ran = match run_sql(api, &sql, CASE_SIGNALS).await {
+        Ok(ran) => ran,
+        Err(NotRun::Busy) => return Err("as many queries are running as may".to_string()),
+        Err(NotRun::OutOfTime) => return Err("reading them ran out of time".to_string()),
+        Err(NotRun::Failed(why)) => return Err(why),
+    };
+    let signals = ran
+        .lines
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+        .map(|mut signal| {
+            // The event is kept as text: shown as what it is.
+            if let Some(event) = signal["event"]
+                .as_str()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            {
+                signal["event"] = event;
+            }
+            signal
+        })
+        .collect();
+    Ok((signals, ran.truncated))
+}
+
+/// A case with the signals it is made of.
+pub(crate) async fn case_shown(api: &Api, mut case: serde_json::Value) -> serde_json::Value {
+    match case_signals(api, &case).await {
+        Ok((signals, more)) => {
+            case["signals"] = signals.into();
+            case["more_signals"] = more.into();
+        }
+        Err(why) => case["signals_not_read"] = why.into(),
+    }
+    case
+}
+
+/// `GET /v1/cases/{id}`: one case, its alerts, and the signals on its
+/// entities.
+async fn one_case(State(api): State<Api>, Path(id): Path<i64>) -> Response {
+    match api.core.cases.one(id).await {
+        Ok(Some(case)) => Json(case_shown(&api, case).await).into_response(),
+        Ok(None) => error(StatusCode::NOT_FOUND, &format!("there is no case {id}")),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
+/// What a case is said to have been.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Disposed {
+    /// `true`, `benign` or `expected`.
+    disposition: String,
+    /// Who says so, as they name themselves.
+    by: String,
+    #[serde(default)]
+    note: String,
+}
+
+/// `POST /v1/cases/{id}/dispose`: a person says what a case was, which
+/// closes it and is recorded against the detections that had a part.
+async fn dispose(State(api): State<Api>, Path(id): Path<i64>, body: Bytes) -> Response {
+    let Ok(said) = serde_json::from_slice::<Disposed>(&body) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            r#"expected {"disposition": "true, benign or expected", "by": "who says", "note": "why"}"#,
+        );
+    };
+    if said.by.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, "who says so must be said");
+    }
+    let now = helios_types::now_micros();
+    let disposed = api
+        .core
+        .cases
+        .dispose(id, &said.disposition, &said.by, &said.note, now)
+        .await;
+    match disposed {
+        Ok((case, lines)) => {
+            if let Err(e) = api.core.feeds.publish(&lines, now).await {
+                tracing::error!(case = id, "its closing could not be published: {e:#}");
+            }
+            Json(case).into_response()
+        }
+        Err(crate::cases::Refused::Unknown) => {
+            error(StatusCode::NOT_FOUND, &format!("there is no case {id}"))
+        }
+        Err(crate::cases::Refused::Cannot(why)) => error(StatusCode::CONFLICT, &why),
+        Err(crate::cases::Refused::Failed(e)) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"))
+        }
+    }
 }
 
 fn error(status: StatusCode, message: &str) -> Response {

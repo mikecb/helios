@@ -244,7 +244,7 @@ async fn what_logged_in_is_the_item_nomos_says_it_is() {
     }
     let edge = packs.path().join("sshd/derivations/address_to_host.yml");
     let text = std::fs::read_to_string(&edge).unwrap();
-    std::fs::write(&edge, format!("{text}within: 1s\nwait: 1s\n")).unwrap();
+    std::fs::write(&edge, format!("{text}within: 1s\nwait: 2s\n")).unwrap();
 
     // A token is not sent in the clear to another machine: Helios does
     // not start to.

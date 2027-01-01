@@ -31,7 +31,7 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// The sshd pack, with its sessions told of a second after they happen
+/// The sshd pack, with its sessions told of two seconds after they happen
 /// and not thirty, so that a test can wait for one.
 fn packs_with_sshd(dir: &Path) {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sshd");
@@ -40,7 +40,10 @@ fn packs_with_sshd(dir: &Path) {
     let path = sshd.join("derivations/session.yml");
     let session = std::fs::read_to_string(&path).unwrap();
     assert!(session.contains("publish: true"));
-    std::fs::write(&path, session.replace("within: 1d", "within: 1d\nwait: 1s")).unwrap();
+    // Two seconds, and not one: sshd's time has no fraction, so a line sent
+    // late in a second is nearly a second old when it arrives, and one that
+    // is older than the wait is late and is not counted.
+    std::fs::write(&path, session.replace("within: 1d", "within: 1d\nwait: 2s")).unwrap();
 }
 
 async fn send(server: &Running, line: &str) {
@@ -91,11 +94,23 @@ async fn changes(server: &Running, after: &str, n: usize) -> (Vec<Value>, Value)
         if lines.len() >= n {
             return (lines, trailer);
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "{} lines after {after}, and {n} were waited for",
-            lines.len()
-        );
+        if started.elapsed() >= Duration::from_secs(20) {
+            // What Helios says of itself, to tell what it was waiting on.
+            let said = |path: &'static str| async move {
+                reqwest::get(format!("http://{}{path}", server.http))
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap()
+            };
+            panic!(
+                "{} lines after {after}, and {n} were waited for\nstats: {}\nderivations: {}",
+                lines.len(),
+                said("/v1/stats").await,
+                said("/v1/derivations").await,
+            );
+        }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -252,9 +267,9 @@ async fn a_published_event_is_read_by_a_snapshot_and_the_changes_after_it() {
             "as_of is not a parameter of this",
         ),
         (
-            "detections/snapshot",
+            "referrals/snapshot",
             404,
-            "there is no feed \\\"detections\\\"",
+            "there is no feed \\\"referrals\\\"",
         ),
     ] {
         let (was, text) = refused(&server, path).await;

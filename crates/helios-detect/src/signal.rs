@@ -76,6 +76,19 @@ pub fn severity(level: Level) -> (i32, &'static str) {
     }
 }
 
+/// What OCSF calls a severity it numbers.
+pub fn severity_name(severity_id: i32) -> &'static str {
+    match severity_id {
+        1 => "Informational",
+        2 => "Low",
+        3 => "Medium",
+        4 => "High",
+        5 => "Critical",
+        6 => "Fatal",
+        _ => "Unknown",
+    }
+}
+
 /// The columns of the table of signals.
 pub fn fields() -> Fields {
     let text = |name: &str, nullable: bool| Field::new(name, DataType::Utf8, nullable);

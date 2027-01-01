@@ -1259,15 +1259,14 @@ it, laid out as attempts and outcomes (7.5), and a statement of where it could g
 next (7.4): what its entities can now reach, and how near the closest critical
 system is. That distance raises a case's priority.
 
-*Built in step 3: the signal, and no more of this section.* A rule that is on
+*Built in step 3: the signal.* A rule that is on
 is run on each batch of events as it is made, and each event it fires on is a
 row of the table `signals`: the event's time, when it was found, the detection
 and the version of its text, its level as OCSF numbers severity, the techniques
 it names, the dataset and source, and the event itself as JSON. The event is
 carried and not pointed at, because a signal outlives its events (8.3), and
-because an event has no identity of its own yet to be pointed at by. A signal
-has no entities until they are resolved (step 4), so it lands on nothing and
-combines into nothing. Because it carries its event, a signal holds what its
+because an event has no identity of its own yet to be pointed at by. Because it
+carries its event, a signal holds what its
 dataset holds: whoever may not read a dataset may not read its signals, which
 access control has to know when there is any (14).
 
@@ -1281,6 +1280,45 @@ A person or an agent disposes of a case (true, benign, expected). The dispositio
 recorded against the detections that contributed, and is the main measure of whether
 a detection earns its place. A case about people is handled under 14. How a case
 relates to what Horae groups is in 13.3.
+
+**As built, alerts and cases** (step 5).
+
+- **Which entities a signal is on.** A rule does not say. Its dataset's
+  interactions and bindings already say which columns name entities and of what
+  kind (7, 5.3), so a signal's entities are what its event holds in those columns,
+  each as what it meant when the event happened. A dataset a derivation makes takes
+  the columns of the datasets it reads. A dataset no pack names entities for falls
+  back on where OCSF usually holds them.
+- **The stated rule.** A signal counts for its severity (1, 5, 20, 60, 100) and
+  for half of that a day later. The signals of one detection on one entity count
+  together for `2w(1 - 2^-c)`, where `c` is how many there are, each counted less
+  the older it is: one is `w`, two are one and a half, and no number of them is
+  two. So volume saturates and variety adds. The score is that summed over
+  detections, as of the entity's latest signal, and is a function of the set of
+  signals: the same in whatever order they arrive.
+- **Criticality.** The score is doubled where Nomos says the entity is in a
+  `tier_1` system and raised by half for `tier_2`. Only an interface can be tied
+  to Nomos yet (5.3), so this seldom applies. Aletheia's band is not shown.
+- **Alerts.** One open alert an entity, opened where its score reaches the line a
+  person set and refreshed as signals arrive. It is not closed by its score
+  falling.
+- **Cases.** A new alert joins the case of an open alert whose entity one signal
+  named with its own, or did something to it or had something done by it in the
+  graph, from a day before the earliest signal of either. Several such cases
+  become one, the oldest. Rings do not exist yet, so nothing accumulates on them.
+- **Disposition.** True, benign or expected, by a person. It closes the case and
+  its alerts, is recorded for each detection that had a part, and spends the
+  signals: what happened to those entities before then counts for nothing. It
+  goes by the event's time, because a signal not yet committed when Helios stops
+  is made again from the log at a new time of finding.
+- **Where it is kept.** Scores are in memory and are what the last seven days of
+  `signals` say, read at start. Alerts, cases and dispositions are in SQLite, since
+  people change them. After a crash an entity has the alert it had, because there
+  is one open alert an entity and what was disposed of is spent.
+
+Not built: accumulation on rings (step 7); the timeline of attempts and outcomes,
+where a case could go next and priority by distance (step 6); disposition by an
+agent (12); cases about people kept apart (14).
 
 ### 9.6 Replay and coverage
 
@@ -1720,6 +1758,13 @@ more than its reader wants, and the senders are in `coverage`. It is by time of
 receipt, and has no line for an hour Helios was not running. The other six feeds
 wait for what they would publish. Horae does not read these yet.
 
+`detections` (step 5) is one line a case that is open, with its entities, the
+Nomos systems they are in where Helios can say, the detections and techniques
+that have a part, and the worst severity; retired when the case is disposed of
+or becomes part of another. A case's alerts are its entities, so alerts have no
+lines of their own. This is the first feed in which a record ends, so the lines
+gained `retire`.
+
 ### 13.3 Cases and Horae's groups
 
 Helios and Horae each gather small things into one large thing, by different rules,
@@ -2049,9 +2094,8 @@ Licence: MIT, as the siblings.
    restart, and their events in tables of their own; rules on what derivations
    make (6.6); Sigma's correlations (9.1); sequences and fusion; a rate that
    left what is usual for it (9.3); the `events` and `series` feeds (13.2).
-   Not built: `detections`, which waits for alerts and cases (step 5); Horae
-   reading the feeds, which is a change to Horae; deriving again over what is
-   stored.*
+   `detections` came with alerts and cases in step 5. Not built: Horae reading
+   the feeds, which is a change to Horae; deriving again over what is stored.*
 5. **Entities and the graph.** Bindings, Nomos's `catalog` and `structure`,
    interactions, edge summaries, first-seen and neighbourhood queries. Counting
    baselines. Alerts and cases. The triage and tuning agents. Referrals to Horae.
@@ -2061,7 +2105,9 @@ Licence: MIT, as the siblings.
    kept as a table, and edges resolved by them (5.3); Nomos's `catalog`,
    `structure` and `inventory-changes` read, and an interface said to be the item
    with its hardware address (5.3); two counting baselines over the graph, whose
-   signals name entities (9.3). Next: alerts and cases.*
+   signals name entities (9.3); signals that land on entities and add up to
+   alerts, alerts that join cases, dispositions, and the `detections` feed (9.5,
+   13.2). Next: the triage and tuning agents.*
 6. **Graph patterns.** Rego, path questions, the anti-join with Nomos. Outcomes on
    edges, exploration and decoy patterns, where a case could go next. Requests for
    containment.
@@ -2176,6 +2222,9 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | What ties an entity to Nomos | A hardware address, the one key its feeds give that a log also does. Hosts by name, accounts and cloud resources wait for a key in the feeds (5.3) | 2026-12-31 |
 | What a baseline judges by | The edges that began before the one judged, not the ones that arrived before it: the same answer when asked again after a crash (9.3) | 2026-12-31 |
 | Who an entity's peers are | The others of one kind at the other end of the same thing done: accounts with accounts, addresses with addresses (9.3) | 2026-12-31 |
+| How signals add up | A sum over detections of a saturating count with a one-day half-life, so that it is the same in any order and one noisy detection cannot open an alert that several agreeing would (9.5) | 2026-12-31 |
+| Which entities a rule's signal is on | Those its dataset's interactions and bindings name, read from the event: a rule does not have to say (9.5) | 2026-12-31 |
+| What a disposition spends | What happened to the case's entities before it, by the event's time: the time a signal was found changes when the log is replayed (9.5) | 2026-12-31 |
 | What is published in `events` | What a derivation says to, with `publish: true`. Lines are written as events are made and a repeated or earlier telling is not written, so at-least-once tellings are published once (13.2) | 2026-12-31 |
 | What `series` is of | Each dataset by the hour, by time of receipt, and each key of a published rate. Not each sender: those are too many (13.2) | 2026-12-31 |
 | Helios's own outage and a rate | The buckets Helios was stopped for are not judged or learnt from (6.6) | 2026-12-31 |

@@ -64,7 +64,7 @@ fn packs_with_sshd(dir: &Path) -> PathBuf {
         sshd.join("derivations/brief.yml"),
         session
             .replace("dataset: sshd.session", "dataset: sshd.brief")
-            .replace("within: 1d", "within: 1d\nwait: 1s"),
+            .replace("within: 1d", "within: 1d\nwait: 2s"),
     )
     .unwrap();
     sshd

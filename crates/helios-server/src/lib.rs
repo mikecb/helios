@@ -9,6 +9,7 @@
 
 pub mod agents;
 mod api;
+pub mod cases;
 pub mod coverage;
 pub mod derive;
 pub mod detect;
@@ -73,6 +74,8 @@ pub struct Config {
     /// Where Nomos is, for reading what the estate is (DESIGN 13.1).
     /// `None`: it is not read, and what was read before is still held.
     pub nomos: Option<nomos::Settings>,
+    /// What alerts are judged by (DESIGN 9.5).
+    pub alerts: cases::Settings,
     pub http: SocketAddr,
     pub syslog_udp: Option<SocketAddr>,
     pub syslog_tcp: Option<SocketAddr>,
@@ -137,6 +140,7 @@ impl Config {
             agents: None,
             baselines: None,
             nomos: None,
+            alerts: cases::Settings::default(),
             http: SocketAddr::from(([127, 0, 0, 1], 8760)),
             syslog_udp: None,
             syslog_tcp: None,
@@ -274,6 +278,7 @@ pub async fn start(config: Config) -> Result<Running> {
         derivations,
         feeds: Arc::new(feeds::Feeds::open(&config.data_dir).await?),
         graph: graph::Edges::new(config.baselines),
+        cases: cases::Cases::open(&config.data_dir, config.alerts).await?,
         nomos: Arc::new(nomos::Nomos::open(&config.data_dir)?),
         stats,
         time_bounds: config.time_bounds,
@@ -287,6 +292,21 @@ pub async fn start(config: Config) -> Result<Running> {
         .load(&core.store, &core.every_event, helios_types::now_micros())
         .await?;
     tracing::info!(rows = edges, "the graph was read from the table of edges");
+    // And what signals add up to is what the table of signals says.
+    let (signals, lines) = core
+        .cases
+        .load(
+            &core.store,
+            &core.every_event,
+            &core.graph,
+            &core.nomos,
+            helios_types::now_micros(),
+        )
+        .await?;
+    if let Err(e) = core.feeds.publish(&lines, helios_types::now_micros()).await {
+        tracing::error!("cases could not be published in the feeds: {e:#}");
+    }
+    tracing::info!(signals, "the signals that still count were read");
     let next_seq = core
         .recover()
         .await
