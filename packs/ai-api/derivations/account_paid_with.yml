@@ -1,0 +1,22 @@
+title: An account was given a payment method
+description: >
+  A payment method put on an account is an edge from the account to the
+  method, by the fingerprint its processor gives it. Two accounts that pay
+  with one card share something few others carry, and that is the firmest
+  tie there is between accounts that say they are unrelated.
+kind: interaction
+reads: ai.api
+where:
+  card_added:
+    class_uid: 3004
+    activity_id: 1
+    entity.type: payment_method
+  condition: card_added
+subject:
+  kind: user
+  is: actor.user.uid
+predicate: used
+object:
+  kind: resource
+  is: entity.uid
+outcome: succeeded

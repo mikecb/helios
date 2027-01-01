@@ -1,0 +1,21 @@
+title: An account was refused by the API's policy again and again
+id: c7f30b58-9e24-4a1d-a5c6-2d8b4f6e1093
+status: test
+description: >
+  Twenty requests or more from one account were refused by policy within an
+  hour. This is a rule on the event the derivation refused_again_and_again
+  makes, and it fires once for each such event, when it is first told of.
+tags:
+  - attack.reconnaissance
+  - attack.t1595
+logsource:
+  product: helios
+  service: ai.api.refused_again_and_again
+detection:
+  first_told:
+    helios.revision: 1
+  condition: first_told
+falsepositives:
+  - A researcher measuring what the API refuses, with leave to
+  - An application that sends its users' text as it comes
+level: medium

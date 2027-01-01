@@ -1,0 +1,17 @@
+name = "ai-api"
+version = "1"
+description = "An AI model's API: each request to it, and what is done to its accounts, keys and payment methods, as JSON"
+ocsf = "1.9.0"
+
+[[dataset]]
+name = "ai.api"
+format = "json"
+mapping = "requests.vrl"
+personal = ["actor.user.uid", "actor.user.credential_uid", "user.uid", "src_endpoint.ip"]
+# Searched for one value: each data file keeps a filter of what it holds.
+index = ["actor.user.uid", "actor.user.credential_uid", "src_endpoint.ip", "api.request.uid"]
+
+# A rule for this log names fields as the log does, and those are read from
+# the record itself.
+[dataset.sigma]
+logsource = [{ product = "ai_api", service = "gateway" }]

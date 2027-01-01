@@ -1,0 +1,3559 @@
+[
+  {
+    "title": "After a day of two an hour, thirty an hour for three hours",
+    "records": [
+      {
+        "record": {
+          "timestamp": "2025-12-29T00:10:00Z",
+          "type": "request",
+          "request_id": "req_00074",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T00:40:00Z",
+          "type": "request",
+          "request_id": "req_00075",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T01:10:00Z",
+          "type": "request",
+          "request_id": "req_00076",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T01:40:00Z",
+          "type": "request",
+          "request_id": "req_00077",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T02:10:00Z",
+          "type": "request",
+          "request_id": "req_00078",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T02:40:00Z",
+          "type": "request",
+          "request_id": "req_00079",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T03:10:00Z",
+          "type": "request",
+          "request_id": "req_00080",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T03:40:00Z",
+          "type": "request",
+          "request_id": "req_00081",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T04:10:00Z",
+          "type": "request",
+          "request_id": "req_00082",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T04:40:00Z",
+          "type": "request",
+          "request_id": "req_00083",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T05:10:00Z",
+          "type": "request",
+          "request_id": "req_00084",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T05:40:00Z",
+          "type": "request",
+          "request_id": "req_00085",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T06:10:00Z",
+          "type": "request",
+          "request_id": "req_00086",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T06:40:00Z",
+          "type": "request",
+          "request_id": "req_00087",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T07:10:00Z",
+          "type": "request",
+          "request_id": "req_00088",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T07:40:00Z",
+          "type": "request",
+          "request_id": "req_00089",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T08:10:00Z",
+          "type": "request",
+          "request_id": "req_00090",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T08:40:00Z",
+          "type": "request",
+          "request_id": "req_00091",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T09:10:00Z",
+          "type": "request",
+          "request_id": "req_00092",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T09:40:00Z",
+          "type": "request",
+          "request_id": "req_00093",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T10:10:00Z",
+          "type": "request",
+          "request_id": "req_00094",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T10:40:00Z",
+          "type": "request",
+          "request_id": "req_00095",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T11:10:00Z",
+          "type": "request",
+          "request_id": "req_00096",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T11:40:00Z",
+          "type": "request",
+          "request_id": "req_00097",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T12:10:00Z",
+          "type": "request",
+          "request_id": "req_00098",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T12:40:00Z",
+          "type": "request",
+          "request_id": "req_00099",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T13:10:00Z",
+          "type": "request",
+          "request_id": "req_00100",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T13:40:00Z",
+          "type": "request",
+          "request_id": "req_00101",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T14:10:00Z",
+          "type": "request",
+          "request_id": "req_00102",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T14:40:00Z",
+          "type": "request",
+          "request_id": "req_00103",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T15:10:00Z",
+          "type": "request",
+          "request_id": "req_00104",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T15:40:00Z",
+          "type": "request",
+          "request_id": "req_00105",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T16:10:00Z",
+          "type": "request",
+          "request_id": "req_00106",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T16:40:00Z",
+          "type": "request",
+          "request_id": "req_00107",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T17:10:00Z",
+          "type": "request",
+          "request_id": "req_00108",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T17:40:00Z",
+          "type": "request",
+          "request_id": "req_00109",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T18:10:00Z",
+          "type": "request",
+          "request_id": "req_00110",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T18:40:00Z",
+          "type": "request",
+          "request_id": "req_00111",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T19:10:00Z",
+          "type": "request",
+          "request_id": "req_00112",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T19:40:00Z",
+          "type": "request",
+          "request_id": "req_00113",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T20:10:00Z",
+          "type": "request",
+          "request_id": "req_00114",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T20:40:00Z",
+          "type": "request",
+          "request_id": "req_00115",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T21:10:00Z",
+          "type": "request",
+          "request_id": "req_00116",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T21:40:00Z",
+          "type": "request",
+          "request_id": "req_00117",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T22:10:00Z",
+          "type": "request",
+          "request_id": "req_00118",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T22:40:00Z",
+          "type": "request",
+          "request_id": "req_00119",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T23:10:00Z",
+          "type": "request",
+          "request_id": "req_00120",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T23:40:00Z",
+          "type": "request",
+          "request_id": "req_00121",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:00:00Z",
+          "type": "request",
+          "request_id": "req_00122",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:02:00Z",
+          "type": "request",
+          "request_id": "req_00123",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:04:00Z",
+          "type": "request",
+          "request_id": "req_00124",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:06:00Z",
+          "type": "request",
+          "request_id": "req_00125",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:08:00Z",
+          "type": "request",
+          "request_id": "req_00126",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:10:00Z",
+          "type": "request",
+          "request_id": "req_00127",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:12:00Z",
+          "type": "request",
+          "request_id": "req_00128",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:14:00Z",
+          "type": "request",
+          "request_id": "req_00129",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:16:00Z",
+          "type": "request",
+          "request_id": "req_00130",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:18:00Z",
+          "type": "request",
+          "request_id": "req_00131",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:20:00Z",
+          "type": "request",
+          "request_id": "req_00132",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:22:00Z",
+          "type": "request",
+          "request_id": "req_00133",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:24:00Z",
+          "type": "request",
+          "request_id": "req_00134",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:26:00Z",
+          "type": "request",
+          "request_id": "req_00135",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:28:00Z",
+          "type": "request",
+          "request_id": "req_00136",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:30:00Z",
+          "type": "request",
+          "request_id": "req_00137",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:32:00Z",
+          "type": "request",
+          "request_id": "req_00138",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:34:00Z",
+          "type": "request",
+          "request_id": "req_00139",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:36:00Z",
+          "type": "request",
+          "request_id": "req_00140",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:38:00Z",
+          "type": "request",
+          "request_id": "req_00141",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:40:00Z",
+          "type": "request",
+          "request_id": "req_00142",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:42:00Z",
+          "type": "request",
+          "request_id": "req_00143",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:44:00Z",
+          "type": "request",
+          "request_id": "req_00144",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:46:00Z",
+          "type": "request",
+          "request_id": "req_00145",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:48:00Z",
+          "type": "request",
+          "request_id": "req_00146",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:50:00Z",
+          "type": "request",
+          "request_id": "req_00147",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:52:00Z",
+          "type": "request",
+          "request_id": "req_00148",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:54:00Z",
+          "type": "request",
+          "request_id": "req_00149",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:56:00Z",
+          "type": "request",
+          "request_id": "req_00150",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T00:58:00Z",
+          "type": "request",
+          "request_id": "req_00151",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:00:00Z",
+          "type": "request",
+          "request_id": "req_00152",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:02:00Z",
+          "type": "request",
+          "request_id": "req_00153",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:04:00Z",
+          "type": "request",
+          "request_id": "req_00154",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:06:00Z",
+          "type": "request",
+          "request_id": "req_00155",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:08:00Z",
+          "type": "request",
+          "request_id": "req_00156",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:10:00Z",
+          "type": "request",
+          "request_id": "req_00157",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:12:00Z",
+          "type": "request",
+          "request_id": "req_00158",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:14:00Z",
+          "type": "request",
+          "request_id": "req_00159",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:16:00Z",
+          "type": "request",
+          "request_id": "req_00160",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:18:00Z",
+          "type": "request",
+          "request_id": "req_00161",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:20:00Z",
+          "type": "request",
+          "request_id": "req_00162",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:22:00Z",
+          "type": "request",
+          "request_id": "req_00163",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:24:00Z",
+          "type": "request",
+          "request_id": "req_00164",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:26:00Z",
+          "type": "request",
+          "request_id": "req_00165",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:28:00Z",
+          "type": "request",
+          "request_id": "req_00166",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:30:00Z",
+          "type": "request",
+          "request_id": "req_00167",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:32:00Z",
+          "type": "request",
+          "request_id": "req_00168",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:34:00Z",
+          "type": "request",
+          "request_id": "req_00169",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:36:00Z",
+          "type": "request",
+          "request_id": "req_00170",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:38:00Z",
+          "type": "request",
+          "request_id": "req_00171",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:40:00Z",
+          "type": "request",
+          "request_id": "req_00172",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:42:00Z",
+          "type": "request",
+          "request_id": "req_00173",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:44:00Z",
+          "type": "request",
+          "request_id": "req_00174",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:46:00Z",
+          "type": "request",
+          "request_id": "req_00175",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:48:00Z",
+          "type": "request",
+          "request_id": "req_00176",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:50:00Z",
+          "type": "request",
+          "request_id": "req_00177",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:52:00Z",
+          "type": "request",
+          "request_id": "req_00178",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:54:00Z",
+          "type": "request",
+          "request_id": "req_00179",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:56:00Z",
+          "type": "request",
+          "request_id": "req_00180",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T01:58:00Z",
+          "type": "request",
+          "request_id": "req_00181",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:00:00Z",
+          "type": "request",
+          "request_id": "req_00182",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:02:00Z",
+          "type": "request",
+          "request_id": "req_00183",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:04:00Z",
+          "type": "request",
+          "request_id": "req_00184",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:06:00Z",
+          "type": "request",
+          "request_id": "req_00185",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:08:00Z",
+          "type": "request",
+          "request_id": "req_00186",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:10:00Z",
+          "type": "request",
+          "request_id": "req_00187",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:12:00Z",
+          "type": "request",
+          "request_id": "req_00188",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:14:00Z",
+          "type": "request",
+          "request_id": "req_00189",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:16:00Z",
+          "type": "request",
+          "request_id": "req_00190",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:18:00Z",
+          "type": "request",
+          "request_id": "req_00191",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:20:00Z",
+          "type": "request",
+          "request_id": "req_00192",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:22:00Z",
+          "type": "request",
+          "request_id": "req_00193",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:24:00Z",
+          "type": "request",
+          "request_id": "req_00194",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:26:00Z",
+          "type": "request",
+          "request_id": "req_00195",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:28:00Z",
+          "type": "request",
+          "request_id": "req_00196",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:30:00Z",
+          "type": "request",
+          "request_id": "req_00197",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:32:00Z",
+          "type": "request",
+          "request_id": "req_00198",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:34:00Z",
+          "type": "request",
+          "request_id": "req_00199",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:36:00Z",
+          "type": "request",
+          "request_id": "req_00200",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:38:00Z",
+          "type": "request",
+          "request_id": "req_00201",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:40:00Z",
+          "type": "request",
+          "request_id": "req_00202",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:42:00Z",
+          "type": "request",
+          "request_id": "req_00203",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:44:00Z",
+          "type": "request",
+          "request_id": "req_00204",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:46:00Z",
+          "type": "request",
+          "request_id": "req_00205",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:48:00Z",
+          "type": "request",
+          "request_id": "req_00206",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:50:00Z",
+          "type": "request",
+          "request_id": "req_00207",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:52:00Z",
+          "type": "request",
+          "request_id": "req_00208",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:54:00Z",
+          "type": "request",
+          "request_id": "req_00209",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:56:00Z",
+          "type": "request",
+          "request_id": "req_00210",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-30T02:58:00Z",
+          "type": "request",
+          "request_id": "req_00211",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      }
+    ],
+    "until": "2025-12-30T03:30:00Z",
+    "emits": [],
+    "open": [
+      {
+        "actor.user.uid": "acct_ana",
+        "status_detail": "above",
+        "helios.kind": "state_change",
+        "helios.is_open": true
+      }
+    ]
+  },
+  {
+    "title": "A day of two an hour is what is usual",
+    "records": [
+      {
+        "record": {
+          "timestamp": "2025-12-29T00:10:00Z",
+          "type": "request",
+          "request_id": "req_00074",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T00:40:00Z",
+          "type": "request",
+          "request_id": "req_00075",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T01:10:00Z",
+          "type": "request",
+          "request_id": "req_00076",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T01:40:00Z",
+          "type": "request",
+          "request_id": "req_00077",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T02:10:00Z",
+          "type": "request",
+          "request_id": "req_00078",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T02:40:00Z",
+          "type": "request",
+          "request_id": "req_00079",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T03:10:00Z",
+          "type": "request",
+          "request_id": "req_00080",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T03:40:00Z",
+          "type": "request",
+          "request_id": "req_00081",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T04:10:00Z",
+          "type": "request",
+          "request_id": "req_00082",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T04:40:00Z",
+          "type": "request",
+          "request_id": "req_00083",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T05:10:00Z",
+          "type": "request",
+          "request_id": "req_00084",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T05:40:00Z",
+          "type": "request",
+          "request_id": "req_00085",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T06:10:00Z",
+          "type": "request",
+          "request_id": "req_00086",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T06:40:00Z",
+          "type": "request",
+          "request_id": "req_00087",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T07:10:00Z",
+          "type": "request",
+          "request_id": "req_00088",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T07:40:00Z",
+          "type": "request",
+          "request_id": "req_00089",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T08:10:00Z",
+          "type": "request",
+          "request_id": "req_00090",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T08:40:00Z",
+          "type": "request",
+          "request_id": "req_00091",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T09:10:00Z",
+          "type": "request",
+          "request_id": "req_00092",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T09:40:00Z",
+          "type": "request",
+          "request_id": "req_00093",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T10:10:00Z",
+          "type": "request",
+          "request_id": "req_00094",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T10:40:00Z",
+          "type": "request",
+          "request_id": "req_00095",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T11:10:00Z",
+          "type": "request",
+          "request_id": "req_00096",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T11:40:00Z",
+          "type": "request",
+          "request_id": "req_00097",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T12:10:00Z",
+          "type": "request",
+          "request_id": "req_00098",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T12:40:00Z",
+          "type": "request",
+          "request_id": "req_00099",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T13:10:00Z",
+          "type": "request",
+          "request_id": "req_00100",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T13:40:00Z",
+          "type": "request",
+          "request_id": "req_00101",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T14:10:00Z",
+          "type": "request",
+          "request_id": "req_00102",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T14:40:00Z",
+          "type": "request",
+          "request_id": "req_00103",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T15:10:00Z",
+          "type": "request",
+          "request_id": "req_00104",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T15:40:00Z",
+          "type": "request",
+          "request_id": "req_00105",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T16:10:00Z",
+          "type": "request",
+          "request_id": "req_00106",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T16:40:00Z",
+          "type": "request",
+          "request_id": "req_00107",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T17:10:00Z",
+          "type": "request",
+          "request_id": "req_00108",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T17:40:00Z",
+          "type": "request",
+          "request_id": "req_00109",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T18:10:00Z",
+          "type": "request",
+          "request_id": "req_00110",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T18:40:00Z",
+          "type": "request",
+          "request_id": "req_00111",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T19:10:00Z",
+          "type": "request",
+          "request_id": "req_00112",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T19:40:00Z",
+          "type": "request",
+          "request_id": "req_00113",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T20:10:00Z",
+          "type": "request",
+          "request_id": "req_00114",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T20:40:00Z",
+          "type": "request",
+          "request_id": "req_00115",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T21:10:00Z",
+          "type": "request",
+          "request_id": "req_00116",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T21:40:00Z",
+          "type": "request",
+          "request_id": "req_00117",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T22:10:00Z",
+          "type": "request",
+          "request_id": "req_00118",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T22:40:00Z",
+          "type": "request",
+          "request_id": "req_00119",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T23:10:00Z",
+          "type": "request",
+          "request_id": "req_00120",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-29T23:40:00Z",
+          "type": "request",
+          "request_id": "req_00121",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      }
+    ],
+    "until": "2025-12-30T03:30:00Z",
+    "emits": [],
+    "open": []
+  }
+]

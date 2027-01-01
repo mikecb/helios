@@ -1,0 +1,52 @@
+[
+  {
+    "name": "a request with a key that was revoked",
+    "record": {
+      "timestamp": "2025-12-31T03:00:07Z",
+      "type": "request",
+      "request_id": "req_00001",
+      "account_id": "acct_ben",
+      "key_id": "key_0old",
+      "client_ip": "192.0.2.77",
+      "user_agent": "acme-sdk/1.4 python/3.12",
+      "method": "POST",
+      "path": "/v1/messages",
+      "operation": "messages.create",
+      "model": "large-2",
+      "status": 401,
+      "error": "key_revoked",
+      "latency_ms": 900
+    },
+    "fires": true
+  },
+  {
+    "name": "a request over the limit",
+    "record": {
+      "timestamp": "2025-12-31T03:00:08Z",
+      "type": "request",
+      "request_id": "req_00002",
+      "account_id": "acct_ben",
+      "key_id": "key_77c1",
+      "client_ip": "192.0.2.77",
+      "user_agent": "acme-sdk/1.4 python/3.12",
+      "method": "POST",
+      "path": "/v1/messages",
+      "operation": "messages.create",
+      "model": "large-2",
+      "status": 429,
+      "error": "rate_limited",
+      "latency_ms": 900
+    },
+    "fires": false
+  },
+  {
+    "name": "a key being revoked is not a request with one",
+    "record": {
+      "timestamp": "2025-12-31T02:02:00Z",
+      "type": "key.revoked",
+      "account_id": "acct_ben",
+      "key_id": "key_0old"
+    },
+    "fires": false
+  }
+]

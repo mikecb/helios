@@ -1,0 +1,97 @@
+[
+  {
+    "title": "Two accounts in one hour, and a request that was not answered",
+    "records": [
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:05:00Z",
+          "type": "request",
+          "request_id": "req_00070",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 100,
+          "output_tokens": 200,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:25:00Z",
+          "type": "request",
+          "request_id": "req_00071",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "small-1",
+          "status": 200,
+          "input_tokens": 300,
+          "output_tokens": 400,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:45:00Z",
+          "type": "request",
+          "request_id": "req_00072",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:50:00Z",
+          "type": "request",
+          "request_id": "req_00073",
+          "account_id": "acct_ben",
+          "key_id": "key_77c1",
+          "client_ip": "203.0.113.40",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 1,
+          "output_tokens": 2,
+          "latency_ms": 900
+        }
+      }
+    ],
+    "emits": [
+      {
+        "actor.user.uid": "acct_ana",
+        "count": 2,
+        "message_context.prompt_tokens": 400,
+        "message_context.completion_tokens": 600,
+        "start_time": "2025-12-31T09:05:00Z"
+      },
+      {
+        "actor.user.uid": "acct_ben",
+        "count": 1,
+        "message_context.prompt_tokens": 1,
+        "message_context.completion_tokens": 2
+      }
+    ]
+  }
+]

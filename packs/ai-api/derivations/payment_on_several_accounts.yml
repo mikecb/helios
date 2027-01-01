@@ -1,0 +1,36 @@
+title: One payment method was put on several accounts
+description: >
+  The same card, by the fingerprint the payment processor gives it, was put
+  on three accounts or more within a day. Accounts are how an API's limits
+  are counted, so whoever wants more than one account's worth opens several;
+  paying for them is where that is hardest to hide. A company that opens an
+  account for each of its teams does the same, which is why this is an event
+  and not yet an accusation.
+kind: aggregate
+dataset: ai.api.payment_on_several_accounts
+reads: ai.api
+where:
+  card_added:
+    class_uid: 3004
+    activity_id: 1
+    entity.type: payment_method
+  condition: card_added
+key:
+  payment: entity.uid
+within: 1d
+measures:
+  accounts:
+    distinct: actor.user.uid
+when:
+  accounts:
+    gte: 3
+emit: |
+  .class_uid = 3004
+  .activity_id = 1
+  .status_id = 1
+  .severity_id = 3
+  .entity.type = "payment_method"
+  .entity.uid = .record.key.payment
+  .message = join([
+    "one payment method was put on", to_string!(.record.measures.accounts), "accounts"
+  ], " ")

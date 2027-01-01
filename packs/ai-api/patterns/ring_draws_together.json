@@ -1,0 +1,771 @@
+[
+  {
+    "name": "three accounts on one card, a third of the clock each",
+    "before": [
+      {
+        "subject": "user:acct_cy",
+        "predicate": "used",
+        "object": "resource:pm_fp_5d1e",
+        "ago": "200h"
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "24h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "49h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "74h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "99h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "28h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "53h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "78h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "103h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "used",
+        "object": "resource:pm_fp_5d1e",
+        "ago": "201h"
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "32h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "57h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "82h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "107h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "36h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "61h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "86h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "111h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "used",
+        "object": "resource:pm_fp_5d1e",
+        "ago": "202h"
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "40h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "65h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "90h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "115h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "44h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "69h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "94h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "119h",
+        "count": 4
+      }
+    ],
+    "finds": 1,
+    "says": "asked the API 96 times"
+  },
+  {
+    "name": "three accounts on one card, and one of them does nearly all of it",
+    "before": [
+      {
+        "subject": "user:acct_cy",
+        "predicate": "used",
+        "object": "resource:pm_fp_5d1e",
+        "ago": "200h"
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "24h",
+        "count": 40
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "49h",
+        "count": 40
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "74h",
+        "count": 40
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "99h",
+        "count": 40
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "28h",
+        "count": 40
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "53h",
+        "count": 40
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "78h",
+        "count": 40
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "103h",
+        "count": 40
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "used",
+        "object": "resource:pm_fp_5d1e",
+        "ago": "201h"
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "32h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "57h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "82h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "107h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "36h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "61h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "86h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "111h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "used",
+        "object": "resource:pm_fp_5d1e",
+        "ago": "202h"
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "40h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "65h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "90h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "115h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "44h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "69h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "94h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "119h",
+        "count": 4
+      }
+    ],
+    "finds": 0
+  },
+  {
+    "name": "three accounts on one card that all keep the same eight hours",
+    "before": [
+      {
+        "subject": "user:acct_cy",
+        "predicate": "used",
+        "object": "resource:pm_fp_5d1e",
+        "ago": "200h"
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "24h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "49h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "74h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "99h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "28h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "53h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "78h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "103h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "used",
+        "object": "resource:pm_fp_5d1e",
+        "ago": "201h"
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "24h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "49h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "74h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "99h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "28h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "53h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "78h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "103h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "used",
+        "object": "resource:pm_fp_5d1e",
+        "ago": "202h"
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "24h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "49h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "74h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "99h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "28h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "53h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "78h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "103h",
+        "count": 4
+      }
+    ],
+    "finds": 0
+  },
+  {
+    "name": "three accounts that share nothing",
+    "before": [
+      {
+        "subject": "user:acct_cy",
+        "predicate": "used",
+        "object": "resource:pm_fp_0",
+        "ago": "200h"
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "24h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "49h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "74h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "99h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "28h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "53h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "78h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_cy",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "103h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "used",
+        "object": "resource:pm_fp_1",
+        "ago": "201h"
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "32h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "57h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "82h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "107h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "36h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "61h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "86h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_di",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "111h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "used",
+        "object": "resource:pm_fp_2",
+        "ago": "202h"
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "40h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "65h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "90h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "115h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "44h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "69h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "94h",
+        "count": 4
+      },
+      {
+        "subject": "user:acct_eli",
+        "predicate": "read",
+        "object": "service:large-2",
+        "ago": "119h",
+        "count": 4
+      }
+    ],
+    "finds": 0
+  }
+]

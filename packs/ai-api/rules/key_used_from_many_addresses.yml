@@ -1,0 +1,24 @@
+title: One API key was used from many addresses within an hour
+id: 0e4d7a91-2b6c-4f38-8d15-6a9c1e3f7b52
+status: test
+description: >
+  Requests with one key were answered for five addresses or more within an
+  hour. This is a rule on the event the requests add up to, which the
+  derivation key_from_many_addresses makes, and it fires once for each such
+  event, when it is first told of.
+tags:
+  - attack.credential_access
+  - attack.t1528
+  - attack.defense_evasion
+  - attack.t1090
+logsource:
+  product: helios
+  service: ai.api.key_from_many_addresses
+detection:
+  first_told:
+    helios.revision: 1
+  condition: first_told
+falsepositives:
+  - A key built into an application that its users run on their own machines
+  - A fleet of workers behind addresses that change
+level: medium

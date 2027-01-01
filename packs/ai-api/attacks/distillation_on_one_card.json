@@ -1,0 +1,433 @@
+{
+  "title": "A model was drawn out through several accounts paid for with one card",
+  "description": "Someone who wants more of a model's output than one account may have opens three accounts in twenty minutes, puts the same card on each, and sets each asking for long answers at a steady rate within its own limits, hour after hour.",
+  "techniques": [
+    "T1585",
+    "T1020"
+  ],
+  "caught_by": [
+    "one_payment_method_on_several_accounts"
+  ],
+  "records": [
+    {
+      "record": {
+        "timestamp": "2025-12-30T02:00:00Z",
+        "type": "account.created",
+        "account_id": "acct_q1",
+        "client_ip": "203.0.113.40",
+        "email_domain": "mail.example"
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T02:02:00Z",
+        "type": "payment_method.added",
+        "account_id": "acct_q1",
+        "client_ip": "203.0.113.40",
+        "payment_fingerprint": "pm_fp_77aa"
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T02:03:00Z",
+        "type": "key.created",
+        "account_id": "acct_q1",
+        "key_id": "key_q1"
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T02:07:00Z",
+        "type": "account.created",
+        "account_id": "acct_q2",
+        "client_ip": "203.0.113.41",
+        "email_domain": "mail.example"
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T02:09:00Z",
+        "type": "payment_method.added",
+        "account_id": "acct_q2",
+        "client_ip": "203.0.113.41",
+        "payment_fingerprint": "pm_fp_77aa"
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T02:10:00Z",
+        "type": "key.created",
+        "account_id": "acct_q2",
+        "key_id": "key_q2"
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T02:14:00Z",
+        "type": "account.created",
+        "account_id": "acct_q3",
+        "client_ip": "203.0.113.42",
+        "email_domain": "mail.example"
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T02:16:00Z",
+        "type": "payment_method.added",
+        "account_id": "acct_q3",
+        "client_ip": "203.0.113.42",
+        "payment_fingerprint": "pm_fp_77aa"
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T02:17:00Z",
+        "type": "key.created",
+        "account_id": "acct_q3",
+        "key_id": "key_q3"
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T03:03:00Z",
+        "type": "request",
+        "request_id": "req_a0001",
+        "account_id": "acct_q1",
+        "key_id": "key_q1",
+        "client_ip": "203.0.113.40",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 900,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T03:13:00Z",
+        "type": "request",
+        "request_id": "req_a0002",
+        "account_id": "acct_q2",
+        "key_id": "key_q2",
+        "client_ip": "203.0.113.41",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 900,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T03:23:00Z",
+        "type": "request",
+        "request_id": "req_a0003",
+        "account_id": "acct_q3",
+        "key_id": "key_q3",
+        "client_ip": "203.0.113.42",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 900,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T04:03:00Z",
+        "type": "request",
+        "request_id": "req_a0004",
+        "account_id": "acct_q1",
+        "key_id": "key_q1",
+        "client_ip": "203.0.113.40",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 901,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T04:13:00Z",
+        "type": "request",
+        "request_id": "req_a0005",
+        "account_id": "acct_q2",
+        "key_id": "key_q2",
+        "client_ip": "203.0.113.41",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 901,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T04:23:00Z",
+        "type": "request",
+        "request_id": "req_a0006",
+        "account_id": "acct_q3",
+        "key_id": "key_q3",
+        "client_ip": "203.0.113.42",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 901,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T05:03:00Z",
+        "type": "request",
+        "request_id": "req_a0007",
+        "account_id": "acct_q1",
+        "key_id": "key_q1",
+        "client_ip": "203.0.113.40",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 902,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T05:13:00Z",
+        "type": "request",
+        "request_id": "req_a0008",
+        "account_id": "acct_q2",
+        "key_id": "key_q2",
+        "client_ip": "203.0.113.41",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 902,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T05:23:00Z",
+        "type": "request",
+        "request_id": "req_a0009",
+        "account_id": "acct_q3",
+        "key_id": "key_q3",
+        "client_ip": "203.0.113.42",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 902,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T06:03:00Z",
+        "type": "request",
+        "request_id": "req_a0010",
+        "account_id": "acct_q1",
+        "key_id": "key_q1",
+        "client_ip": "203.0.113.40",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 903,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T06:13:00Z",
+        "type": "request",
+        "request_id": "req_a0011",
+        "account_id": "acct_q2",
+        "key_id": "key_q2",
+        "client_ip": "203.0.113.41",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 903,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T06:23:00Z",
+        "type": "request",
+        "request_id": "req_a0012",
+        "account_id": "acct_q3",
+        "key_id": "key_q3",
+        "client_ip": "203.0.113.42",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 903,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T07:03:00Z",
+        "type": "request",
+        "request_id": "req_a0013",
+        "account_id": "acct_q1",
+        "key_id": "key_q1",
+        "client_ip": "203.0.113.40",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 904,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T07:13:00Z",
+        "type": "request",
+        "request_id": "req_a0014",
+        "account_id": "acct_q2",
+        "key_id": "key_q2",
+        "client_ip": "203.0.113.41",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 904,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T07:23:00Z",
+        "type": "request",
+        "request_id": "req_a0015",
+        "account_id": "acct_q3",
+        "key_id": "key_q3",
+        "client_ip": "203.0.113.42",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 904,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T08:03:00Z",
+        "type": "request",
+        "request_id": "req_a0016",
+        "account_id": "acct_q1",
+        "key_id": "key_q1",
+        "client_ip": "203.0.113.40",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 905,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T08:13:00Z",
+        "type": "request",
+        "request_id": "req_a0017",
+        "account_id": "acct_q2",
+        "key_id": "key_q2",
+        "client_ip": "203.0.113.41",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 905,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-30T08:23:00Z",
+        "type": "request",
+        "request_id": "req_a0018",
+        "account_id": "acct_q3",
+        "key_id": "key_q3",
+        "client_ip": "203.0.113.42",
+        "user_agent": "python-httpx/0.27",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 905,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    }
+  ]
+}

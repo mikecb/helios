@@ -1,0 +1,25 @@
+title: An account asked a model for something
+description: >
+  Each request for a model is an edge from the account to the model, with
+  how it went: answered, refused, or failed. It is what an account's
+  profile is made of: how much it asks, of what, in which hours, and how
+  often it is turned away.
+kind: interaction
+reads: ai.api
+where:
+  asked:
+    class_uid: 6003
+    activity_id: 1
+  condition: asked
+subject:
+  kind: user
+  is: actor.user.uid
+predicate: read
+object:
+  kind: service
+  is: ai_model.name
+outcome:
+  of: status_code
+  succeeded: [answered]
+  denied: [refused]
+  failed: [failed]

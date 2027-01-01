@@ -2769,7 +2769,12 @@ Licence: MIT, as the siblings.
    log on object storage; and the REST catalog.*
 9. **Heavier models.** Sequence, embedding and graph models, each against its
    baseline. Threat intelligence backwards. A pack for abuse of an API.
-   *Built: threat intelligence backwards (9.4).*
+   *Built: threat intelligence backwards (9.4), and the pack `ai-api`
+   (`packs/ai-api`): an AI API's requests and what is done to its accounts,
+   with keys that have got out, one card on several accounts, and a ring of
+   accounts that share something and draw on the API around the clock between
+   them. It holds a planted campaign through accounts that share nothing, which
+   nothing in it sees: that one is what the models are to be measured on.*
 
 Steps 1 to 3 need nothing from the siblings and are useful alone.
 

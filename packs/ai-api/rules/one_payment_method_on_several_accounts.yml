@@ -1,0 +1,21 @@
+title: One payment method was put on several accounts within a day
+id: 5a2e9c04-7f1b-4d63-b8a2-1c6d0e9f3a75
+status: test
+description: >
+  One card was put on three accounts or more within a day. This is a rule
+  on the event the derivation payment_on_several_accounts makes, and it
+  fires once for each such event, when it is first told of.
+tags:
+  - attack.resource_development
+  - attack.t1585
+logsource:
+  product: helios
+  service: ai.api.payment_on_several_accounts
+detection:
+  first_told:
+    helios.revision: 1
+  condition: first_told
+falsepositives:
+  - A company that opens an account for each of its teams on one card
+  - A reseller paying for its customers' accounts
+level: medium

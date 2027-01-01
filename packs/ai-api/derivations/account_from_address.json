@@ -1,0 +1,144 @@
+[
+  {
+    "title": "Each account and the address it came from, each way it went",
+    "records": [
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:05:00Z",
+          "type": "request",
+          "request_id": "req_00212",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:05:20Z",
+          "type": "request",
+          "request_id": "req_00213",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:05:30Z",
+          "type": "request",
+          "request_id": "req_00214",
+          "account_id": "acct_ben",
+          "key_id": "key_77c1",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:05:40Z",
+          "type": "request",
+          "request_id": "req_00215",
+          "account_id": "acct_ben",
+          "key_id": "key_0old",
+          "client_ip": "192.0.2.77",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 401,
+          "error": "key_revoked",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:05:50Z",
+          "type": "request",
+          "request_id": "req_00216",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 529,
+          "error": "overloaded",
+          "latency_ms": 900
+        }
+      }
+    ],
+    "emits": [
+      {
+        "subject_kind": "user",
+        "subject": "acct_ana",
+        "predicate": "used",
+        "object_kind": "address",
+        "object": "198.51.100.23",
+        "outcome": "succeeded",
+        "count": 2
+      },
+      {
+        "subject": "acct_ben",
+        "object": "198.51.100.23",
+        "outcome": "succeeded",
+        "count": 1
+      },
+      {
+        "subject": "acct_ben",
+        "object": "192.0.2.77",
+        "outcome": "denied",
+        "count": 1
+      },
+      {
+        "subject": "acct_ana",
+        "object": "198.51.100.23",
+        "outcome": "failed",
+        "count": 1
+      }
+    ]
+  },
+  {
+    "title": "A payment method put on an account is not a request",
+    "records": [
+      {
+        "record": {
+          "timestamp": "2025-12-31T02:01:00Z",
+          "type": "payment_method.added",
+          "account_id": "acct_cy",
+          "client_ip": "203.0.113.40",
+          "payment_fingerprint": "pm_fp_5d1e"
+        }
+      }
+    ],
+    "emits": []
+  }
+]
