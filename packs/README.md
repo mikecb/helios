@@ -686,6 +686,13 @@ derivation: events received after their window had closed (`late`: a longer
 `wait` would have kept them), events that were in time when their window had
 already been closed by newer ones (`missed`), and events left out for `most`.
 
+**A change can be seen before it is made.** `helios derivation replay
+<pack>/<name> --from 7d --as <file>` runs the text in the file over what is
+stored, in place of the pack's, and says which events it would make that the
+table does not hold, which the table holds that it would not make, and which it
+would make differently, with a few of each. Without `--as` it runs the pack's
+own text, and anything but "the same" is worth reading. Nothing is written.
+
 **Windows do not overlap.** Five failures in a minute that fall either side of
 a window's edge are three in one group and two in the next, and a bound of five
 is met by neither. A case in `sshd/derivations/password_guessed.json` shows it.
