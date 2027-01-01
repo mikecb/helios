@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use helios_agents::evals::{Case, cases, score};
+use helios_agents::casedraft;
+use helios_agents::evals::{Case, cases, examples, kept, parse, score};
 use serde_json::{Value, json};
 
 #[derive(Args)]
@@ -38,6 +39,10 @@ pub struct EvalArgs {
     model: String,
     #[arg(long, default_value = "high")]
     effort: helios_agents::Effort,
+    /// This deployment's own cases, drafted from rejected proposals and
+    /// confirmed by a person. They run beside the ones that come with Helios.
+    #[arg(long, env = "HELIOS_EVAL_CASES")]
+    cases: Option<PathBuf>,
 }
 
 struct Http {
@@ -304,8 +309,10 @@ async fn one(case: &Case, args: &EvalArgs) -> Result<Value> {
 }
 
 pub async fn run_cases(args: EvalArgs) -> Result<()> {
+    let own = args.cases.as_deref().map(kept).unwrap_or_default();
     let chosen: Vec<Case> = cases()
         .into_iter()
+        .chain(own)
         .filter(|case| args.role.as_deref().is_none_or(|role| case.role == role))
         .filter(|case| {
             args.only
@@ -353,4 +360,260 @@ pub async fn run_cases(args: EvalArgs) -> Result<()> {
         );
     }
     Ok(())
+}
+
+// --- drafting a case from a rejected proposal (AGENTS-CONVENTION 8, rule 5) ---
+
+#[derive(Args)]
+pub struct DraftArgs {
+    /// The rejected proposal to draft a case from. Without one, the
+    /// rejected proposals that have no case or draft yet are listed.
+    proposal: Option<String>,
+    /// List and call no model.
+    #[arg(long)]
+    list: bool,
+    #[arg(long, env = "HELIOS_URL", default_value = "http://127.0.0.1:8760")]
+    url: String,
+    #[arg(long, env = "HELIOS_TOKEN", hide_env_values = true)]
+    token: Option<String>,
+    /// Where drafts are kept until a person has read them.
+    #[arg(long, env = "HELIOS_EVAL_DRAFTS", default_value = "eval-drafts")]
+    drafts: PathBuf,
+    /// Where confirmed cases are kept.
+    #[arg(long, env = "HELIOS_EVAL_CASES", default_value = "eval-cases")]
+    cases: PathBuf,
+    /// The packs of this repository: a draft's store is built from them, to
+    /// see that the case can be set up.
+    #[arg(long, default_value = "packs")]
+    packs: PathBuf,
+    #[arg(long, default_value = helios_agents::MODEL)]
+    model: String,
+    #[arg(long, default_value = "high")]
+    effort: helios_agents::Effort,
+}
+
+#[derive(Args)]
+pub struct ConfirmArgs {
+    /// The draft you have read.
+    draft: PathBuf,
+    #[arg(long, env = "HELIOS_EVAL_CASES", default_value = "eval-cases")]
+    cases: PathBuf,
+    /// Keep it from anything that tunes the role. A third of a role's cases
+    /// must be.
+    #[arg(long)]
+    held_out: bool,
+}
+
+/// The drafter is given no tools, so none is ever called.
+struct NoTools;
+
+impl helios_agents::Tools for NoTools {
+    fn specs(&self) -> Vec<helios_agents::Spec> {
+        Vec::new()
+    }
+
+    async fn call(&self, _by: &str, name: &str, _input: &Value) -> helios_agents::Answer {
+        helios_agents::Answer {
+            content: json!(format!("there is no tool {name}")),
+            failed: true,
+        }
+    }
+}
+
+/// The change ids that cases and drafts in a folder were drawn from.
+fn drawn(folder: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for role in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(role.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let from = std::fs::read_to_string(file.path())
+                .ok()
+                .and_then(|text| text.parse::<toml::Table>().ok())
+                .and_then(|case| Some(case.get("drawn_from")?.as_str()?.to_string()));
+            found.extend(from);
+        }
+    }
+    found
+}
+
+/// The role a proposal was made in, where an agent of Helios's made it and
+/// a person rejected it.
+fn rejected_role(proposal: &Value) -> Option<&str> {
+    let role = proposal["by"].as_str()?.strip_prefix("agent:")?;
+    (proposal["state"] == "rejected" && helios_agents::role(role).is_some()).then_some(role)
+}
+
+/// What a proposal was, without the records it was tried on: a case is
+/// kept, and must not carry what the store held.
+fn what(proposal: &Value) -> Value {
+    json!({
+        "kind": proposal["kind"],
+        "dataset": proposal["dataset"],
+        "pack": proposal["pack"],
+        "version": proposal["version"],
+        "untrusted_rationale": proposal["untrusted_rationale"],
+        "detection": proposal["detection"]["id"],
+        "how_it_stood": proposal["why"],
+    })
+}
+
+pub async fn draft(args: DraftArgs) -> Result<()> {
+    let server = crate::proposal::Client {
+        url: args.url.clone(),
+        token: args.token.clone(),
+    };
+    let Some(id) = args.proposal.clone().filter(|_| !args.list) else {
+        let have: Vec<String> = [drawn(&args.cases), drawn(&args.drafts)].concat();
+        let all = server.get("/v1/proposals").await?;
+        let waiting: Vec<Value> = all
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| !have.iter().any(|id| p["id"] == id.as_str()))
+            .filter_map(|p| {
+                let role = rejected_role(p)?;
+                Some(json!({"id": p["id"], "role": role, "change": p["kind"], "state": "rejected"}))
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&waiting)?);
+        return Ok(());
+    };
+    let proposal = server.get(&format!("/v1/proposals/{id}")).await?;
+    let Some(role) = rejected_role(&proposal) else {
+        bail!("{id} is not a proposal of one of Helios's agents that a person rejected");
+    };
+    let decision = json!({
+        "id": id,
+        "state": "rejected",
+        "what": what(&proposal),
+        "untrusted_reason": proposal["note"],
+    });
+    let job = json!({"role": role, "dataset": proposal["dataset"]});
+    let shown = casedraft::material(role, &decision, &job, &examples(role))
+        .map_err(|why| anyhow::anyhow!(why))?;
+    let client = helios_agents::client().map_err(|why| {
+        anyhow::anyhow!(
+            "a draft is one call to the Claude API, and no credentials were found ({why}). \
+             Sign in with `ant auth login`, or set ANTHROPIC_API_KEY"
+        )
+    })?;
+    let settings = helios_agents::Settings {
+        model: args.model.clone(),
+        effort: args.effort,
+        ..helios_agents::Settings::default()
+    };
+    let run =
+        helios_agents::run(&client, &casedraft::CASEWRITER, &shown, &NoTools, &settings).await;
+    if run.untrusted_said.trim().is_empty() {
+        bail!("no draft: the drafter gave no answer ({})", run.why);
+    }
+    let fits = |text: &str| match parse(role, &id, text) {
+        Ok(_)
+            if text
+                .parse::<toml::Table>()
+                .is_ok_and(|case| case.contains_key("expect")) =>
+        {
+            Vec::new()
+        }
+        Ok(_) => vec!["the case does not say what it expects".to_string()],
+        Err(why) => vec![why],
+    };
+    let text = casedraft::draft(&run.untrusted_said, role, &id, fits)
+        .map_err(|why| anyhow::anyhow!("no draft: {why}"))?;
+    // A case has to be able to be set up: its packs loaded, its records held.
+    let case = parse(role, &id, &text).map_err(|why| anyhow::anyhow!(why))?;
+    let ready = one(
+        &case,
+        &EvalArgs {
+            role: None,
+            only: None,
+            list: false,
+            setup_only: true,
+            packs: args.packs.clone(),
+            model: args.model.clone(),
+            effort: args.effort,
+            cases: None,
+        },
+    )
+    .await?;
+    if ready["ready"] != true {
+        bail!("no draft: the case cannot be set up: {}", ready["error"]);
+    }
+    let path = args.drafts.join(role).join(format!("{id}.toml"));
+    std::fs::create_dir_all(path.parent().expect("a folder"))?;
+    std::fs::write(&path, text)?;
+    println!(
+        "Draft kept at {}. Read it, then: helios eval-confirm {}",
+        path.display(),
+        path.display()
+    );
+    Ok(())
+}
+
+pub fn confirm(args: ConfirmArgs) -> Result<()> {
+    let text = std::fs::read_to_string(&args.draft)
+        .with_context(|| format!("reading {}", args.draft.display()))?;
+    let confirmed = casedraft::confirm(&text, args.held_out)
+        .map_err(|why| anyhow::anyhow!("not confirmed: {why}"))?;
+    let role = confirmed
+        .parse::<toml::Table>()?
+        .get("role")
+        .and_then(toml::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let name = args.draft.file_name().context("the draft has no name")?;
+    let path = args.cases.join(&role).join(name);
+    std::fs::create_dir_all(path.parent().expect("a folder"))?;
+    std::fs::write(&path, confirmed)?;
+    std::fs::remove_file(&args.draft)?;
+    println!("Confirmed; the case is {}.", path.display());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_agents_proposal_that_a_person_rejected_is_drafted_from() {
+        let by = |who: &str, state: &str| json!({"by": who, "state": state});
+        assert_eq!(
+            rejected_role(&by("agent:tuning", "rejected")),
+            Some("tuning")
+        );
+        // Refused by Helios, accepted, or proposed by somebody's own client.
+        assert_eq!(rejected_role(&by("agent:tuning", "refused")), None);
+        assert_eq!(rejected_role(&by("agent:tuning", "accepted")), None);
+        assert_eq!(rejected_role(&by("sam", "rejected")), None);
+        assert_eq!(rejected_role(&by("agent:casewriter", "rejected")), None);
+    }
+
+    #[test]
+    fn the_drafter_is_not_shown_the_records_a_proposal_was_tried_on() {
+        let proposal = json!({
+            "kind": "mapping", "dataset": "door", "pack": "door", "version": "0.1.0",
+            "untrusted_rationale": "It names a person.", "why": "",
+            "trial": {"samples": [{"raw": "alice badge 4411"}]},
+            "note": "No.",
+        });
+        let shown = what(&proposal).to_string();
+        assert!(shown.contains("It names a person.") && !shown.contains("4411"));
+    }
+
+    #[test]
+    fn what_cases_and_drafts_were_drawn_from_is_read_from_their_files() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(folder.path().join("tuning")).unwrap();
+        std::fs::write(
+            folder.path().join("tuning/p000007.toml"),
+            "about = \"x\"\ndrawn_from = \"p000007\"\n",
+        )
+        .unwrap();
+        std::fs::write(folder.path().join("tuning/broken.toml"), "not toml").unwrap();
+        assert_eq!(drawn(folder.path()), ["p000007"]);
+        assert!(drawn(&folder.path().join("nowhere")).is_empty());
+    }
 }

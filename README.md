@@ -404,6 +404,16 @@ helios eval --setup-only              # build every case's store, calling no mod
 helios eval triage                    # run one role's cases on the real model
 ```
 
+A new case can be drafted from a proposal a person rejected, and counts once a person
+has read and confirmed it. The draft is one call to the model, and you start it:
+
+```sh
+helios eval-draft --list              # rejected proposals with no case yet; calls no model
+helios eval-draft p000042             # keeps a draft under eval-drafts/
+helios eval-confirm eval-drafts/tuning/p000042.toml --held-out
+helios eval tuning --cases eval-cases # the fifteen, and your own
+```
+
 The schema agent is told how to write a mapping by [packs/README.md](packs/README.md)
 and the `sshd` mapping, word for word: what is wrong there is wrong in what it
 writes. The detection agent is told the same of rules, with one of the `sshd`

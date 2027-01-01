@@ -1997,9 +1997,35 @@ starts it.** Nothing schedules one and CI does not run one. CI runs the scorer o
 answers made from each case's own expectations (a right one passes, a wrong one
 fails), and `--setup-only` on all fifteen.
 
+**Cases drafted from what a person rejected** (AGENTS-CONVENTION 8, rule 5). A role
+was wrong where a person rejected its proposal, so a new case can be drafted from one.
+`helios eval-draft --list` asks a running Helios for its proposals and names those an
+agent of Helios's made, a person rejected, and no case or draft was drawn from.
+`helios eval-draft ID` drafts one: it shows the drafter what was proposed and the note
+the person typed, as data, and two of the role's cases that are not held out; it makes
+one run with no tools (`casedraft::CASEWRITER`, which is not one of the roles Helios
+runs by itself); it sets the draft's header (`role`, `drawn_from`) and drops anything
+the drafter wrote there; it builds the draft's store, as `--setup-only` does; and it
+keeps the draft under `HELIOS_EVAL_DRAFTS/{role}/`. The drafter is not shown the
+records a proposal was tried on: a case is kept, and must not carry what the store
+held. `crates/helios-agents/src/casedraft.rs` is the family's kit
+(`conformance/casedraft.py` in Pallas's repository) said again in Rust, with the same
+words to the drafter.
+
+A draft is not a case. `helios eval-confirm FILE [--held-out]` moves it to
+`HELIOS_EVAL_CASES/{role}/` with `confirmed_by = "person"`, and `helios eval --cases
+DIR` runs those beside the fifteen. A file there that is not confirmed is not run. A
+case drawn from a real decision is a deployment's own and is not published.
+
+A person starts each draft at the command line. The server never does, nothing
+schedules one, and CI runs the kit and the two commands with no model.
+
 Not built, and not known: the cases have not been run on the real model, so one may be
 unfair, and the first run should be read case by case before its score is trusted. No
-bar is set and no result is kept. Cases are not drafted from rejected proposals yet.
+bar is set and no result is kept. Drafting has not been run on the real model either.
+The drafter is shown the proposal and not the task its run was given, which Helios
+does not tie to a proposal outside the `agent-work` feed. `helios eval-confirm` has no
+sign-in: whoever can write to the cases folder can confirm.
 
 ### 12.6 People
 

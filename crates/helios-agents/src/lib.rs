@@ -25,6 +25,7 @@ use serde_json::Value;
 
 pub use anthropic::Client;
 
+pub mod casedraft;
 pub mod evals;
 mod roles;
 pub use roles::{DETECTION, ONBOARDING, ROLES, Role, SCHEMA, TRIAGE, TUNING, role};

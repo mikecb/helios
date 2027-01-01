@@ -144,18 +144,66 @@ const FILES: &[(&str, &str, &str)] = cases![
     "tuning" / "03-noisy-because-it-is-real",
 ];
 
-/// Every case, by role and then name.
+/// One case from its text. The role and the name are where it is kept, not
+/// what it says of itself.
+pub fn parse(role: &str, name: &str, text: &str) -> Result<Case, String> {
+    let mut case: Case = toml::from_str(text).map_err(|why| format!("{role}/{name}: {why}"))?;
+    case.role = role.to_string();
+    case.name = name.to_string();
+    Ok(case)
+}
+
+/// Every case that comes with Helios, by role and then name.
 pub fn cases() -> Vec<Case> {
     FILES
         .iter()
-        .map(|(role, name, text)| {
-            let mut case: Case =
-                toml::from_str(text).unwrap_or_else(|why| panic!("{role}/{name}: {why}"));
-            case.role = role.to_string();
-            case.name = name.to_string();
-            case
-        })
+        .map(|(role, name, text)| parse(role, name, text).unwrap_or_else(|why| panic!("{why}")))
         .collect()
+}
+
+/// A role's cases as they are written, for a drafter to see the form of.
+/// The drafting kit leaves out the ones held out.
+pub fn examples(role: &str) -> Vec<&'static str> {
+    FILES
+        .iter()
+        .filter(|(of, _, _)| *of == role)
+        .map(|(_, _, text)| *text)
+        .collect()
+}
+
+/// A deployment's own cases: files under `{folder}/{role}/`, each drawn
+/// from a decision and confirmed by a person (AGENTS-CONVENTION 8, rule 5).
+/// A file that is not confirmed is a draft, and is not a case.
+pub fn kept(folder: &std::path::Path) -> Vec<Case> {
+    let mut found = Vec::new();
+    let Ok(roles) = std::fs::read_dir(folder) else {
+        return found;
+    };
+    for role in roles.flatten() {
+        let Ok(files) = std::fs::read_dir(role.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let path = file.path();
+            if path.extension().is_none_or(|ext| ext != "toml") {
+                continue;
+            }
+            let role = role.file_name().to_string_lossy().into_owned();
+            let Some(name) = path.file_stem() else {
+                continue;
+            };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            if let Ok(case) = parse(&role, &name.to_string_lossy(), &text)
+                && case.confirmed_by.as_deref() == Some("person")
+            {
+                found.push(case);
+            }
+        }
+    }
+    found.sort_by(|a, b| (&a.role, &a.name).cmp(&(&b.role, &b.name)));
+    found
 }
 
 fn holds(value: &Value, wanted: &Map<String, Value>) -> bool {
