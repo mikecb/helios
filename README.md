@@ -620,7 +620,7 @@ A node with a share decides whether or not it keeps the store (`decides` and
 |---|---|
 | Rules and indicators over events a deciding node took | That node, as they come. |
 | Rules and indicators over events a node that does not decide took | One deciding node for each file that node commits, by the file's name. |
-| Derivations: counts, sequences, sessions, what is new, edges | Every deciding node reads every event, its own as they come and the others' from the tables, and holds its part of the groups, by each group's key. A group is held by one node, whoever took its events. |
+| Derivations: counts, sequences, sessions, what is new, edges | A group is held by one deciding node, by its key, whoever took its events. The node that takes an event writes on it which shares hold a group it is counted in (`helios.wanted_by`). A deciding node reads its own events as they come and, from the tables, those of the others that are marked for it. |
 | A derivation that reads what another makes | The node that holds the group reads what the other nodes made from their tables, a commit later. |
 | Rules over derived events | The node that made the event, as it makes it. |
 | What names mean (bindings) | Every deciding node holds all of it; the keeper writes it down. |
@@ -630,10 +630,24 @@ A node with a share decides whether or not it keeps the store (`decides` and
 
 What to know about sharing it:
 
-- **Every deciding node reads everything.** A share divides what is held and
-  counted, and the rules over what receivers took. It does not divide the
-  reading: each deciding node fetches and decodes every file the others
-  commit. What that comes to is under [Measured so far](#measured-so-far).
+- **A deciding node reads the events it is to count, which is most of them
+  until there are many shares.** The node that takes an event works out which
+  shares hold a group it belongs to and writes that on it. A deciding node
+  then reads, of a file another node committed, only the rows marked for it
+  (`followed_rows_read` of `followed_rows` in `/v1/stats`), and all of a file
+  whose rules fall to it. But an `sshd` event is counted under some five keys:
+  its account, its address, the two together, its session, its host. So with
+  two shares a node still read 98% of the rows, and with four 82 to 88%. What
+  a node reads goes as about six over the number of shares, and is well under
+  the whole only past six. What that comes to is under
+  [Measured so far](#measured-so-far).
+- **A mark is only gone by between nodes that run the same derivations.** It
+  carries a digest of the derivations it was worked out for and the number of
+  shares. A deciding node whose own differ, as while packs are being changed
+  one node at a time, reads the whole file, which is right and slower. A node
+  that only takes records learns the number of shares from what the keeper
+  says (`parts` in its `/v1/stats`); until it has, it marks nothing and what
+  it takes is read whole.
 - **What a deciding node other than the keeper finds reaches the cases once it
   has committed it**, up to its flush interval later, because the keeper adds
   signals up from the table. The signal itself is made as quickly as on one
@@ -642,7 +656,8 @@ What to know about sharing it:
   the two groups are held by different nodes, and a further `--follow-slack`
   behind the clock for each such step. Groups with the same key are held by
   the same node and wait for nothing.
-- **Tell every node the same number of parts, and each a different part.** A
+- **Tell every node the same number of parts, and each a different part**, of
+  32 at most. A
   node told another number than the keeper says so in its log and counts it
   in `follow_failures`; between them some groups are then held twice and some
   by nobody. Two nodes told the same part are not noticed: each makes the same
@@ -1981,9 +1996,9 @@ the changes after it. What to know about it:
 
 - More than one node can take records into a store, answer queries of it and
   share the deciding, with the catalog in PostgreSQL and the tables' files in
-  S3. But the graph, the cases and the feeds are one node's, every deciding
-  node reads every event, and each node's log, what its derivations hold and
-  the keeper's cases are on its own disk. Nothing notices a node stopping,
+  S3. But the graph, the cases and the feeds are one node's, a deciding node
+  with fewer than six others reads most of every event, and each node's log,
+  what its derivations hold and the keeper's cases are on its own disk. Nothing notices a node stopping,
   nothing moves a stopped node's share to another, and what the keeper has
   decided does not move with the store.
 - A replay is of one detection, takes ten minutes at most, and is not kept
@@ -2321,7 +2336,8 @@ builder or the flush; not yet profiled), not by the machine.
   - **One node with this pack is a sixth of what the figures above say**
     (130,000 to 177,000 a second), which were measured before the pack had
     derivations. It keeps 1.5 of four cores busy: a stage that runs one at a
-    time. That is not profiled, and is the first thing to look at.
+    time. That is not profiled, and is the first thing to look at. (It has
+    been since: the next item has what it was.)
   - **The keeper decides what one node would**, where the derivations can
     hold what they are given. With 40,000 lines each read 400,300 events and
     picked 240,180, none late, and made 147,740 (one node) and 147,697 (the
@@ -2334,18 +2350,85 @@ builder or the flush; not yet profiled), not by the machine.
     There one node made 700,000 derived events and no signals, and the keeper
     400,000 and 90.
 
+- **Deciding shared, and a deciding node on all its cores** (after step 8).
+  The same machine, load and pack: 2 or 6 million `sshd` lines, five rules on,
+  ten derivations, with the generator, PostgreSQL and the stand-in for S3 all
+  on the four cores. "Before" is deciding shared as first built: every
+  deciding node read every event, and a node's derivations took a batch one
+  after another.
+
+  | | Before | Now |
+  |---|---|---|
+  | One deciding node, started with 2 million events already committed by a receiver: until it has them all | 16.2 s | 10.2 s |
+  | The same with 6 million | not run | 17.0 and 19.1 s |
+  | Of that, starting and finding the commits (a run of 20,000) | 6.2 s | 6.2 s |
+  | Events a second once started | about 200,000 | 460,000 and 555,000 |
+  | Core-microseconds an event | 5.5 | 3.9 to 5.0 |
+  | One node doing everything, files on disk: lines a second | 21,000 to 29,000 | 73,800 |
+  | Receipt to queryable there, mean and worst while lines came | 5 s, 33 to 40 s | 1.4 s, 2.4 s |
+  | Two nodes, each taking half the lines and deciding half the groups: lines a second, each | 35,000 to 38,000 | 45,000 |
+  | Rows a deciding node read of those another took, with two shares | all | 98% |
+  | With four shares | all | 82 to 88% |
+  | A receiver's core-seconds for 2 million lines, marking them for two shares | 44.0 | 46.1 |
+
+  Three things changed, found by stopping a deciding node forty times while it
+  worked and looking at what it was doing:
+
+  - *A node's derivations take a batch side by side.* Each holds its own
+    groups, so ten of them need not wait for each other. Of a deciding
+    node's time with the events, two fifths went to asking each derivation's
+    `where` of every row, two fifths to finding each row's group by its key,
+    and the rest to reading the keys, all of it on one core. It is now on as
+    many as the machine has, and what is made is the same, in the same order
+    (a test holds the two against each other).
+  - *A file another node committed is read 32,768 rows at a time*, not 1,024.
+    Everything done to a batch is done column by column, and cost more for
+    being done to many small ones.
+  - *What the derivations hold is copied on all the cores at a flush.* One
+    node doing everything stopped taking records while each flush copied and
+    sorted every group every derivation held, on one core; that was the stall
+    that kept it to a sixth of a receiver's rate. Over 600,000 lines that
+    change alone took it from 56,000 lines a second to 88,000. The copy is
+    still done with nothing else taken, and is of everything held at every
+    flush, where it wants to be of what changed.
+
+  And one thing changed less than hoped. A node now marks each event it takes
+  with the shares that hold a group it is counted in, and a deciding node reads
+  only the rows marked for it. But this pack counts an `sshd` event under about
+  five different keys, and each key may be another node's: with two shares
+  nearly every row is wanted by both, and with four a node still read 82 to
+  88%. The reading falls as about six over the number of shares, so it is the
+  sixth share and after that begin to spare a node anything. Marking cost the
+  receiver a twentieth more, which one run each does not tell from nothing.
+
+  What was made did not change. With 40,000 lines and nothing left out, two
+  nodes with a share each made 147,624 derived events between them (73,071
+  and 74,553) where one made 147,527 from another run's lines: 30,095 and
+  30,071 sessions, 117,529 and 117,456 edges, in the same proportion to the
+  lines.
+
   Against 20 TB a day (DESIGN 8.4: 460,000 events a second at the mean, 1.4
-  million at the peak), which **this does not carry**:
+  million at the peak), which **is still not shown**, though less is now
+  missing:
 
   - *Taking it in.* At 20 microseconds of a core a line, the mean is ten cores
     of receivers and the peak thirty, over however many nodes. Lines this short
     are more of them to the terabyte: 44 cores and 132. What is shown is one
     receiver, and two sharing a machine. Several machines, a real bucket, and a
     catalog that is not on the same host are not.
-  - *Deciding on it.* One node, and as built one core of it at a time: at 6
-    microseconds an event that is some 160,000 events a second before any
-    window closes, a third of the mean and a ninth of the peak. Deciding
-    spread over nodes is not built (DESIGN 15).
+  - *Deciding on it.* One deciding node now goes through 460,000 to 555,000
+    of this pack's events a second on four cores it shares with everything
+    else in the run: the mean, and a third of the peak, for rules and for
+    counting into groups. That is not all of deciding. Closing the windows
+    and making the events that come of them cost about 100 microseconds of a
+    core for each derived event (42 core-seconds for 400,000 of them), which
+    at one derived event to five lines is nine cores at the mean. That part a
+    share does divide, each node making the events of the groups it holds;
+    the reading a share divides only past six of them. So the mean wants
+    several deciding nodes of more cores than four, and that arithmetic is
+    all there is for it: nothing here ran on more than one machine, on a
+    machine with more cores, or with more than four shares, and a pack that
+    counts under fewer keys, or more, moves every figure.
   - *Within ten seconds* (DESIGN 9.7). The keeper decides on a receiver's
     events when the receiver has committed them, which is a minute as shipped.
     Receivers that flush every five seconds would meet it, with twelve times

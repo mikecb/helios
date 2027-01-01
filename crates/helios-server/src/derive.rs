@@ -83,6 +83,7 @@ pub struct Derivations {
     path: PathBuf,
     /// This node's part of the groups, and whether it leads (DESIGN 15).
     sharing: Mutex<(helios_types::Share, bool)>,
+    router: std::sync::RwLock<std::sync::Arc<helios_derive::Router>>,
     inner: Mutex<Inner>,
     /// The segment the file last written says everything is taken through.
     saved_through: Mutex<Option<u64>>,
@@ -105,6 +106,7 @@ impl Derivations {
         Ok(Derivations {
             path,
             sharing: Mutex::new((helios_types::Share::WHOLE, true)),
+            router: Default::default(),
             saved_through: Mutex::new(waiting.as_ref().and_then(|kept| kept.through)),
             inner: Mutex::new(Inner {
                 engine: Engine::default(),
@@ -223,6 +225,7 @@ impl Derivations {
         let mut engine = Engine::new(running);
         let (share, leads) = *self.sharing.lock().unwrap();
         engine.sharing(share, leads);
+        *self.router.write().unwrap() = std::sync::Arc::new(engine.router());
         let mut inner = self.inner.lock().unwrap();
         match inner.waiting.take() {
             Some(snapshot) => engine.restore(snapshot),
@@ -461,6 +464,12 @@ impl Derivations {
                 Some((table.clone(), readable))
             })
             .collect()
+    }
+
+    /// What says which of the nodes that share the deciding want an
+    /// event, as the derivations are now.
+    pub fn router(&self) -> std::sync::Arc<helios_derive::Router> {
+        self.router.read().unwrap().clone()
     }
 
     /// The table a dataset made by a running derivation is kept in, and

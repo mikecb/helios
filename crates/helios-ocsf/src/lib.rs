@@ -31,7 +31,7 @@ pub const CURRENT: &str = "1.9.0";
 pub const EXTENSION: &str = "helios";
 
 /// The attributes of [`EXTENSION`], and how each is stored.
-const EXTENSION_ATTRIBUTES: [(&str, Storage); 6] = [
+const EXTENSION_ATTRIBUTES: [(&str, Storage); 7] = [
     // Which operator made the event: `aggregate`, `span`.
     ("kind", Storage::String),
     // How many derivations deep: 1 for what is made from events as mapped.
@@ -45,6 +45,9 @@ const EXTENSION_ATTRIBUTES: [(&str, Storage); 6] = [
     ("key", Storage::Json),
     // What is under it: where those events are, how many, and between when.
     ("derived_from", Storage::Json),
+    // On an event as mapped, where nodes share the deciding: which of them
+    // have something the event is counted in (`helios_types::Share::mark`).
+    ("wanted_by", Storage::Long),
 ];
 
 const V1_9_0: &str = include_str!("../schema/1.9.0.json");

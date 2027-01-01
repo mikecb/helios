@@ -183,12 +183,54 @@ pub struct Share {
     of: u32,
 }
 
+/// Where an event as mapped says which nodes want it: the object and the
+/// attribute (see [`Share::mark`]).
+pub const WANTED_BY: (&str, &str) = ("helios", "wanted_by");
+
 impl Share {
     /// All of it: the share of a node that shares with nobody.
     pub const WHOLE: Share = Share { index: 0, of: 1 };
 
     /// The most parts deciding is split into.
-    pub const MOST: u32 = 64;
+    pub const MOST: u32 = 32;
+
+    /// What is written on an event by the node that took it, where the
+    /// deciding is shared: which parts have a group the event belongs to,
+    /// a bit each; above them in how many parts that is; and above that
+    /// what says which derivations it was worked out for (`digest`, of
+    /// which 25 bits are kept). So an event marked for another number of
+    /// parts, or by a node that runs other derivations, says so itself.
+    pub fn mark(parts: u32, digest: u64, wanted: u64) -> i64 {
+        debug_assert!((2..=Share::MOST).contains(&parts));
+        let digest = digest & Share::DIGEST;
+        ((digest << 38) | ((parts as u64) << Share::MOST) | (wanted & Share::every())) as i64
+    }
+
+    const DIGEST: u64 = (1 << 25) - 1;
+
+    /// Every part there could be.
+    pub const fn every() -> u64 {
+        (1 << Share::MOST) - 1
+    }
+
+    /// The bit of the part a hash falls in, of so many.
+    pub fn bit(parts: u32, hash: u64) -> u64 {
+        1 << (hash % parts as u64)
+    }
+
+    /// Whether this node, running the derivations `digest` is of, is to
+    /// read an event so marked. One with no mark, or marked for another
+    /// number of parts or for other derivations, may be anybody's, and is
+    /// read.
+    pub fn wants(&self, mark: Option<i64>, digest: u64) -> bool {
+        let Some(mark) = mark else {
+            return true;
+        };
+        let mark = mark as u64;
+        mark >> 38 != digest & Share::DIGEST
+            || (mark >> Share::MOST) & 0x3f != self.of as u64
+            || mark & (1 << self.index) != 0
+    }
 
     pub fn is_whole(&self) -> bool {
         self.of == 1
@@ -197,6 +239,16 @@ impl Share {
     /// How many parts there are.
     pub fn of(&self) -> u32 {
         self.of
+    }
+
+    /// Which of them this is, the first being 1.
+    pub fn which(&self) -> u32 {
+        self.index + 1
+    }
+
+    /// The bit of this part, among those that want an event.
+    pub fn its_bit(&self) -> u64 {
+        1 << self.index
     }
 
     /// Whether what a hash names is this node's.
@@ -264,6 +316,41 @@ impl std::str::FromStr for Share {
 
 #[cfg(test)]
 mod share_tests {
+    #[test]
+    fn an_event_says_which_parts_want_it_and_of_how_many() {
+        use super::Share;
+        let share = |text: &str| text.parse::<Share>().unwrap();
+        let (first, third) = (share("1/3"), share("3/3"));
+        let ours = 0xfeed_f00d_dead_beef;
+        // A hash falls in one part, and that part's bit is the one set.
+        for hash in [0u64, 1, 2, 3, 1_000_003, u64::MAX] {
+            let mark = Share::mark(3, ours, Share::bit(3, hash));
+            assert!(mark >= 0);
+            for which in ["1/3", "2/3", "3/3"] {
+                let one = share(which);
+                assert_eq!(
+                    one.wants(Some(mark), ours),
+                    one.holds(hash),
+                    "{which} {hash}"
+                );
+            }
+        }
+        // Wanted by nobody, and by all.
+        assert!(!first.wants(Some(Share::mark(3, ours, 0)), ours));
+        assert!(third.wants(Some(Share::mark(3, ours, Share::every())), ours));
+        // No mark, one made for another number of parts, and one made by
+        // a node that runs other derivations: all are read.
+        assert!(first.wants(None, ours));
+        assert!(first.wants(Some(Share::mark(4, ours, 0)), ours));
+        assert!(first.wants(Some(Share::mark(3, ours ^ 1, 0)), ours));
+        // The most parts there can be still fit, with their number.
+        let last = share("32/32");
+        assert!(last.wants(Some(Share::mark(32, ours, 1 << 31)), ours));
+        assert!(!last.wants(Some(Share::mark(32, ours, 1 << 30)), ours));
+        assert!(Share::mark(32, u64::MAX, u64::MAX) >= 0);
+        assert!("33/33".parse::<Share>().is_err());
+    }
+
     use super::Share;
 
     #[test]
@@ -274,7 +361,7 @@ mod share_tests {
             .collect();
         assert_eq!(shares[1].to_string(), "2/3");
         assert!(!shares[0].is_whole() && Share::WHOLE.is_whole());
-        for wrong in ["", "3", "0/3", "4/3", "a/b", "1/65", "-1/2"] {
+        for wrong in ["", "3", "0/3", "4/3", "a/b", "1/33", "-1/2"] {
             assert!(wrong.parse::<Share>().is_err(), "{wrong}");
         }
         let mut held = [0usize; 3];

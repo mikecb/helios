@@ -616,7 +616,8 @@ as it is written; what follows is what was decided in building it.
   `start_time`, `end_time`, `duration` and `count` are OCSF's own. The derivation
   and its version are `metadata.product.feature` of a product named Helios. What
   OCSF has no place for is one object, `helios`: `kind`, `level`, `revision`,
-  `is_open`, `key`, `derived_from`. It is an attribute added to every class and
+  `is_open`, `key`, `derived_from`; and on an event as mapped `wanted_by`,
+  which is between nodes (15). It is an attribute added to every class and
   registered nowhere, where OCSF asks an extension to be registered and its
   attributes to wear a prefix; that is question 20.3's, and still open.
   `derived_from` is the selection and the count, and no sample yet.
@@ -1136,7 +1137,24 @@ and the peak thirty. The node that decides takes another node's events at 6
 microseconds of a core each, one core at a time: some 160,000 a second, a third of
 the mean. **20 TB a day is not carried as built**: it can be taken in and stored
 by enough receivers, which is shown on one machine and not on several, and it
-cannot be decided on by one node. Nor is a real bucket measured; the object store
+cannot be decided on by one node.
+
+Measured after step 8, with the deciding shared (15) and a node's derivations
+taking a batch side by side on its cores: one deciding node goes through 460,000
+to 555,000 sshd events a second, 4 to 5 microseconds of a core each, on the same
+four cores with everything else on them, where it went through 200,000 on one
+core. That is the mean above for rules and for counting into groups. Closing
+windows and making what comes of them is about 100 microseconds of a core for
+each derived event, nine cores at the mean if one event in five makes one, and is
+divided among the nodes that share. Reading is divided less than holding: an sshd
+event is counted under some five keys, so a node with a share in four still read
+82 to 88% of what the others took, and what a node reads falls as six over the
+number of shares. One node doing everything takes 73,800 lines a second where it
+took 21,000 to 29,000, its flush no longer copying what the derivations hold on
+one core while nothing else is taken.
+**So 20 TB a day is nearer and still not shown**: on this arithmetic the mean is
+several deciding nodes of more than four cores, and no run here had more than one
+machine, more than four cores, or more than four shares. Nor is a real bucket measured; the object store
 in these runs is a stand-in on the same machine.
 
 ### 8.5 The catalog
@@ -2515,12 +2533,38 @@ now is what keeps this from being a rewrite.
     need no state: a node runs them over what it takes as it comes, and its
     commits say it did (`helios.decided` in the snapshot); over a commit that
     does not say so, each file is one node's by the hash of its name.
-  - *What is not divided.* Every deciding node reads every event: its own
-    from memory, the others' from the files they commit, as the keeper did
-    alone before. So adding a node divides what is held and computed per
-    group, and does not divide the reading. Bindings are held whole by each,
-    because any event may need a name resolved, and written by the leader.
-    A published rate is the leader's whole: its points are one series.
+  - *Who reads an event.* A deciding node takes its own events from memory
+    and the others' from the files they commit. So that it need not read all
+    of those, the node that takes an event says on it who wants it
+    (`helios.wanted_by`, a column of every event table): it runs each
+    derivation's choosing of rows and keys over the batch it has just mapped,
+    holding and counting nothing, and sets a bit for each share a key hashes
+    into. A deciding node reads that one column of a file and then the rest
+    of only the rows with its bit; a file whose rules fall to it it reads
+    whole. The mark also carries the number of shares and 25 bits of a digest
+    of the derivations' names and versions, and a row whose mark is absent or
+    was made for another number of shares or other derivations is read by
+    everyone. So a mark can say too much and never too little, and nodes
+    whose packs differ for a while are slow and not wrong. A node that only
+    takes records has no share: it learns the number, and which share leads,
+    from what the leader says is on. Thirty-two shares at most, to fit.
+  - *What that divides.* Less than it seems, for few shares. An event is
+    counted by several derivations under several keys, each of which may be
+    another node's, so an event with `m` distinct keys is wanted by up to `m`
+    shares, and a node also reads whole one file in `n` for the rules. A
+    node reads about `(m + 1) / n` of what the others take: all of it until
+    `n` passes `m + 1`. For the sshd pack `m` is about five (8.4 has the
+    measurement). What a share divides from the first is what is held.
+  - *What is not divided.* Bindings are held whole by each, because any
+    event may need a name resolved, and written by the leader. A published
+    rate is the leader's whole, its points being one series: what it reads
+    is marked for the leader's share.
+  - *One node on several cores.* The derivations that read a batch each take
+    it into what they alone hold, so they take it at once, on as many threads
+    as there are cores, and what comes of it is said in their order, one
+    after another, so that what is made is what one thread makes. Copying
+    what they hold at a flush is done the same way. This is what raised what
+    one deciding node carries, more than sharing did (8.4).
   - *What one makes and another needs.* It goes by the tables, like
     everything else between nodes. A deciding node follows the tables of
     derived datasets that a derivation of its own reads, and takes each row
@@ -2732,7 +2776,10 @@ Licence: MIT, as the siblings.
    one store, each with its own log, and one of them keeping it; roles, with that
    one deciding for what all take (15); and what that carries, measured on one
    machine (8.4). Built since: the deciding shared among nodes by the key of
-   what is counted (15), with the graph and the cases still one node's. Not
+   what is counted (15), with the graph and the cases still one node's; each
+   event marked by the node that takes it with the shares that want it, so a
+   deciding node reads those; and a node's derivations taking a batch on all
+   its cores, which is what raised one deciding node to the mean of 8.4. Not
    built: anything that hands shares out or sees a node stop; the nodes' own
    state in the shared database, so that another can take it over whole; the
    log on object storage; and the REST catalog.*
@@ -2863,7 +2910,7 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | Where a derived event keeps what OCSF has no place for | One object, `helios`, on every class, beside OCSF's own `metadata.uid`, `count`, `start_time`, `end_time` and `duration`. Unregistered and unprefixed until 20.3 is settled (6.6) | 2026-12-31 |
 | What a crash may repeat | A telling, never a count. Derivations' state is written after each commit and the log kept until it is, so an event of a window closed in between is written twice, with one id and revision (6.6) | 2026-12-31 |
 | Regular expressions in rules | Rust's, which take time in proportion to what they read. Lookaround and backreferences are not offered; a rule using them is refused (9.1) | 2026-12-31 |
-| How deciding is divided among nodes | By the key of what is counted, hashed, and for rules over receivers' events by the file. Every deciding node reads every event; the graph and the cases stay with the node that keeps the store; what is on is said by that node in one object beside the tables (15) | 2027-01-01 |
+| How deciding is divided among nodes | By the key of what is counted, hashed, and for rules over receivers' events by the file. The node that takes an event marks on it which shares want it, and a deciding node reads the rows marked for it; a node's derivations take a batch side by side on its cores; the graph and the cases stay with the node that keeps the store; what is on is said by that node in one object beside the tables (15) | 2027-01-01 |
 
 ## 19. Prior art and what was taken from it
 

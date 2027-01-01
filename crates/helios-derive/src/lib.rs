@@ -24,5 +24,5 @@ pub mod rules;
 pub use aggregate::Counts;
 pub use define::{Change, Definition, Kind, Span};
 pub use derivation::{Derivation, PRODUCT, Readable, SOURCE};
-pub use engine::{Engine, Made, Refused, Running, Snapshot, Source, compile};
+pub use engine::{Engine, Made, Refused, Router, Running, Snapshot, Source, compile};
 pub use pack::{Case, DerivationResult, PackDerivation};

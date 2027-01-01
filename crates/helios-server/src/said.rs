@@ -27,6 +27,11 @@ pub struct On {
     /// holds too, or leave some to nobody.
     #[serde(default)]
     pub parts: u32,
+    /// Which of those parts the leading node has, the first being 1: what
+    /// is one node's whole is marked for it. Nothing, where an older
+    /// Helios said this.
+    #[serde(default)]
+    pub leader: u32,
     /// The detections that are on, each at the version it was turned on.
     pub detections: BTreeMap<String, String>,
     /// What is held bad.
@@ -108,6 +113,7 @@ impl crate::process::Core {
         }
         let on = On {
             parts: self.share.of(),
+            leader: self.share.which(),
             detections: now.1.clone(),
             indicators: self.indicators.all().iter().map(Held::of).collect(),
         };
@@ -120,11 +126,13 @@ impl crate::process::Core {
         Ok(())
     }
 
-    /// Takes up what the leading node says is on, if it has said anything
-    /// new, where this node decides a share and does not lead. Returns
+    /// Takes up what the leading node says, if it has said anything new,
+    /// where this node does not lead: what is on, at a node that decides
+    /// a share; and at one that only takes records, in how many parts the
+    /// deciding is shared, for it to say which want each event. Returns
     /// whether anything was taken up.
     pub async fn hear_what_is_on(&self) -> Result<bool> {
-        if !self.decides || self.leads {
+        if self.leads || !self.store.shared() || !(self.decides || self.roles.ingest) {
             return Ok(false);
         }
         let known = self.said.held.lock().unwrap().read.clone();
@@ -138,6 +146,18 @@ impl crate::process::Core {
         };
         let on: On = serde_json::from_slice(&bytes)
             .context("what the leading node says is on is not what this Helios reads")?;
+        self.leader.store(
+            match on.leader <= on.parts {
+                true => on.leader,
+                false => 0,
+            },
+            Ordering::Relaxed,
+        );
+        if !self.decides {
+            self.parts.store(on.parts.max(1), Ordering::Relaxed);
+            self.said.held.lock().unwrap().read = Some(tag);
+            return Ok(true);
+        }
         let unknown = on
             .indicators
             .iter()
@@ -185,6 +205,7 @@ mod tests {
         };
         let on = On {
             parts: 3,
+            leader: 2,
             detections: BTreeMap::from([("sshd/root_login_accepted".into(), "abc".into())]),
             indicators: vec![Held::of(&one)],
         };

@@ -3096,6 +3096,20 @@ async fn nodes_that_share_the_deciding_make_together_what_one_would() {
         let derived = to.stats().await;
         assert_eq!(derived["follow_failures"], 0, "{derived}");
     }
+    // The node that took them had heard in how many parts the deciding
+    // is shared, and said of each event which want it. The two read no
+    // more of a file than is theirs, and made of it what is above.
+    assert_eq!(to_c.stats().await["parts"], 2);
+    let marked = to_c
+        .query("SELECT count(*) AS n FROM sshd WHERE helios.wanted_by IS NOT NULL")
+        .await;
+    assert!(marked[0]["n"].as_i64().unwrap() >= 120, "{marked:?}");
+    for to in [&to_a, &to_b] {
+        let stats = to.stats().await;
+        let (all, read) = (&stats["followed_rows"], &stats["followed_rows_read"]);
+        assert!(read.as_u64().unwrap() <= all.as_u64().unwrap(), "{stats}");
+        assert!(read.as_u64().unwrap() > 0, "{stats}");
+    }
     // The bursts close within seconds, each at the node that holds it.
     let closed = "SELECT count(*) AS n FROM sshd_quick_guessed WHERE NOT helios.is_open";
     let mut bursts = (0, 0);

@@ -158,13 +158,76 @@ pub fn choose(
     Some((hour, inputs))
 }
 
+/// How many rows of a data file are decoded into one batch. What takes
+/// the batches does better with few big ones than with many small: each
+/// is matched and counted column by column, and on several threads only
+/// where there is enough in one to be worth it.
+const ROWS_AT_ONCE: usize = 32 * 1024;
+
 pub(crate) fn read(file: bytes::Bytes, schema: &SchemaRef) -> Result<Vec<RecordBatch>> {
-    let reader = ParquetRecordBatchReaderBuilder::try_new(file)?.build()?;
+    let reader = ParquetRecordBatchReaderBuilder::try_new(file)?
+        .with_batch_size(ROWS_AT_ONCE)
+        .build()?;
     let mut batches = Vec::new();
     for batch in reader {
         let batch = batch?;
         // A file from before a column was added has no such column; the
         // table's columns are matched by name and the rest are null.
+        batches.push(conform(batch.schema().fields(), batch.columns(), schema)?);
+    }
+    Ok(batches)
+}
+
+/// The rows of a data file that a node with a share of the deciding is to
+/// read, running the derivations `digest` is of: those marked as wanted
+/// by it, and those that do not say (`helios_types::Share::wants`). The mark is read of every row and the
+/// rest only of the rows kept. A file with no such column is read whole.
+pub(crate) fn read_wanted(
+    file: bytes::Bytes,
+    schema: &SchemaRef,
+    share: helios_types::Share,
+    digest: u64,
+) -> Result<Vec<RecordBatch>> {
+    use parquet::arrow::ProjectionMask;
+    use parquet::arrow::arrow_reader::{ArrowPredicateFn, RowFilter};
+
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
+    let described = builder.parquet_schema();
+    let mark = (0..described.num_columns()).find(|at| {
+        described.column(*at).path().parts()
+            == [helios_types::WANTED_BY.0, helios_types::WANTED_BY.1]
+    });
+    let builder = match mark {
+        None => builder,
+        Some(mark) => {
+            let only = ProjectionMask::leaves(described, [mark]);
+            let wanted = ArrowPredicateFn::new(only, move |marks: RecordBatch| {
+                // The one column read is the object the mark is in.
+                let count = marks.num_rows();
+                let marks = marks
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<arrow::array::StructArray>()
+                    .and_then(|object| {
+                        let marks = object.column(0).as_any();
+                        marks.downcast_ref::<arrow::array::Int64Array>().cloned()
+                    });
+                let rows = match marks {
+                    Some(marks) => marks
+                        .iter()
+                        .map(|mark| Some(share.wants(mark, digest)))
+                        .collect(),
+                    // Not as this Helios writes it: nothing is left out.
+                    None => arrow::array::BooleanArray::from(vec![true; count]),
+                };
+                Ok(rows)
+            });
+            builder.with_row_filter(RowFilter::new(vec![Box::new(wanted)]))
+        }
+    };
+    let mut batches = Vec::new();
+    for batch in builder.with_batch_size(ROWS_AT_ONCE).build()? {
+        let batch = batch?;
         batches.push(conform(batch.schema().fields(), batch.columns(), schema)?);
     }
     Ok(batches)
@@ -554,5 +617,93 @@ mod tests {
         assert_eq!(chosen(&live, &policy, now), Some((HOUR, vec![7, 8])));
         policy.max_bytes = 1;
         assert_eq!(chosen(&live, &policy, now), Some((HOUR, vec![7, 8])));
+    }
+}
+
+#[cfg(test)]
+mod wanted_tests {
+    use std::sync::Arc;
+
+    use arrow::array::{ArrayRef, Int64Array, StringArray, StructArray};
+    use arrow::datatypes::{DataType, Field, Fields, Schema};
+    use helios_types::Share;
+
+    use super::*;
+
+    fn file(schema: &SchemaRef, columns: Vec<ArrayRef>) -> bytes::Bytes {
+        let batch = RecordBatch::try_new(schema.clone(), columns).unwrap();
+        let mut bytes = Vec::new();
+        let mut writer =
+            parquet::arrow::ArrowWriter::try_new(&mut bytes, schema.clone(), None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        bytes.into()
+    }
+
+    #[test]
+    fn a_node_with_a_share_reads_the_rows_marked_for_it_and_those_not_marked() {
+        let (object, attribute) = helios_types::WANTED_BY;
+        let inside = Fields::from(vec![
+            Field::new("kind", DataType::Utf8, true),
+            Field::new(attribute, DataType::Int64, true),
+        ]);
+        let schema: SchemaRef = Arc::new(Schema::new(vec![
+            Field::new("who", DataType::Utf8, true),
+            Field::new(object, DataType::Struct(inside.clone()), true),
+        ]));
+        let marks = vec![
+            // For the first of three, for the second, for both, for none.
+            Some(Share::mark(3, 7, 0b001)),
+            Some(Share::mark(3, 7, 0b010)),
+            Some(Share::mark(3, 7, 0b011)),
+            Some(Share::mark(3, 7, 0)),
+            // Not marked, marked for another number of parts, and marked
+            // by a node that runs other derivations.
+            None,
+            Some(Share::mark(4, 7, 0)),
+            Some(Share::mark(3, 8, 0)),
+        ];
+        let who = ["a", "b", "ab", "none", "unmarked", "of four", "others"];
+        let helios = StructArray::new(
+            inside,
+            vec![
+                Arc::new(StringArray::from(vec![None::<&str>; 7])),
+                Arc::new(Int64Array::from(marks)),
+            ],
+            None,
+        );
+        let bytes = file(
+            &schema,
+            vec![Arc::new(StringArray::from(who.to_vec())), Arc::new(helios)],
+        );
+        let wanted = |share: &str| -> Vec<String> {
+            let share: Share = share.parse().unwrap();
+            read_wanted(bytes.clone(), &schema, share, 7)
+                .unwrap()
+                .iter()
+                .flat_map(|batch| {
+                    let who = batch.column(0).as_string::<i32>();
+                    (0..batch.num_rows())
+                        .map(|row| who.value(row).to_string())
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        assert_eq!(wanted("1/3"), ["a", "ab", "unmarked", "of four", "others"]);
+        assert_eq!(wanted("2/3"), ["b", "ab", "unmarked", "of four", "others"]);
+        assert_eq!(wanted("3/3"), ["unmarked", "of four", "others"]);
+        // And all of it is there for whoever reads it whole.
+        assert_eq!(read(bytes.clone(), &schema).unwrap()[0].num_rows(), 7);
+
+        // A file from before events were marked has no such column, and
+        // is read whole.
+        let plain: SchemaRef = Arc::new(Schema::new(vec![Field::new("who", DataType::Utf8, true)]));
+        let older = file(&plain, vec![Arc::new(StringArray::from(who.to_vec()))]);
+        let rows: usize = read_wanted(older, &schema, "3/3".parse().unwrap(), 7)
+            .unwrap()
+            .iter()
+            .map(RecordBatch::num_rows)
+            .sum();
+        assert_eq!(rows, 7);
     }
 }

@@ -106,6 +106,51 @@ pub struct KeptDerivation {
     pub state: Kept,
 }
 
+/// How many events a batch must have for its derivations to take it on
+/// several threads: under this, starting them costs more than it saves.
+const WORTH_THREADS: usize = 2048;
+
+/// The derivations that read each dataset, with nothing of what they
+/// hold: what says which nodes want an event ([`Engine::router`]).
+#[derive(Default)]
+pub struct Router {
+    readers: HashMap<String, Vec<Arc<Derivation>>>,
+    digest: u64,
+}
+
+impl Router {
+    /// What says which derivations these are: each one's name and the
+    /// version of its text. A mark is good only to a node that runs the
+    /// same.
+    pub fn digest(&self) -> u64 {
+        self.digest
+    }
+
+    /// See [`Engine::wanted_by`].
+    pub fn wanted_by(
+        &self,
+        dataset: &str,
+        batch: &RecordBatch,
+        parts: u32,
+        leader: Option<helios_types::Share>,
+    ) -> Vec<i64> {
+        let mut wanted = vec![0u64; batch.num_rows()];
+        for derivation in self.readers.get(dataset).into_iter().flatten() {
+            // A rate that is published is one node's whole: the leading
+            // node's, or anybody's where it is not known which that is.
+            let to = match derivation.definition.is_rate() && derivation.definition.publish {
+                true => Some(leader.map_or(helios_types::Share::every(), |one| one.its_bit())),
+                false => None,
+            };
+            derivation.wanted_by(dataset, batch, parts, to, &mut wanted);
+        }
+        wanted
+            .into_iter()
+            .map(|wanted| helios_types::Share::mark(parts, self.digest, wanted))
+            .collect()
+    }
+}
+
 pub struct Engine {
     /// In the order they are run: by level, then by name.
     running: Vec<Running>,
@@ -121,6 +166,8 @@ pub struct Engine {
     /// alike: the rows of the table of bindings, which every node works
     /// out, and the published rates, which only this one does.
     leads: bool,
+    /// From how many events a batch is taken on several threads.
+    worth_threads: usize,
 }
 
 /// Compiles derivations against the datasets there are to read, each one
@@ -276,7 +323,14 @@ impl Engine {
             bindings: helios_graph::Bindings::default(),
             share: helios_types::Share::WHOLE,
             leads: true,
+            worth_threads: WORTH_THREADS,
         }
+    }
+
+    /// From how many events a batch is taken on several threads. What is
+    /// made is the same whatever this is.
+    pub fn threads_from(&mut self, rows: usize) {
+        self.worth_threads = rows;
     }
 
     /// Makes this the engine of a node that shares the deciding (DESIGN
@@ -375,6 +429,53 @@ impl Engine {
         made
     }
 
+    /// What the node that takes a batch of events as mapped writes on
+    /// each, where the deciding is shared in so many parts: which of them
+    /// will want the event, for the others not to read it
+    /// (`helios_types::Share::mark`). It is said of what reads the
+    /// dataset itself; what reads derived events is told by the tables
+    /// they are kept in. `leader` is the share of the node that leads,
+    /// where that is known.
+    pub fn wanted_by(
+        &self,
+        dataset: &str,
+        batch: &RecordBatch,
+        parts: u32,
+        leader: Option<helios_types::Share>,
+    ) -> Vec<i64> {
+        self.router().wanted_by(dataset, batch, parts, leader)
+    }
+
+    /// What says which nodes want an event, apart from anything held: to
+    /// be asked from many threads at once, while the engine is at work.
+    pub fn router(&self) -> Router {
+        let readers = self
+            .readers
+            .iter()
+            .map(|(dataset, at)| {
+                let reading = at
+                    .iter()
+                    .map(|at| self.running[*at].derivation.clone())
+                    .collect();
+                (dataset.clone(), reading)
+            })
+            .collect();
+        let mut running: Vec<(&str, &str)> = self
+            .running
+            .iter()
+            .map(|one| {
+                (
+                    one.derivation.name.as_str(),
+                    one.derivation.version.as_str(),
+                )
+            })
+            .collect();
+        running.sort_unstable();
+        let digest =
+            helios_types::Share::hash(running.iter().flat_map(|(name, version)| [*name, *version]));
+        Router { readers, digest }
+    }
+
     /// Takes a batch of derived events that another node made and kept,
     /// for whatever here reads their dataset (DESIGN 15). Each row says
     /// which telling of its event it is, and is taken as that telling
@@ -470,26 +571,78 @@ impl Engine {
             let Some(readers) = self.readers.get(&dataset).cloned() else {
                 continue;
             };
-            for at in readers {
-                let Some(share) = self.part(at) else {
-                    continue;
-                };
-                let running = &mut self.running[at];
-                // A derived event is one event however often it is told
-                // of, and is taken once: as it ends, or as it is first
-                // told of, whichever its reader asks for.
-                let takes = running.derivation.definition.takes;
-                if told.is_some_and(|told| !told.is_for(takes)) {
-                    continue;
-                }
-                let tellings =
-                    running
-                        .derivation
-                        .take_share(&mut running.state, &dataset, &batch, share);
+            // Which of them take this batch, and as what part.
+            let taking: Vec<(usize, Option<helios_types::Share>)> = readers
+                .into_iter()
+                .filter_map(|at| {
+                    let share = self.part(at)?;
+                    // A derived event is one event however often it is
+                    // told of, and is taken once: as it ends, or as it is
+                    // first told of, whichever its reader asks for.
+                    let takes = self.running[at].derivation.definition.takes;
+                    (!told.is_some_and(|told| !told.is_for(takes))).then_some((at, share))
+                })
+                .collect();
+            // Each takes it into what it alone holds, so they may all at
+            // once; what comes of it is said in their order, one by one.
+            for (at, tellings) in self.take_all(&taking, &dataset, &batch) {
                 self.bind(at, made);
                 self.tell(at, &tellings, bounds, made, queue);
             }
         }
+    }
+
+    /// Has each of some derivations take a batch, on as many threads as
+    /// there are cores where the batch is big enough to be worth it.
+    /// What each made of it comes back in the order they were named in.
+    fn take_all(
+        &mut self,
+        taking: &[(usize, Option<helios_types::Share>)],
+        dataset: &str,
+        batch: &RecordBatch,
+    ) -> Vec<(usize, Vec<Telling>)> {
+        let worth_threads = self.worth_threads;
+        let mut jobs: Vec<(usize, &mut Running, Option<helios_types::Share>)> = self
+            .running
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(at, running)| {
+                let (_, share) = taking.iter().find(|(wanted, _)| *wanted == at)?;
+                Some((at, running, *share))
+            })
+            .collect();
+        let one = |(at, running, share): (usize, &mut Running, Option<helios_types::Share>)| {
+            let tellings = running
+                .derivation
+                .take_share(&mut running.state, dataset, batch, share);
+            (at, tellings)
+        };
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let threads = cores.min(jobs.len());
+        let mut done: Vec<(usize, Vec<Telling>)> =
+            if threads < 2 || batch.num_rows() < worth_threads {
+                jobs.into_iter().map(one).collect()
+            } else {
+                let next = std::sync::Mutex::new(jobs.drain(..));
+                let done = std::sync::Mutex::new(Vec::with_capacity(taking.len()));
+                std::thread::scope(|scope| {
+                    for _ in 0..threads {
+                        scope.spawn(|| {
+                            loop {
+                                let Some(job) = next.lock().unwrap().next() else {
+                                    break;
+                                };
+                                let made = one(job);
+                                done.lock().unwrap().push(made);
+                            }
+                        });
+                    }
+                });
+                done.into_inner().unwrap()
+            };
+        // In the order they were named in, whichever finished first.
+        done.sort_by_key(|(at, _)| taking.iter().position(|(wanted, _)| wanted == at));
+        done
     }
 
     /// Takes up what a binding's events said: each is a change of what a
@@ -585,18 +738,43 @@ impl Engine {
             through: self.through,
             share: (!self.share.is_whole()).then(|| self.share.to_string()),
             bindings: self.bindings.clone(),
-            derivations: self
-                .running
-                .iter()
-                .map(|running| {
-                    let kept = KeptDerivation {
-                        version: running.derivation.version.clone(),
-                        state: running.state.keep(),
-                    };
-                    (running.derivation.name.clone(), kept)
-                })
-                .collect(),
+            derivations: self.keep_each(),
         }
+    }
+
+    /// What each derivation holds, copied. Nothing else is taken while
+    /// this is done, so it is done on as many threads as there are cores
+    /// where there is enough held to be worth it.
+    fn keep_each(&self) -> BTreeMap<String, KeptDerivation> {
+        let one = |running: &Running| {
+            let kept = KeptDerivation {
+                version: running.derivation.version.clone(),
+                state: running.state.keep(),
+            };
+            (running.derivation.name.clone(), kept)
+        };
+        let held: usize = self.running.iter().map(Running::held).sum();
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let threads = cores.min(self.running.len());
+        if threads < 2 || held < self.worth_threads {
+            return self.running.iter().map(one).collect();
+        }
+        let next = std::sync::Mutex::new(self.running.iter());
+        let done = std::sync::Mutex::new(BTreeMap::new());
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    loop {
+                        let Some(running) = next.lock().unwrap().next() else {
+                            break;
+                        };
+                        let (name, kept) = one(running);
+                        done.lock().unwrap().insert(name, kept);
+                    }
+                });
+            }
+        });
+        done.into_inner().unwrap()
     }
 
     /// Takes up what was kept. A derivation whose text has changed since

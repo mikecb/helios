@@ -2265,6 +2265,8 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
     stats["share"] = api.core.share.to_string().into();
     stats["followed_commits"] = load(&s.followed_commits).into();
     stats["followed_rows"] = load(&s.followed_rows).into();
+    stats["followed_rows_read"] = load(&s.followed_rows_read).into();
+    stats["parts"] = api.core.parts.load(Ordering::Relaxed).into();
     stats["follow_failures"] = load(&s.follow_failures).into();
     // More than the macro will take in one object.
     stats["derived_events"] = load(&s.derived_events).into();
