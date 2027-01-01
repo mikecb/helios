@@ -88,6 +88,9 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/cases/{id}/dispose", post(dispose))
         .route("/v1/cases/{id}/refer", post(refer))
         .route("/v1/cases/{id}/contain", post(contain))
+        .route("/v1/rings", get(rings))
+        .route("/v1/rings/find", post(find_rings))
+        .route("/v1/rings/{id}", get(one_ring))
         .route("/v1/requests", get(requests))
         .route("/v1/requests/{id}/withdraw", post(withdraw))
         .route("/feeds/v1/{feed}/snapshot", get(feed_snapshot))
@@ -1351,6 +1354,7 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
     stats["nomos"] = api.core.nomos.status();
     stats["cases"] = api.core.cases.stats().await;
     stats["nudges"] = api.core.nudges.stats();
+    stats["rings"] = api.core.rings.stats();
     stats
 }
 
@@ -1522,11 +1526,27 @@ pub(crate) async fn case_signals(
     let (Some(from), Some(to)) = (when("first_signal"), when("last_signal")) else {
         return Ok((Vec::new(), false));
     };
-    let entities: Vec<String> = case["entities"]
+    // The signals on a ring are those on its members, who the signals
+    // name.
+    let mut named: Vec<&str> = case["entities"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(serde_json::Value::as_str)
+        .collect();
+    let members = case["rings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|ring| ring["entities"].as_array().into_iter().flatten())
+        .filter_map(serde_json::Value::as_str);
+    for member in members {
+        if !named.contains(&member) {
+            named.push(member);
+        }
+    }
+    let entities: Vec<String> = named
+        .into_iter()
         .take(50)
         .map(|entity| format!("array_has(entities, '{}')", entity.replace('\'', "''")))
         .collect();
@@ -1565,12 +1585,35 @@ pub(crate) async fn case_signals(
     Ok((signals, ran.truncated))
 }
 
+/// Says of a case that has an alert on a ring what the ring is: who is in
+/// it and what ties them, under `rings`.
+pub(crate) async fn case_rings(api: &Api, case: &mut serde_json::Value) {
+    let rings: Vec<i64> = case["entities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter_map(crate::rings::named)
+        .collect();
+    if rings.is_empty() {
+        return;
+    }
+    let mut shown = Vec::new();
+    for ring in rings {
+        if let Ok(Some(ring)) = api.core.rings.one(ring).await {
+            shown.push(ring);
+        }
+    }
+    case["rings"] = shown.into();
+}
+
 /// A case with the signals it is made of, `most` of them at most.
 pub(crate) async fn case_shown(
     api: &Api,
     mut case: serde_json::Value,
     most: usize,
 ) -> serde_json::Value {
+    case_rings(api, &mut case).await;
     match case_signals(api, &case, most).await {
         Ok((signals, more)) => {
             case["signals"] = signals.into();
@@ -1861,6 +1904,52 @@ async fn requests(State(api): State<Api>, axum::extract::Query(given): Asked) ->
             watched(&api, &mut found);
             Json(json!({ "requests": found, "actions": actions() })).into_response()
         }
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
+/// `GET /v1/rings`: the rings that stand, the latest changed first
+/// (DESIGN 7.3). `state=all` gives those that are gone too, and
+/// `entity=user:ann` those an entity is or was in.
+async fn rings(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+    let values = match asked(&given, &["state", "entity"]) {
+        Ok(values) => values,
+        Err(why) => return error(StatusCode::BAD_REQUEST, &why),
+    };
+    let found = match (values[0], values[1]) {
+        (None, Some(entity)) => api.core.rings.with(entity).await,
+        (Some(_), Some(_)) => {
+            return error(StatusCode::BAD_REQUEST, "state or entity, and not both");
+        }
+        (None | Some("standing"), None) => {
+            api.core.rings.list(true, crate::rings::MOST_LISTED).await
+        }
+        (Some("all"), None) => api.core.rings.list(false, crate::rings::MOST_LISTED).await,
+        (Some(_), None) => return error(StatusCode::BAD_REQUEST, "state is standing or all"),
+    };
+    match found {
+        Ok(found) => {
+            Json(json!({ "rings": found, "search": api.core.rings.stats() })).into_response()
+        }
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
+/// `GET /v1/rings/{id}`: one ring, standing or gone: who is and was in it
+/// and when, what ties its members, and its marks.
+async fn one_ring(State(api): State<Api>, Path(id): Path<i64>) -> Response {
+    match api.core.rings.one(id).await {
+        Ok(Some(ring)) => Json(ring).into_response(),
+        Ok(None) => error(StatusCode::NOT_FOUND, &format!("there is no ring {id}")),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
+/// `POST /v1/rings/find`: looks for rings now, and not at the next time
+/// they would be. Says what changed.
+async fn find_rings(State(api): State<Api>) -> Response {
+    match api.core.find_rings(helios_types::now_micros()).await {
+        Ok(found) => Json(found).into_response(),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
     }
 }

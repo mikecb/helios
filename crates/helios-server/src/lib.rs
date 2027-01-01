@@ -22,6 +22,7 @@ pub mod patterns;
 mod process;
 pub mod proposals;
 pub mod replay;
+pub mod rings;
 mod route;
 pub mod sources;
 pub mod tools;
@@ -102,6 +103,9 @@ pub struct Config {
     /// How often Helios looks for sources that have gone silent, and writes
     /// down what it knows of each.
     pub coverage_interval: Duration,
+    /// How often rings are looked for (DESIGN 7.3). Nothing, and they are
+    /// looked for only when asked.
+    pub rings_interval: Duration,
     /// When an hour's small files are merged.
     pub compaction: Compaction,
     /// What is kept that the tables no longer need.
@@ -161,6 +165,7 @@ impl Config {
             flush_interval: Duration::from_secs(60),
             tidy_interval: Duration::from_secs(600),
             coverage_interval: Duration::from_secs(60),
+            rings_interval: Duration::from_secs(3600),
             compaction: Compaction::default(),
             retention: Retention::default(),
             flush_bytes: 128 << 20,
@@ -296,6 +301,7 @@ pub async fn start(config: Config) -> Result<Running> {
         cases: cases::Cases::open(&config.data_dir, config.alerts).await?,
         nomos: Arc::new(nomos::Nomos::open(&config.data_dir)?),
         nudges: nudge::Nudges::new(&config.nudge)?,
+        rings: Arc::new(rings::Rings::open(&config.data_dir).await?),
         stats,
         time_bounds: config.time_bounds,
         flush_bytes: config.flush_bytes,
@@ -309,6 +315,11 @@ pub async fn start(config: Config) -> Result<Running> {
             core.upgrade()
                 .is_some_and(|core| core.detections.condition(detection))
         }
+    });
+    // A signal on a member of a ring is a signal on the ring.
+    core.cases.rings_are({
+        let rings = core.rings.clone();
+        move |entity| rings.of(entity)
     });
     // The graph is what the table of edges says, read before the log is
     // given again: what the log adds is added as it is stored.
@@ -395,6 +406,12 @@ pub async fn start(config: Config) -> Result<Running> {
     );
 
     let mut listeners = Vec::new();
+    if !config.rings_interval.is_zero() {
+        listeners.push(tokio::spawn(
+            core.clone()
+                .find_rings_periodically(config.rings_interval, stopped.clone()),
+        ));
+    }
     let listener = TcpListener::bind(config.http)
         .await
         .with_context(|| format!("listening on {}", config.http))?;

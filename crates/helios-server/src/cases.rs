@@ -118,6 +118,8 @@ const ASKED: &str = "asked";
 /// Says of a detection, by its id, whether what it finds is a condition
 /// (a departure, a silence, a rate) and not something an actor did.
 type Conditions = Box<dyn Fn(&str) -> bool + Send + Sync>;
+/// Says which rings an entity is in, by their names.
+type InRings = Box<dyn Fn(&str) -> Vec<String> + Send + Sync>;
 
 /// What a case may be proposed to have been: what it may be disposed of
 /// as, or that what was read does not settle it.
@@ -221,6 +223,8 @@ pub struct Cases {
     alerts_opened: std::sync::atomic::AtomicU64,
     /// Until it is said, no detection is known to find conditions.
     conditions: std::sync::OnceLock<Conditions>,
+    /// Until it is said, nothing is known to be in a ring.
+    rings: std::sync::OnceLock<InRings>,
 }
 
 /// What Nomos says of an entity that bears on an alert: how much it
@@ -401,6 +405,7 @@ impl Cases {
             }),
             alerts_opened: Default::default(),
             conditions: Default::default(),
+            rings: Default::default(),
         })
     }
 
@@ -408,6 +413,19 @@ impl Cases {
     /// start.
     pub fn conditions_are(&self, conditions: impl Fn(&str) -> bool + Send + Sync + 'static) {
         let _ = self.conditions.set(Box::new(conditions));
+    }
+
+    /// Says how the rings an entity is in are known (DESIGN 7.3). Said
+    /// once, at start.
+    pub fn rings_are(&self, rings: impl Fn(&str) -> Vec<String> + Send + Sync + 'static) {
+        let _ = self.rings.set(Box::new(rings));
+    }
+
+    fn rings_of(&self, entity: &str) -> Vec<String> {
+        self.rings
+            .get()
+            .map(|rings| rings(entity))
+            .unwrap_or_default()
     }
 
     fn is_condition(&self, detection: &str) -> bool {
@@ -427,23 +445,50 @@ impl Cases {
         nomos: &crate::nomos::Nomos,
         now: i64,
     ) -> Result<(u64, Vec<Line>)> {
-        let sql = format!(
-            "SELECT * FROM {} WHERE time >= to_timestamp_micros({})",
-            helios_store::SIGNALS,
-            now - score::WINDOW
-        );
-        let mut stream = helios_query::query(store, events, &sql, &Default::default())
-            .await
-            .context("reading the table of signals")?;
-        let mut batches = Vec::new();
-        let mut read = 0;
-        while let Some(batch) = stream.next().await {
-            let batch = batch.context("reading the table of signals")?;
-            read += batch.num_rows() as u64;
-            batches.push(batch);
-        }
+        let batches = recent(store, events, now).await?;
+        let read = batches.iter().map(|batch| batch.num_rows() as u64).sum();
         let lines = self.take(&batches, graph, nomos, now).await?;
         Ok((read, lines))
+    }
+
+    /// Adds up again what the signals on some rings come to, after who
+    /// is in them changed: a ring's signals are its members', those from
+    /// before they were known to be its members too. Reads the signals
+    /// recent enough to count, as at start. Returns what there is to
+    /// publish.
+    pub async fn rings_changed(
+        &self,
+        rings: &[String],
+        store: &helios_store::Store,
+        events: &arrow::datatypes::Fields,
+        graph: &crate::graph::Edges,
+        nomos: &crate::nomos::Nomos,
+        now: i64,
+    ) -> Result<Vec<Line>> {
+        if rings.is_empty() {
+            return Ok(Vec::new());
+        }
+        let batches = recent(store, events, now).await?;
+        let only: BTreeSet<String> = rings.iter().cloned().collect();
+        let mut inner = self.inner.lock().await;
+        let inner = &mut *inner;
+        for ring in &only {
+            inner.scores.clear(ring);
+        }
+        let mut touched = BTreeSet::new();
+        let rings = |entity: &str| self.rings_of(entity);
+        for batch in &batches {
+            let scores = &mut inner.scores;
+            add(
+                batch,
+                scores,
+                &inner.spent,
+                &mut touched,
+                &rings,
+                Some(&only),
+            )?;
+        }
+        self.settle(inner, &touched, graph, nomos, now).await
     }
 
     /// Takes signals that have been kept: adds them to what their
@@ -463,12 +508,28 @@ impl Cases {
         let mut inner = self.inner.lock().await;
         let inner = &mut *inner;
         let mut touched = BTreeSet::new();
+        let rings = |entity: &str| self.rings_of(entity);
         for batch in signals {
-            add(batch, &mut inner.scores, &inner.spent, &mut touched)?;
+            let scores = &mut inner.scores;
+            add(batch, scores, &inner.spent, &mut touched, &rings, None)?;
         }
+        self.settle(inner, &touched, graph, nomos, now).await
+    }
+
+    /// Opens and refreshes the alerts of the entities whose signals
+    /// changed, and joins them into cases. Returns what there is to
+    /// publish of the cases that changed.
+    async fn settle(
+        &self,
+        inner: &mut Inner,
+        touched: &BTreeSet<String>,
+        graph: &crate::graph::Edges,
+        nomos: &crate::nomos::Nomos,
+        now: i64,
+    ) -> Result<Vec<Line>> {
         let mut changed = BTreeSet::new();
         let mut merged = Vec::new();
-        for entity in &touched {
+        for entity in touched {
             let Some(standing) = inner.scores.of(entity) else {
                 continue;
             };
@@ -1814,11 +1875,39 @@ fn strings(list: &ListArray, row: usize) -> Vec<String> {
     }
 }
 
+/// The signals recent enough to count, from the table of them.
+async fn recent(
+    store: &helios_store::Store,
+    events: &arrow::datatypes::Fields,
+    now: i64,
+) -> Result<Vec<RecordBatch>> {
+    let sql = format!(
+        "SELECT * FROM {} WHERE time >= to_timestamp_micros({})",
+        helios_store::SIGNALS,
+        now - score::WINDOW
+    );
+    let mut stream = helios_query::query(store, events, &sql, &Default::default())
+        .await
+        .context("reading the table of signals")?;
+    let mut batches = Vec::new();
+    while let Some(batch) = stream.next().await {
+        batches.push(batch.context("reading the table of signals")?);
+    }
+    Ok(batches)
+}
+
+/// Adds the signals of a batch to what their entities' signals come to.
+/// A signal on a member of a ring is a signal on the ring (DESIGN 7.3):
+/// once, however many of its members it names. With `only`, nothing is
+/// added but to those: rings being added up again, whose members have
+/// the signal already.
 fn add(
     batch: &RecordBatch,
     scores: &mut Scores,
     spent: &HashMap<String, i64>,
     touched: &mut BTreeSet<String>,
+    rings: &dyn Fn(&str) -> Vec<String>,
+    only: Option<&BTreeSet<String>>,
 ) -> Result<()> {
     let times: &TimestampMicrosecondArray = column(batch, "time")?;
     let detections: &StringArray = column(batch, "detection")?;
@@ -1827,14 +1916,21 @@ fn add(
     let techniques: &ListArray = column(batch, "techniques")?;
     let entities: &ListArray = column(batch, "entities")?;
     for row in 0..batch.num_rows() {
-        let named: Vec<String> = strings(entities, row)
-            .into_iter()
-            .filter(|entity| {
-                spent
-                    .get(entity)
-                    .is_none_or(|spent| times.value(row) > *spent)
-            })
-            .collect();
+        let mut named = strings(entities, row);
+        let mut of: Vec<String> = Vec::new();
+        for entity in &named {
+            for ring in rings(entity) {
+                if !of.contains(&ring) && !named.contains(&ring) {
+                    of.push(ring);
+                }
+            }
+        }
+        named.extend(of);
+        named.retain(|entity| {
+            spent
+                .get(entity)
+                .is_none_or(|spent| times.value(row) > *spent)
+        });
         if named.is_empty() {
             continue;
         }
@@ -1847,6 +1943,9 @@ fn add(
             techniques: &techniques,
         };
         for entity in &named {
+            if only.is_some_and(|only| !only.contains(entity)) {
+                continue;
+            }
             scores.add(entity, &signal);
             for other in &named {
                 if other != entity {
@@ -2384,6 +2483,60 @@ mod tests {
         let stats = tried.cases.stats().await;
         assert_eq!(stats["open_alerts"], 1);
         assert_eq!(stats["open_cases"], 1);
+    }
+
+    #[tokio::test]
+    async fn signals_on_the_members_of_a_ring_add_up_on_the_ring() {
+        let tried = tried().await;
+        tried.cases.rings_are(|entity| match entity {
+            "user:ann" | "user:bob" => vec!["ring:7".to_string()],
+            _ => Vec::new(),
+        });
+        let (ann, bob): (&[&str], &[&str]) = (&["user:ann"], &["user:bob"]);
+        // A high on one member is not enough for anybody.
+        assert!(tried.take(&[(T, "a/high", 4, ann)], T).await.is_empty());
+        // A high of another detection on another member is enough for
+        // the ring, and for neither of them.
+        let lines = tried.take(&[(T + 1, "b/high", 4, bob)], T + 5).await;
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].record["entities"], json!(["ring:7"]));
+        assert_eq!(lines[0].record["detections"], json!(["a/high", "b/high"]));
+        let alerts = tried.cases.alerts(Some("open"), 10).await.unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0]["entity"], "ring:7");
+        assert_eq!(alerts[0]["score"], 120.0);
+        // One signal that names both members is one signal on the ring.
+        let both: &[&str] = &["user:ann", "user:bob"];
+        tried.take(&[(T + 2, "c/medium", 3, both)], T + 6).await;
+        let alerts = tried.cases.alerts(Some("open"), 10).await.unwrap();
+        assert_eq!(alerts[0]["score"], 140.0);
+        assert_eq!(alerts[0]["detections"][2]["signals"], 1);
+        // A member that then has enough of its own is of the ring's case:
+        // its signals named them together.
+        let lines = tried.take(&[(T + 3, "d/high", 4, ann)], T + 7).await;
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].record["entities"], json!(["ring:7", "user:ann"]));
+        let cases = tried.cases.list(&in_state("open"), 10).await.unwrap();
+        assert_eq!(cases.len(), 1);
+        // Answered, the ring's signals are spent as anybody's are.
+        let case = cases[0]["case"].as_i64().unwrap();
+        tried
+            .cases
+            .dispose(
+                case,
+                "benign",
+                "kim",
+                "the two of them are one person",
+                T + 8,
+            )
+            .await
+            .unwrap();
+        // What happened by then counts no more on the ring. It does on
+        // bob, who had no alert that was answered.
+        tried.take(&[(T + 4, "e/high", 4, bob)], T + 9).await;
+        let alerts = tried.cases.alerts(Some("open"), 10).await.unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0]["entity"], "user:bob");
     }
 
     #[tokio::test]

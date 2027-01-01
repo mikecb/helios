@@ -32,7 +32,7 @@ const REACH_BACK: i64 = 90 * 24 * HOUR;
 
 /// How far back what was used counts as carried, where a question about
 /// what is shared does not say.
-const SHARE_BACK: i64 = 90 * 24 * HOUR;
+pub(crate) const SHARE_BACK: i64 = 90 * 24 * HOUR;
 
 /// A question about what an entity shares, as it was asked.
 #[derive(Default)]

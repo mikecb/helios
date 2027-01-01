@@ -15,6 +15,7 @@ mod graph;
 pub mod pattern;
 pub mod profile;
 pub mod reach;
+pub mod rings;
 pub mod shares;
 mod table;
 pub mod walk;

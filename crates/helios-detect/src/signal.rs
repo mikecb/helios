@@ -31,6 +31,9 @@ pub const KIND_RULE: &str = "rule";
 pub const KIND_BASELINE: &str = "baseline";
 /// A graph pattern: a condition on the behaviour graph (DESIGN 9.2).
 pub const KIND_PATTERN: &str = "pattern";
+/// An indicator: something seen that is known to mark what is looked for
+/// (DESIGN 9.4).
+pub const KIND_INDICATOR: &str = "indicator";
 
 /// How a table of Helios's writes the zone of its times, which are all UTC.
 const UTC: &str = "+00:00";

@@ -782,6 +782,24 @@ each with the edges that put it there. Signals land on it as on any entity (9.5)
 Its distinguishing marks become indicators (9.4), so that a new member is
 recognised when it first appears.
 
+*As built (step 7).* Rings are found by `helios_graph::rings::find` and kept in
+`rings.sqlite`. Ties are weighted (a share one over how many others carry the thing,
+each doing to the other a half, taking turns a half, acting alike a quarter), two
+are joined at a half, and a ring is a connected set of two to fifty. Two members of
+a ring that stands stay joined at a quarter.
+
+A ring is named `ring:<number>` where an entity is named. It is not a kind in the
+graph's closed vocabulary and has no edges: it is known to the store of rings and to
+cases. A signal lands on it by way of its members, looked up when the signal is
+taken; when membership changes, the ring's signals are added up again from the
+table of signals, so that membership as now known is what counts. The published
+`detections` record names the ring and not its members.
+
+Marks are the things members are joined by sharing. A mark used with success by
+somebody who is not a member makes a signal of kind `indicator` on them, the thing
+and the ring. That is the only indicator there is so far: 9.4's matching of
+indicators from outside is not built.
+
 ### 7.4 Questions
 
 What the graph must answer, each as of any time or over any interval:

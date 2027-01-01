@@ -582,6 +582,17 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "rings",
+            description: "The rings an entity is or was in, or one ring by its number (a case names a ring as `ring:7`). A ring is a set of entities tied more tightly than chance allows: by sharing a thing few carry, by each doing to the other what the other did, by taking turns, or by acting alike. Each comes with who is in it and since when (`members`, those who left with `until`), every tie between two of them and why (`bonds`), and the things its members share (`marks`). A signal on a member is a signal on the ring, so a ring's alert adds up what no one member's signals come to. A ring accuses nobody: two accounts of one person are a ring. Read the bonds before making anything of it.",
+            input: object(
+                json!({
+                    "entity": {"type": "string", "description": "As kind:name"},
+                    "ring": {"type": "integer"},
+                }),
+                &[],
+            ),
+        },
+        Tool {
             name: "assess_case",
             description: "Leaves an assessment with an open case, for the person who will \
                 dispose of it: what happened, what is usual for the entities in it, what \
@@ -697,6 +708,7 @@ pub(crate) async fn call_as(
         "refer_case" => refer_case(api, by, arguments).await,
         "graph_reach" => graph_reach(api, arguments).await,
         "graph_shares" => graph_shares(api, arguments),
+        "rings" => rings(api, arguments).await,
         "graph_profile" => graph_acting(api, arguments, crate::graph::profile),
         "graph_resembles" => graph_acting(api, arguments, crate::graph::resembles),
         "list_proposals" => list_proposals(api, arguments),
@@ -1062,6 +1074,32 @@ fn graph_shares(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
     };
     crate::graph::shares(&api.core.graph, &asked, helios_types::now_micros())
         .map_err(|why| failed("invalid_arguments", why))
+}
+
+async fn rings(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+    let entity = text(arguments, "entity")?;
+    let ring = arguments.get("ring").filter(|given| !given.is_null());
+    let found = match (entity, ring) {
+        (Some(entity), None) => api.core.rings.with(entity).await,
+        (None, Some(ring)) => {
+            let ring = ring
+                .as_i64()
+                .ok_or_else(|| failed("invalid_arguments", "ring must be a whole number"))?;
+            api.core
+                .rings
+                .one(ring)
+                .await
+                .map(|found| found.into_iter().collect())
+        }
+        _ => {
+            return Err(failed(
+                "invalid_arguments",
+                "give entity or ring, and not both",
+            ));
+        }
+    };
+    let found = found.map_err(|e| failed("failed", format!("{e:#}")))?;
+    Ok(json!({ "rings": found }))
 }
 
 /// A question about how one entity acts, answered by `answer`.
