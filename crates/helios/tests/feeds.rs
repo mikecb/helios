@@ -267,9 +267,9 @@ async fn a_published_event_is_read_by_a_snapshot_and_the_changes_after_it() {
             "as_of is not a parameter of this",
         ),
         (
-            "referrals/snapshot",
+            "coverage/snapshot",
             404,
-            "there is no feed \\\"referrals\\\"",
+            "there is no feed \\\"coverage\\\"",
         ),
     ] {
         let (was, text) = refused(&server, path).await;

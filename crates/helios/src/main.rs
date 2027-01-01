@@ -111,6 +111,11 @@ struct Serve {
     /// day later, and one detection never for more than twice one signal.
     #[arg(long, default_value_t = 100.0)]
     alert_at: f64,
+    /// The most cases Horae is asked about at once, in the `referrals`
+    /// feed. A new one past that takes the place of the oldest. None, and
+    /// nothing is referred.
+    #[arg(long, default_value_t = 20)]
+    most_referrals: usize,
     /// Where Nomos is, as https://nomos.example. Helios reads its feeds of
     /// what the estate is, and says of what it has seen which item of
     /// Nomos's it is. Helios writes nothing there.
@@ -238,6 +243,7 @@ async fn serve(args: Serve) -> Result<()> {
     }
     config.alerts = helios_server::cases::Settings {
         alert_at: args.alert_at,
+        most_referrals: args.most_referrals,
     };
     if let Some(url) = args.nomos_url.filter(|url| !url.is_empty()) {
         let settings = helios_server::nomos::Settings {

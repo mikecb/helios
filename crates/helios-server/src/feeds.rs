@@ -26,8 +26,16 @@ pub const EVENTS: &str = "events";
 pub const SERIES: &str = "series";
 /// One line for each case that is open, retired when it is closed.
 pub const DETECTIONS: &str = "detections";
+/// One line for each case Helios asks Horae about, retired when the case
+/// is closed or the question is given up.
+pub const REFERRALS: &str = "referrals";
+/// What each account did to each thing, and the day it last did.
+pub const USAGE: &str = "usage";
 /// The feeds there are.
-pub const FEEDS: [&str; 3] = [EVENTS, SERIES, DETECTIONS];
+pub const FEEDS: [&str; 5] = [EVENTS, SERIES, DETECTIONS, REFERRALS, USAGE];
+/// The feeds whose records last until they are retired: what they say is
+/// so until something says otherwise, however long ago it was said.
+const LASTING: [&str; 3] = [DETECTIONS, REFERRALS, USAGE];
 
 /// The convention's version of a line.
 const VERSION: u32 = 1;
@@ -37,6 +45,11 @@ pub const MOST_LINES: usize = 10_000;
 /// Its lines stay in the changes for ever.
 pub const SNAPSHOT_DAYS: i64 = 30;
 const DAY: i64 = 86_400_000_000;
+const HOUR: i64 = DAY / 24;
+/// The most events a referral names as what might account for its case,
+/// and the most looked through for them.
+const MOST_CANDIDATES: usize = 20;
+const CANDIDATES_READ: i64 = 5_000;
 
 const FILE: &str = "feeds.sqlite";
 
@@ -211,6 +224,73 @@ fn series_line(
     }
 }
 
+/// The kinds of entity that are accounts: what a grant is held by.
+const PRINCIPALS: [&str; 3] = ["user", "key", "service"];
+
+/// That an account did something to something on a day, and how it went.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Used {
+    /// The account, as `kind:name`.
+    pub principal: String,
+    /// What it did: an interaction's predicate.
+    pub did: String,
+    /// What to, as `kind:name`.
+    pub on: String,
+    /// `used`, `refused` or `unknown`.
+    pub how: &'static str,
+    /// The day, in days since 1970.
+    pub day: i64,
+}
+
+/// What a batch of edges says accounts did (DESIGN 13.2, Nomos 6.8): for
+/// each edge whose subject is an account, that it did this to that on the
+/// day the edge was last seen. A refusal is not use, and is kept apart.
+/// An address is not said: Nomos holds none.
+pub fn used(edges: &RecordBatch) -> Result<Vec<Used>> {
+    use arrow::array::{Array, StringArray, TimestampMicrosecondArray};
+    fn column<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> Result<&'a T> {
+        batch
+            .column_by_name(name)
+            .and_then(|column| column.as_any().downcast_ref::<T>())
+            .with_context(|| format!("edges have no column {name} of the kind expected"))
+    }
+    let kinds: &StringArray = column(edges, "subject_kind")?;
+    let subjects: &StringArray = column(edges, "subject")?;
+    let predicates: &StringArray = column(edges, "predicate")?;
+    let object_kinds: &StringArray = column(edges, "object_kind")?;
+    let objects: &StringArray = column(edges, "object")?;
+    let outcomes: &StringArray = column(edges, "outcome")?;
+    let last: &TimestampMicrosecondArray = column(edges, "last_time")?;
+    let mut all = std::collections::BTreeSet::new();
+    for row in 0..edges.num_rows() {
+        if !PRINCIPALS.contains(&kinds.value(row)) || object_kinds.value(row) == "address" {
+            continue;
+        }
+        all.insert(Used {
+            principal: format!("{}:{}", kinds.value(row), subjects.value(row)),
+            did: predicates.value(row).to_string(),
+            on: format!("{}:{}", object_kinds.value(row), objects.value(row)),
+            how: match outcomes.value(row) {
+                "succeeded" => "used",
+                "failed" | "denied" => "refused",
+                _ => "unknown",
+            },
+            day: last.value(row).div_euclid(DAY),
+        });
+    }
+    Ok(all.into_iter().collect())
+}
+
+/// A day as every line gives it: `2026-12-30`.
+fn day(days: i64) -> String {
+    time(days * DAY)[..10].to_string()
+}
+
+/// The day a line gives, in days since 1970.
+fn day_of(value: &Value) -> Option<i64> {
+    Some(parse_time(value.as_str()?)?.div_euclid(DAY))
+}
+
 /// A line as it was published.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stored {
@@ -262,6 +342,7 @@ impl Feeds {
                 revision INTEGER)",
             "CREATE INDEX IF NOT EXISTS lines_by_key ON lines (feed, key, cursor)",
             "CREATE INDEX IF NOT EXISTS lines_by_feed ON lines (feed, cursor)",
+            "CREATE INDEX IF NOT EXISTS lines_by_time ON lines (feed, effective_at)",
         ] {
             sqlx::query(statement)
                 .execute(&mut db)
@@ -291,46 +372,90 @@ impl Feeds {
         let recorded_at = now.max(latest.unwrap_or(i64::MIN));
         let mut written = 0;
         for line in lines {
-            let key = serde_json::to_string(&line.key)?;
-            let record = serde_json::to_string(&line.record)?;
-            let before = sqlx::query(
-                "SELECT op, record, revision FROM lines WHERE feed = ? AND key = ? \
-                 ORDER BY cursor DESC LIMIT 1",
-            )
-            .bind(line.feed)
-            .bind(&key)
-            .fetch_optional(&mut *all)
-            .await?;
-            let op = if line.retired { "retire" } else { "upsert" };
-            if before.is_none() && line.retired {
-                // Nothing was said of it, so there is nothing to let go.
+            // A referral says which published events might account for
+            // its case, and those are here.
+            let with_candidates;
+            let line = if line.feed == REFERRALS && !line.retired {
+                let mut record = line.record.clone();
+                record["candidates"] = candidates(&mut all, &record).await?;
+                with_candidates = Line {
+                    record,
+                    ..line.clone()
+                };
+                &with_candidates
+            } else {
+                line
+            };
+            written += u64::from(put(&mut all, line, recorded_at).await?);
+        }
+        all.commit().await?;
+        Ok(written)
+    }
+
+    /// Publishes what accounts did, in the `usage` feed: one record for
+    /// each account, what it did and what to, with the day it last did,
+    /// the day it was last refused, and the day it last did with nobody
+    /// saying how it went. A day is only ever moved forward, so edges
+    /// told of again, or late, change nothing. Returns how many lines
+    /// were written.
+    pub async fn usage(&self, used: &[Used], now: i64) -> Result<u64> {
+        if used.is_empty() {
+            return Ok(0);
+        }
+        // The newest day of each way it went, for each record.
+        let mut newest: std::collections::BTreeMap<(&str, &str, &str), [Option<i64>; 3]> =
+            Default::default();
+        const HOW: [&str; 3] = ["used", "refused", "unknown"];
+        for one in used {
+            let Some(at) = HOW.iter().position(|how| *how == one.how) else {
                 continue;
-            }
+            };
+            let days = newest
+                .entry((&one.principal, &one.did, &one.on))
+                .or_default();
+            days[at] = days[at].max(Some(one.day));
+        }
+        let mut db = self.db.lock().await;
+        let mut all = db.begin().await?;
+        let latest: Option<i64> = sqlx::query("SELECT max(recorded_at) FROM lines")
+            .fetch_one(&mut *all)
+            .await?
+            .get(0);
+        let recorded_at = now.max(latest.unwrap_or(i64::MIN));
+        let mut written = 0;
+        for ((principal, did, on), mut days) in newest {
+            let key = json!({ "principal": principal, "did": did, "on": on });
+            let before: Option<String> = sqlx::query(
+                "SELECT record FROM lines WHERE feed = ? AND key = ? ORDER BY cursor DESC LIMIT 1",
+            )
+            .bind(USAGE)
+            .bind(serde_json::to_string(&key)?)
+            .fetch_optional(&mut *all)
+            .await?
+            .map(|row| row.get(0));
             if let Some(before) = before {
-                let same = before.get::<String, _>(0) == op
-                    && (line.retired || before.get::<String, _>(1) == record);
-                let earlier = before
-                    .get::<Option<i64>, _>(2)
-                    .zip(line.revision)
-                    .is_some_and(|(newest, this)| this <= newest);
-                if same || earlier {
-                    continue;
+                let before: Value = serde_json::from_str(&before)?;
+                for (at, how) in HOW.iter().enumerate() {
+                    days[at] = days[at].max(day_of(&before[*how]));
                 }
             }
-            sqlx::query(
-                "INSERT INTO lines (feed, key, op, recorded_at, effective_at, record, revision) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(line.feed)
-            .bind(&key)
-            .bind(op)
-            .bind(recorded_at)
-            .bind(line.effective_at)
-            .bind(&record)
-            .bind(line.revision)
-            .execute(&mut *all)
-            .await?;
-            written += 1;
+            let said = |days: Option<i64>| days.map(day).map_or(Value::Null, Value::from);
+            let line = Line {
+                feed: USAGE,
+                key,
+                effective_at: days.iter().flatten().max().copied().unwrap_or(0) * DAY,
+                record: json!({
+                    "principal": principal,
+                    "did": did,
+                    "on": on,
+                    "used": said(days[0]),
+                    "refused": said(days[1]),
+                    "unknown": said(days[2]),
+                }),
+                revision: None,
+                retired: false,
+            };
+            written += u64::from(put(&mut all, &line, recorded_at).await?);
         }
         all.commit().await?;
         Ok(written)
@@ -379,17 +504,20 @@ impl Feeds {
         };
         let cursor = cursor.unwrap_or(0);
         let since = as_of.unwrap_or(now).saturating_sub(SNAPSHOT_DAYS * DAY);
+        // What has not ended is still so, however long ago it was said.
+        let lasting = LASTING.contains(&feed);
         let rows = sqlx::query(
             "SELECT l.cursor, l.feed, l.op, l.recorded_at, l.effective_at, l.key, l.record \
              FROM lines l JOIN (\
                 SELECT max(cursor) AS newest FROM lines \
                 WHERE feed = ? AND cursor <= ? GROUP BY key\
              ) n ON l.cursor = n.newest \
-             WHERE l.recorded_at > ? ORDER BY l.cursor",
+             WHERE l.recorded_at > ? OR (? AND l.op = 'upsert') ORDER BY l.cursor",
         )
         .bind(feed)
         .bind(cursor)
         .bind(since)
+        .bind(lasting)
         .fetch_all(&mut *db)
         .await?;
         Ok(Page {
@@ -399,6 +527,103 @@ impl Feeds {
             more: false,
         })
     }
+}
+
+/// Writes one line, unless it is what its key's newest line says or an
+/// earlier telling than that line is. Returns whether it was written.
+async fn put(all: &mut SqliteConnection, line: &Line, recorded_at: i64) -> Result<bool> {
+    let key = serde_json::to_string(&line.key)?;
+    let record = serde_json::to_string(&line.record)?;
+    let before = sqlx::query(
+        "SELECT op, record, revision FROM lines WHERE feed = ? AND key = ? \
+         ORDER BY cursor DESC LIMIT 1",
+    )
+    .bind(line.feed)
+    .bind(&key)
+    .fetch_optional(&mut *all)
+    .await?;
+    let op = if line.retired { "retire" } else { "upsert" };
+    if before.is_none() && line.retired {
+        // Nothing was said of it, so there is nothing to let go.
+        return Ok(false);
+    }
+    if let Some(before) = before {
+        let same = before.get::<String, _>(0) == op
+            && (line.retired || before.get::<String, _>(1) == record);
+        let earlier = before
+            .get::<Option<i64>, _>(2)
+            .zip(line.revision)
+            .is_some_and(|(newest, this)| this <= newest);
+        if same || earlier {
+            return Ok(false);
+        }
+    }
+    sqlx::query(
+        "INSERT INTO lines (feed, key, op, recorded_at, effective_at, record, revision) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(line.feed)
+    .bind(&key)
+    .bind(op)
+    .bind(recorded_at)
+    .bind(line.effective_at)
+    .bind(&record)
+    .bind(line.revision)
+    .execute(&mut *all)
+    .await?;
+    Ok(true)
+}
+
+/// The published events that might account for a referral's case: those
+/// that began from an hour before its first signal to its last, and whose
+/// key holds the name of one of its entities. The newest first, and
+/// [`MOST_CANDIDATES`] at most. They are named, and not carried: whoever
+/// reads the referral reads `events` too.
+async fn candidates(all: &mut SqliteConnection, referral: &Value) -> Result<Value> {
+    let when = |name: &str| referral[name].as_str().and_then(parse_time);
+    let (Some(from), Some(to)) = (when("from"), when("to")) else {
+        return Ok(json!([]));
+    };
+    let names: std::collections::BTreeSet<String> = referral["entities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entity| entity.as_str()?.split_once(':'))
+        .map(|(_, name)| name.to_lowercase())
+        .collect();
+    let rows = sqlx::query(
+        "SELECT l.record FROM lines l JOIN (\
+            SELECT max(cursor) AS newest FROM lines \
+            WHERE feed = ? AND effective_at >= ? AND effective_at <= ? GROUP BY key\
+         ) n ON l.cursor = n.newest ORDER BY l.effective_at DESC, l.cursor DESC LIMIT ?",
+    )
+    .bind(EVENTS)
+    .bind(from.saturating_sub(HOUR))
+    .bind(to)
+    .bind(CANDIDATES_READ)
+    .fetch_all(&mut *all)
+    .await?;
+    let mut found = Vec::new();
+    for row in rows {
+        let event: Value = serde_json::from_str(&row.get::<String, _>(0))?;
+        let names_one = event["key"].as_object().is_some_and(|key| {
+            key.values()
+                .filter_map(Value::as_str)
+                .any(|value| names.contains(&value.to_lowercase()))
+        });
+        if !names_one {
+            continue;
+        }
+        found.push(json!({
+            "event": event["uid"],
+            "derivation": event["derivation"],
+            "start": event["start"],
+        }));
+        if found.len() == MOST_CANDIDATES {
+            break;
+        }
+    }
+    Ok(found.into())
 }
 
 fn stored(row: &sqlx::sqlite::SqliteRow) -> Stored {
@@ -718,5 +943,237 @@ mod tests {
         );
         assert_eq!(parse_time("yesterday"), None);
         assert_eq!(time(midnight), "2026-12-31T00:00:00.000000Z");
+    }
+
+    #[test]
+    fn edges_say_what_accounts_did_and_not_what_addresses_did() {
+        use helios_graph::{Entity, Kind, Outcome, Predicate, Row};
+        let row = |subject: (Kind, &str), object: (Kind, &str), outcome, last: i64| Row {
+            time: T,
+            within: 60_000_000,
+            subject: Entity {
+                kind: subject.0,
+                name: subject.1.to_string(),
+            },
+            predicate: Predicate::AuthenticatedTo,
+            object: Entity {
+                kind: object.0,
+                name: object.1.to_string(),
+            },
+            outcome,
+            count: 3,
+            first: T,
+            last,
+            derivation: "sshd/user_to_host".to_string(),
+            version: "v".to_string(),
+            reads: "[]".to_string(),
+            uid: format!("{}{}{last}", subject.1, object.1),
+            subject_was: None,
+            object_was: None,
+        };
+        let edges = helios_graph::batch(&[
+            row(
+                (Kind::User, "root"),
+                (Kind::Host, "web-1"),
+                Outcome::Succeeded,
+                T,
+            ),
+            row(
+                (Kind::User, "root"),
+                (Kind::Host, "web-1"),
+                Outcome::Failed,
+                T + DAY,
+            ),
+            row(
+                (Kind::User, "root"),
+                (Kind::Host, "web-1"),
+                Outcome::Denied,
+                T,
+            ),
+            row(
+                (Kind::User, "ann"),
+                (Kind::Host, "web-1"),
+                Outcome::Unknown,
+                T,
+            ),
+            row(
+                (Kind::Address, "198.51.100.7"),
+                (Kind::Host, "web-1"),
+                Outcome::Succeeded,
+                T,
+            ),
+            row(
+                (Kind::User, "ann"),
+                (Kind::Address, "198.51.100.9"),
+                Outcome::Succeeded,
+                T,
+            ),
+        ])
+        .unwrap();
+        let today = T.div_euclid(DAY);
+        let one = |principal: &str, how, day| Used {
+            principal: principal.to_string(),
+            did: "authenticated_to".to_string(),
+            on: "host:web-1".to_string(),
+            how,
+            day,
+        };
+        let mut wanted = vec![
+            one("user:root", "used", today),
+            one("user:root", "refused", today + 1),
+            one("user:root", "refused", today),
+            one("user:ann", "unknown", today),
+        ];
+        wanted.sort();
+        assert_eq!(used(&edges).unwrap(), wanted);
+    }
+
+    #[tokio::test]
+    async fn what_an_account_did_is_one_record_whose_days_only_go_forward() {
+        let dir = tempfile::tempdir().unwrap();
+        let feeds = Feeds::open(dir.path()).await.unwrap();
+        let today = T.div_euclid(DAY);
+        let one = |how, day| Used {
+            principal: "user:root".to_string(),
+            did: "authenticated_to".to_string(),
+            on: "host:web-1".to_string(),
+            how,
+            day,
+        };
+        let first = [one("used", today), one("refused", today + 1)];
+        assert_eq!(feeds.usage(&first, T).await.unwrap(), 1);
+        let held = feeds.snapshot(USAGE, None, T).await.unwrap();
+        assert_eq!(held.lines.len(), 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(&held.lines[0].key).unwrap(),
+            json!({"principal": "user:root", "did": "authenticated_to", "on": "host:web-1"})
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&held.lines[0].record).unwrap(),
+            json!({
+                "principal": "user:root", "did": "authenticated_to", "on": "host:web-1",
+                "used": day(today), "refused": day(today + 1), "unknown": null,
+            })
+        );
+        assert_eq!(held.lines[0].effective_at, (today + 1) * DAY);
+        // Told of again, or of an earlier day, it is as it was.
+        assert_eq!(feeds.usage(&first, T + 1).await.unwrap(), 0);
+        assert_eq!(
+            feeds.usage(&[one("used", today - 3)], T + 2).await.unwrap(),
+            0
+        );
+        // A later day moves that day and no other.
+        assert_eq!(
+            feeds.usage(&[one("used", today + 2)], T + 3).await.unwrap(),
+            1
+        );
+        let held = feeds.snapshot(USAGE, None, T + 3).await.unwrap();
+        assert_eq!(held.lines.len(), 1);
+        let record: Value = serde_json::from_str(&held.lines[0].record).unwrap();
+        assert_eq!(record["used"], day(today + 2));
+        assert_eq!(record["refused"], day(today + 1));
+        // It is so until something says otherwise: a year on, the record
+        // is still in the snapshot, where an event that long over is not.
+        feeds.publish(&[line(EVENTS, "a", 1)], T + 4).await.unwrap();
+        let later = T + 365 * DAY;
+        assert_eq!(
+            feeds
+                .snapshot(USAGE, None, later)
+                .await
+                .unwrap()
+                .lines
+                .len(),
+            1
+        );
+        assert!(
+            feeds
+                .snapshot(EVENTS, None, later)
+                .await
+                .unwrap()
+                .lines
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_referral_names_the_published_events_that_hold_its_entities() {
+        let dir = tempfile::tempdir().unwrap();
+        let feeds = Feeds::open(dir.path()).await.unwrap();
+        let event = |uid: &str, began: i64, key: Value| Line {
+            feed: EVENTS,
+            key: json!({ "uid": uid }),
+            effective_at: began,
+            record: json!({
+                "uid": uid, "derivation": "sshd/session", "start": time(began), "key": key,
+            }),
+            revision: None,
+            retired: false,
+        };
+        let events = [
+            // Of the host, half an hour before the case's first signal.
+            event("near", T - HOUR / 2, json!({"host": "Web-1"})),
+            // Of the host, and long before.
+            event("long-before", T - 3 * HOUR, json!({"host": "web-1"})),
+            // In time, and of something else.
+            event("another", T, json!({"host": "db-1"})),
+            // Of the account, as the case ends.
+            event(
+                "at-the-end",
+                T + 60,
+                json!({"user": "root", "host": "db-2"}),
+            ),
+            // After it.
+            event("after", T + 120, json!({"host": "web-1"})),
+        ];
+        feeds.publish(&events, T + 200).await.unwrap();
+        let referral = Line {
+            feed: REFERRALS,
+            key: json!({ "referral": 1 }),
+            effective_at: T,
+            record: json!({
+                "referral": 1,
+                "entities": ["host:web-1", "user:root"],
+                "from": time(T),
+                "to": time(T + 60),
+                "candidates": [],
+            }),
+            revision: None,
+            retired: false,
+        };
+        assert_eq!(
+            feeds
+                .publish(std::slice::from_ref(&referral), T + 201)
+                .await
+                .unwrap(),
+            1
+        );
+        let held = feeds.snapshot(REFERRALS, None, T + 201).await.unwrap();
+        let record: Value = serde_json::from_str(&held.lines[0].record).unwrap();
+        assert_eq!(
+            record["candidates"],
+            json!([
+                {"event": "at-the-end", "derivation": "sshd/session", "start": time(T + 60)},
+                {"event": "near", "derivation": "sshd/session", "start": time(T - HOUR / 2)},
+            ])
+        );
+        // Said again with nothing new published, it is what was said.
+        assert_eq!(
+            feeds
+                .publish(std::slice::from_ref(&referral), T + 202)
+                .await
+                .unwrap(),
+            0
+        );
+        // Retired, it is the record as it is given, and it leaves the
+        // snapshot with everything else that is over.
+        let over = Line {
+            retired: true,
+            ..referral
+        };
+        assert_eq!(feeds.publish(&[over], T + 203).await.unwrap(), 1);
+        let held = feeds.snapshot(REFERRALS, None, T + 203).await.unwrap();
+        assert_eq!(held.lines[0].op, "retire");
+        let later = feeds.snapshot(REFERRALS, None, T + 40 * DAY).await.unwrap();
+        assert!(later.lines.is_empty());
     }
 }

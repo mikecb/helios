@@ -521,6 +521,21 @@ impl Detections {
         Some((one.detection.clone(), one.rule.clone()))
     }
 
+    /// Whether what a detection finds is a condition and not something an
+    /// actor did (DESIGN 13.3): a rule that says so, or the baseline that
+    /// finds an hour that is not usual. One that is not known is not.
+    pub fn condition(&self, id: &str) -> bool {
+        if id == helios_graph::baseline::UNUSUAL_HOUR {
+            return true;
+        }
+        let state = self.state.lock().unwrap();
+        state
+            .known
+            .iter()
+            .find(|one| one.detection.id == id)
+            .is_some_and(|one| one.rule.is_condition())
+    }
+
     /// A detection's rule as its file has it, and how many cases test it.
     pub fn text(&self, id: &str) -> Option<(String, usize)> {
         let state = self.state.lock().unwrap();

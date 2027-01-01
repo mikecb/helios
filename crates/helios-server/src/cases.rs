@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous};
 use sqlx::{ConnectOptions, Connection, Row, SqliteConnection};
 
-use crate::feeds::{DETECTIONS, Line, time};
+use crate::feeds::{DETECTIONS, Line, REFERRALS, time};
 
 const FILE: &str = "cases.sqlite";
 const DAY: i64 = 86_400_000_000;
@@ -52,13 +52,32 @@ pub const DISPOSITIONS: [&str; 3] = ["true", "benign", "expected"];
 pub struct Settings {
     /// What the signals on an entity add up to before it is an alert.
     pub alert_at: f64,
+    /// The most cases Horae is asked about at once (DESIGN 13.3). None,
+    /// and nothing is referred.
+    pub most_referrals: usize,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { alert_at: 100.0 }
+        Settings {
+            alert_at: 100.0,
+            most_referrals: 20,
+        }
     }
 }
+
+/// Who refers a case that nobody asked about.
+pub const HELIOS: &str = "helios";
+/// The most a question asked with a referral may be.
+pub const MOST_QUESTION_BYTES: usize = 2 << 10;
+/// Why a case is referred: every signal in it says a condition and none
+/// says what anybody did, or somebody asked.
+const ONLY_CONDITIONS: &str = "only_conditions";
+const ASKED: &str = "asked";
+
+/// Says of a detection, by its id, whether what it finds is a condition
+/// (a departure, a silence, a rate) and not something an actor did.
+type Conditions = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// What a case may be proposed to have been: what it may be disposed of
 /// as, or that what was read does not settle it.
@@ -160,6 +179,8 @@ pub struct Cases {
     settings: Settings,
     inner: tokio::sync::Mutex<Inner>,
     alerts_opened: std::sync::atomic::AtomicU64,
+    /// Until it is said, no detection is known to find conditions.
+    conditions: std::sync::OnceLock<Conditions>,
 }
 
 /// What Nomos says of an entity that bears on an alert: how much it
@@ -267,6 +288,18 @@ impl Cases {
             "CREATE TABLE IF NOT EXISTS tuned (
                 detection TEXT PRIMARY KEY,
                 at INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS referrals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                case_id INTEGER NOT NULL,
+                state TEXT NOT NULL,
+                opened_at INTEGER NOT NULL,
+                asked_by TEXT NOT NULL,
+                why TEXT NOT NULL,
+                question TEXT,
+                closed_at INTEGER,
+                closed_because TEXT,
+                published TEXT)",
+            "CREATE INDEX IF NOT EXISTS referrals_of_case ON referrals (case_id)",
         ] {
             sqlx::query(statement)
                 .execute(&mut db)
@@ -311,7 +344,20 @@ impl Cases {
                 forgot: 0,
             }),
             alerts_opened: Default::default(),
+            conditions: Default::default(),
         })
+    }
+
+    /// Says how a detection is known to find a condition. Said once, at
+    /// start.
+    pub fn conditions_are(&self, conditions: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        let _ = self.conditions.set(Box::new(conditions));
+    }
+
+    fn is_condition(&self, detection: &str) -> bool {
+        self.conditions
+            .get()
+            .is_some_and(|conditions| conditions(detection))
     }
 
     /// Reads the signals recent enough to count from the table of them,
@@ -439,6 +485,7 @@ impl Cases {
         for (case, record) in merged {
             changed.remove(&case);
             lines.push(retired(case, record));
+            lines.extend(no_longer_referred(&mut inner.db, case, "case_merged", now).await?);
         }
         for case in changed {
             sqlx::query("UPDATE cases SET updated_at = ? WHERE id = ?")
@@ -456,6 +503,7 @@ impl Cases {
                     retired: false,
                 });
             }
+            lines.extend(self.referred_again(&mut inner.db, case, now).await?);
         }
         if now - inner.forgot >= HOUR {
             inner.forgot = now;
@@ -534,6 +582,247 @@ impl Cases {
             merged.push((other, record));
         }
         Ok((case, joined))
+    }
+
+    /// What there is to say to Horae of a case that has changed: what is
+    /// now so of a referral that is open, or, of a case never referred
+    /// whose every signal says a condition and none what anybody did,
+    /// that Helios cannot explain it (DESIGN 13.3).
+    async fn referred_again(
+        &self,
+        db: &mut SqliteConnection,
+        case: i64,
+        now: i64,
+    ) -> Result<Vec<Line>> {
+        let referral: Option<(i64, String)> =
+            sqlx::query("SELECT id, state FROM referrals WHERE case_id = ? ORDER BY id DESC")
+                .bind(case)
+                .fetch_optional(&mut *db)
+                .await?
+                .map(|row| (row.get(0), row.get(1)));
+        match referral {
+            Some((referral, state)) if state == "open" => Ok(self
+                .referral_line(db, referral)
+                .await?
+                .into_iter()
+                .collect()),
+            // It was asked once, and what was asked was given up or is
+            // over: it is not asked again by itself.
+            Some(_) => Ok(Vec::new()),
+            None => {
+                let detections = detections_of(db, case).await?;
+                let only_conditions =
+                    !detections.is_empty() && detections.iter().all(|one| self.is_condition(one));
+                if !only_conditions || self.settings.most_referrals == 0 {
+                    return Ok(Vec::new());
+                }
+                self.refer_in(db, case, HELIOS, ONLY_CONDITIONS, None, now)
+                    .await
+            }
+        }
+    }
+
+    /// Refers a case, and gives up the oldest referrals past as many as
+    /// may be open at once. Returns what there is to publish.
+    async fn refer_in(
+        &self,
+        db: &mut SqliteConnection,
+        case: i64,
+        by: &str,
+        why: &str,
+        question: Option<&str>,
+        now: i64,
+    ) -> Result<Vec<Line>> {
+        let referral = sqlx::query(
+            "INSERT INTO referrals (case_id, state, opened_at, asked_by, why, question) \
+             VALUES (?, 'open', ?, ?, ?, ?)",
+        )
+        .bind(case)
+        .bind(now)
+        .bind(by)
+        .bind(why)
+        .bind(question)
+        .execute(&mut *db)
+        .await?
+        .last_insert_rowid();
+        let mut lines = Vec::new();
+        // None has been answered, since no answer is read yet: the
+        // oldest is the oldest unanswered.
+        let open: Vec<i64> =
+            sqlx::query("SELECT id FROM referrals WHERE state = 'open' ORDER BY id DESC")
+                .fetch_all(&mut *db)
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+        for given_up in open.iter().skip(self.settings.most_referrals) {
+            lines.extend(close_referral(db, *given_up, "budget", now).await?);
+        }
+        lines.extend(self.referral_line(db, referral).await?);
+        Ok(lines)
+    }
+
+    /// What is published of a referral that is open, as it now is
+    /// (DESIGN 13.3): the case's entities and systems, the time its
+    /// signals span, the conditions to be explained, and what in it says
+    /// somebody did something. It is kept, to retire the referral by.
+    async fn referral_line(
+        &self,
+        db: &mut SqliteConnection,
+        referral: i64,
+    ) -> Result<Option<Line>> {
+        let Some(row) = sqlx::query(
+            "SELECT case_id, opened_at, asked_by, why, question FROM referrals \
+             WHERE id = ? AND state = 'open'",
+        )
+        .bind(referral)
+        .fetch_optional(&mut *db)
+        .await?
+        else {
+            return Ok(None);
+        };
+        let case: i64 = row.get(0);
+        let opened_at: i64 = row.get(1);
+        let Some((_, of_case)) = published(&mut *db, case).await? else {
+            return Ok(None);
+        };
+        // What each detection came to, over the case's alerts. One signal
+        // lands on every entity it names, so they are not added across
+        // alerts: the most on any one.
+        let mut found: BTreeMap<String, Value> = BTreeMap::new();
+        let (mut from, mut to) = (i64::MAX, i64::MIN);
+        for alert in
+            sqlx::query("SELECT parts, first_signal, last_signal FROM alerts WHERE case_id = ?")
+                .bind(case)
+                .fetch_all(&mut *db)
+                .await?
+        {
+            from = from.min(alert.get(1));
+            to = to.max(alert.get(2));
+            let parts: Value = serde_json::from_str(&alert.get::<String, _>(0))?;
+            for part in parts.as_array().into_iter().flatten() {
+                let Some(detection) = part["detection"].as_str() else {
+                    continue;
+                };
+                let one = found.entry(detection.to_string()).or_insert_with(|| {
+                    json!({
+                        "detection": detection,
+                        "title": part["title"],
+                        "severity_id": part["severity_id"],
+                        "severity": part["severity"],
+                        "signals": 0,
+                        "first": part["first"],
+                        "last": part["last"],
+                    })
+                });
+                one["signals"] = one["signals"].as_u64().max(part["signals"].as_u64()).into();
+                // Times as text in one form sort as times.
+                if part["first"].as_str() < one["first"].as_str() {
+                    one["first"] = part["first"].clone();
+                }
+                if part["last"].as_str() > one["last"].as_str() {
+                    one["last"] = part["last"].clone();
+                }
+            }
+        }
+        let (conditions, actions): (Vec<_>, Vec<_>) = found
+            .into_iter()
+            .partition(|(detection, _)| self.is_condition(detection));
+        let record = json!({
+            "referral": referral,
+            "case": case,
+            "opened_at": time(opened_at),
+            "asked_by": row.get::<String, _>(2),
+            "why": row.get::<String, _>(3),
+            "question": row.get::<Option<String>, _>(4),
+            "entities": of_case["entities"],
+            "systems": of_case["systems"],
+            "from": (from <= to).then(|| time(from)),
+            "to": (from <= to).then(|| time(to)),
+            "conditions": conditions.into_iter().map(|(_, one)| one).collect::<Vec<_>>(),
+            "actions": actions.into_iter().map(|(_, one)| one).collect::<Vec<_>>(),
+            // Filled in as it is published, from what is published.
+            "candidates": [],
+        });
+        sqlx::query("UPDATE referrals SET published = ? WHERE id = ?")
+            .bind(record.to_string())
+            .bind(referral)
+            .execute(&mut *db)
+            .await?;
+        Ok(Some(Line {
+            feed: REFERRALS,
+            key: json!({ "referral": referral }),
+            effective_at: opened_at,
+            record,
+            revision: None,
+            retired: false,
+        }))
+    }
+
+    /// Somebody asks that Horae be asked about a case (DESIGN 13.3): a
+    /// person, or whoever read it. Only of a case that is open, and that
+    /// is not being asked about already. Returns the case and what there
+    /// is to publish.
+    pub async fn refer(
+        &self,
+        case: i64,
+        by: &str,
+        question: &str,
+        now: i64,
+    ) -> Result<(Value, Vec<Line>), Refused> {
+        if question.len() > MOST_QUESTION_BYTES {
+            return Err(Refused::Cannot(format!(
+                "a question is at most {MOST_QUESTION_BYTES} bytes"
+            )));
+        }
+        if self.settings.most_referrals == 0 {
+            return Err(Refused::Cannot(
+                "nothing is referred here: it was started with no referrals allowed".to_string(),
+            ));
+        }
+        let mut inner = self.inner.lock().await;
+        let inner = &mut *inner;
+        let state: Option<(String, Option<i64>)> =
+            sqlx::query("SELECT state, merged_into FROM cases WHERE id = ?")
+                .bind(case)
+                .fetch_optional(&mut inner.db)
+                .await?
+                .map(|row| (row.get(0), row.get(1)));
+        match state {
+            None => return Err(Refused::Unknown),
+            Some((state, _)) if state == "open" => {}
+            Some((_, Some(into))) => {
+                return Err(Refused::Cannot(format!(
+                    "case {case} became part of case {into}, which is the one to ask about"
+                )));
+            }
+            Some(_) => {
+                return Err(Refused::Cannot(format!(
+                    "case {case} has been disposed of, and there is nothing left to ask"
+                )));
+            }
+        }
+        let already: Option<i64> =
+            sqlx::query("SELECT id FROM referrals WHERE case_id = ? AND state = 'open'")
+                .bind(case)
+                .fetch_optional(&mut inner.db)
+                .await?
+                .map(|row| row.get(0));
+        if let Some(referral) = already {
+            return Err(Refused::Cannot(format!(
+                "case {case} is being asked about already, as referral {referral}"
+            )));
+        }
+        let question = (!question.trim().is_empty()).then_some(question);
+        let lines = self
+            .refer_in(&mut inner.db, case, by, ASKED, question, now)
+            .await
+            .map_err(Refused::Failed)?;
+        let shown = one(&mut inner.db, case)
+            .await
+            .map_err(Refused::Failed)?
+            .ok_or(Refused::Unknown)?;
+        Ok((shown, lines))
     }
 
     /// A person says what a case was. It and its alerts are closed, what
@@ -640,11 +929,17 @@ impl Cases {
             inner.scores.clear(entity);
             inner.spent.insert(entity.clone(), now);
         }
+        let mut lines = vec![retired(case, record)];
+        lines.extend(
+            no_longer_referred(&mut inner.db, case, "case_closed", now)
+                .await
+                .map_err(Refused::Failed)?,
+        );
         let shown = one(&mut inner.db, case)
             .await
             .map_err(Refused::Failed)?
             .ok_or(Refused::Unknown)?;
-        Ok((shown, vec![retired(case, record)]))
+        Ok((shown, lines))
     }
 
     /// What someone who read a case says of it, kept with the case. Only
@@ -947,16 +1242,99 @@ impl Cases {
     }
 
     pub async fn stats(&self) -> Value {
-        let inner = self.inner.lock().await;
+        let mut inner = self.inner.lock().await;
         let cases: HashSet<i64> = inner.open.values().map(|open| open.case).collect();
+        let referred: i64 = sqlx::query("SELECT count(*) FROM referrals WHERE state = 'open'")
+            .fetch_one(&mut inner.db)
+            .await
+            .map_or(0, |row| row.get(0));
         json!({
             "alert_at": self.settings.alert_at,
+            "most_referrals": self.settings.most_referrals,
+            "open_referrals": referred,
             "open_alerts": inner.open.len(),
             "open_cases": cases.len(),
             "alerts_opened": self.alerts_opened.load(std::sync::atomic::Ordering::Relaxed),
             "entities_with_signals": inner.scores.len(),
         })
     }
+}
+
+/// The detections that have a part in a case's alerts.
+async fn detections_of(db: &mut SqliteConnection, case: i64) -> Result<BTreeSet<String>> {
+    let mut all = BTreeSet::new();
+    for row in sqlx::query("SELECT parts FROM alerts WHERE case_id = ?")
+        .bind(case)
+        .fetch_all(&mut *db)
+        .await?
+    {
+        let parts: Value = serde_json::from_str(&row.get::<String, _>(0))?;
+        for part in parts.as_array().into_iter().flatten() {
+            all.extend(part["detection"].as_str().map(str::to_string));
+        }
+    }
+    Ok(all)
+}
+
+/// Ends the referral of a case that is open, where there is one.
+async fn no_longer_referred(
+    db: &mut SqliteConnection,
+    case: i64,
+    because: &str,
+    now: i64,
+) -> Result<Vec<Line>> {
+    let open: Vec<i64> =
+        sqlx::query("SELECT id FROM referrals WHERE case_id = ? AND state = 'open'")
+            .bind(case)
+            .fetch_all(&mut *db)
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+    let mut lines = Vec::new();
+    for referral in open {
+        lines.extend(close_referral(db, referral, because, now).await?);
+    }
+    Ok(lines)
+}
+
+/// Ends a referral, and gives the line that retires it: the record as it
+/// was last published.
+async fn close_referral(
+    db: &mut SqliteConnection,
+    referral: i64,
+    because: &str,
+    now: i64,
+) -> Result<Option<Line>> {
+    let published: Option<Option<String>> =
+        sqlx::query("SELECT published FROM referrals WHERE id = ? AND state = 'open'")
+            .bind(referral)
+            .fetch_optional(&mut *db)
+            .await?
+            .map(|row| row.get(0));
+    let Some(published) = published else {
+        return Ok(None);
+    };
+    sqlx::query(
+        "UPDATE referrals SET state = 'closed', closed_at = ?, closed_because = ? WHERE id = ?",
+    )
+    .bind(now)
+    .bind(because)
+    .bind(referral)
+    .execute(&mut *db)
+    .await?;
+    let record = match published {
+        Some(record) => serde_json::from_str(&record)?,
+        None => Value::Null,
+    };
+    Ok(Some(Line {
+        feed: REFERRALS,
+        key: json!({ "referral": referral }),
+        effective_at: 0,
+        record,
+        revision: None,
+        retired: true,
+    }))
 }
 
 /// What is compared to see whether an alert has changed.
@@ -1114,6 +1492,27 @@ async fn one(db: &mut SqliteConnection, case: i64) -> Result<Option<Value>> {
         })
     })
     .collect();
+    let referrals: Vec<Value> = sqlx::query(
+        "SELECT id, state, opened_at, asked_by, why, question, closed_at, closed_because \
+         FROM referrals WHERE case_id = ? ORDER BY id DESC",
+    )
+    .bind(case)
+    .fetch_all(&mut *db)
+    .await?
+    .iter()
+    .map(|row| {
+        json!({
+            "referral": row.get::<i64, _>(0),
+            "state": row.get::<String, _>(1),
+            "at": time(row.get(2)),
+            "by": row.get::<String, _>(3),
+            "why": row.get::<String, _>(4),
+            "question": row.get::<Option<String>, _>(5),
+            "closed_at": row.get::<Option<i64>, _>(6).map(time),
+            "closed_because": row.get::<Option<String>, _>(7),
+        })
+    })
+    .collect();
     Ok(Some(json!({
         "case": case,
         "state": row.get::<String, _>(0),
@@ -1130,6 +1529,7 @@ async fn one(db: &mut SqliteConnection, case: i64) -> Result<Option<Value>> {
         "entities": entities,
         "alerts": alerts,
         "assessments": assessments,
+        "referrals": referrals,
     })))
 }
 
@@ -1646,5 +2046,177 @@ mod tests {
             }
         );
         assert_eq!(since[1], all("b/low"));
+    }
+
+    #[tokio::test]
+    async fn a_case_of_conditions_alone_is_referred_and_others_when_somebody_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = crate::graph::Edges::new(None);
+        let nomos = crate::nomos::Nomos::open(dir.path()).unwrap();
+        let settings = Settings {
+            most_referrals: 2,
+            ..Settings::default()
+        };
+        let cases = Cases::open(dir.path(), settings).await.unwrap();
+        cases.conditions_are(|detection| detection.starts_with("rate/"));
+        let referrals = |lines: &[Line]| -> Vec<Line> {
+            lines
+                .iter()
+                .filter(|line| line.feed == REFERRALS)
+                .cloned()
+                .collect()
+        };
+        // A rate that left what is usual, and nothing that says who did
+        // what: Helios cannot explain it, and says so.
+        let web: &[&str] = &["host:web-1"];
+        let lines = cases
+            .take(
+                &[signals(&[(T, "rate/departed", 5, web)])],
+                &graph,
+                &nomos,
+                T + 1,
+            )
+            .await
+            .unwrap();
+        let referred = referrals(&lines);
+        assert_eq!(referred.len(), 1, "{lines:?}");
+        assert_eq!(referred[0].key, json!({"referral": 1}));
+        assert!(!referred[0].retired);
+        let record = &referred[0].record;
+        assert_eq!(record["case"], 1);
+        assert_eq!(record["asked_by"], "helios");
+        assert_eq!(record["why"], "only_conditions");
+        assert_eq!(record["question"], Value::Null);
+        assert_eq!(record["entities"], json!(["host:web-1"]));
+        assert_eq!(record["from"], time(T));
+        assert_eq!(record["to"], time(T));
+        assert_eq!(record["conditions"][0]["detection"], "rate/departed");
+        assert_eq!(record["conditions"][0]["signals"], 1);
+        assert_eq!(record["actions"], json!([]));
+        // One that says who did what is not referred by itself.
+        let ann: &[&str] = &["user:ann"];
+        let lines = cases
+            .take(
+                &[signals(&[(T, "a/critical", 5, ann)])],
+                &graph,
+                &nomos,
+                T + 2,
+            )
+            .await
+            .unwrap();
+        assert!(referrals(&lines).is_empty(), "{lines:?}");
+        // Something an actor did joins the first: the referral stays, and
+        // says so.
+        let lines = cases
+            .take(
+                &[signals(&[(T + 3, "a/critical", 5, web)])],
+                &graph,
+                &nomos,
+                T + 3,
+            )
+            .await
+            .unwrap();
+        let referred = referrals(&lines);
+        assert_eq!(referred.len(), 1);
+        assert_eq!(referred[0].record["actions"][0]["detection"], "a/critical");
+        assert_eq!(referred[0].record["to"], time(T + 3));
+
+        // Somebody asks about the other.
+        assert!(matches!(
+            cases.refer(9, "sam", "", T + 4).await,
+            Err(Refused::Unknown)
+        ));
+        let long = "?".repeat(MOST_QUESTION_BYTES + 1);
+        assert!(matches!(
+            cases.refer(2, "sam", &long, T + 4).await,
+            Err(Refused::Cannot(_))
+        ));
+        let (shown, lines) = cases.refer(2, "sam", "why now?", T + 4).await.unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].record["why"], "asked");
+        assert_eq!(lines[0].record["question"], "why now?");
+        assert_eq!(lines[0].record["asked_by"], "sam");
+        assert_eq!(shown["referrals"][0]["state"], "open");
+        assert_eq!(shown["referrals"][0]["question"], "why now?");
+        match cases.refer(2, "sam", "and again?", T + 5).await {
+            Err(Refused::Cannot(why)) => assert!(why.contains("already, as referral 2"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(cases.stats().await["open_referrals"], 2);
+
+        // Two may be open at once. A third takes the place of the oldest,
+        // which is not asked again by itself.
+        let db: &[&str] = &["host:db-1"];
+        let lines = cases
+            .take(
+                &[signals(&[(T + 6, "rate/departed", 5, db)])],
+                &graph,
+                &nomos,
+                T + 6,
+            )
+            .await
+            .unwrap();
+        let referred = referrals(&lines);
+        assert_eq!(referred.len(), 2, "{referred:?}");
+        assert!(referred[0].retired);
+        assert_eq!(referred[0].key, json!({"referral": 1}));
+        assert_eq!(referred[0].record["actions"][0]["detection"], "a/critical");
+        assert_eq!(referred[1].key, json!({"referral": 3}));
+        let first = cases.one(1).await.unwrap().unwrap();
+        assert_eq!(first["referrals"][0]["closed_because"], "budget");
+        let lines = cases
+            .take(
+                &[signals(&[(T + 7, "rate/departed", 5, web)])],
+                &graph,
+                &nomos,
+                T + 7,
+            )
+            .await
+            .unwrap();
+        assert!(referrals(&lines).is_empty(), "{lines:?}");
+
+        // A case that is disposed of is no longer asked about.
+        let (shown, lines) = cases.dispose(2, "benign", "sam", "", T + 8).await.unwrap();
+        let referred = referrals(&lines);
+        assert_eq!(referred.len(), 1);
+        assert!(referred[0].retired);
+        assert_eq!(referred[0].record["question"], "why now?");
+        assert_eq!(shown["referrals"][0]["closed_because"], "case_closed");
+        assert!(matches!(
+            cases.refer(2, "sam", "", T + 9).await,
+            Err(Refused::Cannot(_))
+        ));
+        assert_eq!(cases.stats().await["open_referrals"], 1);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_referred_where_no_referrals_are_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = crate::graph::Edges::new(None);
+        let nomos = crate::nomos::Nomos::open(dir.path()).unwrap();
+        let settings = Settings {
+            most_referrals: 0,
+            ..Settings::default()
+        };
+        let cases = Cases::open(dir.path(), settings).await.unwrap();
+        cases.conditions_are(|_| true);
+        let web: &[&str] = &["host:web-1"];
+        let lines = cases
+            .take(
+                &[signals(&[(T, "rate/departed", 5, web)])],
+                &graph,
+                &nomos,
+                T,
+            )
+            .await
+            .unwrap();
+        assert!(
+            lines.iter().all(|line| line.feed == DETECTIONS),
+            "{lines:?}"
+        );
+        assert!(matches!(
+            cases.refer(1, "sam", "", T).await,
+            Err(Refused::Cannot(_))
+        ));
     }
 }

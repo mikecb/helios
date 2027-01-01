@@ -105,6 +105,7 @@ pub const TRIAGE: Role = Role {
         "graph_neighbours",
         "graph_between",
         "graph_meant",
+        "refer_case",
         "assess_case",
     ],
 };

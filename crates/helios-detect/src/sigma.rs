@@ -98,6 +98,9 @@ pub struct Rule {
     pub condition: Condition,
 }
 
+/// The tag of a rule that finds a condition.
+pub const CONDITION: &str = "helios.condition";
+
 impl Rule {
     /// The ATT&CK techniques the rule claims, as its tags give them:
     /// `attack.t1110.001` is `T1110.001`.
@@ -116,6 +119,15 @@ impl Rule {
         all.sort();
         all.dedup();
         all
+    }
+
+    /// Whether what the rule finds is a condition (a departure, a
+    /// silence, a rate) and not something an actor did (DESIGN 13.3): it
+    /// says so with the tag `helios.condition`.
+    pub fn is_condition(&self) -> bool {
+        self.tags
+            .iter()
+            .any(|tag| tag.eq_ignore_ascii_case(CONDITION))
     }
 
     /// The fields the rule reads, by the names it gives them.

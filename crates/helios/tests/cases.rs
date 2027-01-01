@@ -19,7 +19,10 @@ fn config(data: &Path, packs: &Path) -> Config {
     config.packs = Some(packs.to_path_buf());
     // Two signals of one detection of medium severity are an alert: one
     // is twenty, and two are thirty.
-    config.alerts = helios_server::cases::Settings { alert_at: 30.0 };
+    config.alerts = helios_server::cases::Settings {
+        alert_at: 30.0,
+        ..Default::default()
+    };
     config
 }
 
@@ -278,4 +281,150 @@ async fn logins_as_root_become_one_case_that_a_person_says_was_benign() {
             .len(),
         1
     );
+}
+
+/// The feed's lines, without its trailer.
+async fn feed(server: &Running, path: &str) -> Vec<Value> {
+    let response = reqwest::get(format!("http://{}{path}", server.http))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200, "{path}");
+    let published = response.text().await.unwrap();
+    published
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap_or_else(|_| panic!("{published}")))
+        .filter(|line| line["trailer"] != true)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_case_is_referred_to_horae_and_what_root_did_is_published_as_usage() {
+    let data = tempfile::tempdir().unwrap();
+    let packs = tempfile::tempdir().unwrap();
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sshd");
+    let sshd = packs.path().join("sshd");
+    copy_dir(&from, &sshd);
+    // Edges are told of when their stretch is over: a second here, and
+    // two to wait, since sshd's time has no fraction.
+    for file in ["address_to_host.yml", "user_to_host.yml"] {
+        let path = sshd.join("derivations").join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{text}within: 1s\nwait: 2s\n")).unwrap();
+    }
+    let server = start(config(data.path(), packs.path())).await.unwrap();
+    let rule = "sshd/root_login_accepted";
+    let (ok, out, err) = helios(&server, &["replay", rule, "--from", "1d"]).await;
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = helios(&server, &["detection", "enable", rule]).await;
+    assert!(ok, "{out}{err}");
+    root_logs_in(&server).await;
+    root_logs_in(&server).await;
+    wait_for_signals(&server, 2).await;
+    let cases = open_cases(&server).await;
+    assert_eq!(cases.len(), 1, "{cases:?}");
+    let id = cases[0]["case"].as_i64().unwrap();
+    // A signal in it says what somebody did, so Helios asks nothing by
+    // itself.
+    assert!(
+        feed(&server, "/feeds/v1/referrals/snapshot")
+            .await
+            .is_empty()
+    );
+    assert_eq!(cases[0]["referrals"], json!([]));
+
+    // A person asks.
+    let asked = [
+        "case",
+        "refer",
+        &id.to_string(),
+        "--question",
+        "Is this the backup job?",
+    ];
+    let (ok, out, err) = helios(&server, &asked).await;
+    assert!(ok, "{err}");
+    assert!(
+        out.contains("referral 1 is published for Horae to read"),
+        "{out}"
+    );
+    let (ok, _, err) = helios(&server, &asked).await;
+    assert!(!ok);
+    assert!(
+        err.contains("409") && err.contains("already, as referral 1"),
+        "{err}"
+    );
+    let referred = feed(&server, "/feeds/v1/referrals/snapshot").await;
+    assert_eq!(referred.len(), 1, "{referred:?}");
+    assert_eq!(referred[0]["op"], "upsert");
+    assert_eq!(referred[0]["key"], json!({"referral": 1}));
+    let record = &referred[0]["record"];
+    assert_eq!(record["case"], id);
+    assert_eq!(record["asked_by"], "ada");
+    assert_eq!(record["why"], "asked");
+    assert_eq!(record["question"], "Is this the backup job?");
+    assert_eq!(
+        record["entities"],
+        json!(["address:198.51.100.7", "host:web-1", "user:root"])
+    );
+    assert_eq!(record["conditions"], json!([]));
+    assert_eq!(record["actions"][0]["detection"], rule);
+    assert_eq!(record["actions"][0]["signals"], 2);
+    assert!(
+        record["from"].is_string() && record["to"].is_string(),
+        "{record}"
+    );
+    assert!(record["candidates"].is_array(), "{record}");
+    let (ok, out, err) = helios(&server, &["case", "show", &id.to_string()]).await;
+    assert!(ok, "{err}");
+    assert!(
+        out.contains("referred to Horae by ada at ")
+            && out.contains("(asked: Is this the backup job?); no answer is read yet"),
+        "{out}"
+    );
+    let stats = get(&server, "/v1/stats").await;
+    assert_eq!(stats["cases"]["open_referrals"], 1);
+    assert_eq!(stats["cases"]["most_referrals"], 20);
+
+    // What root did, by the day and no finer, and nothing of the address
+    // it came from.
+    let started = std::time::Instant::now();
+    let used = loop {
+        let used = feed(&server, "/feeds/v1/usage/snapshot").await;
+        if !used.is_empty() {
+            break used;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "no usage was published: {}",
+            get(&server, "/v1/stats").await
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(used.len(), 1, "{used:?}");
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    assert_eq!(
+        used[0]["key"],
+        json!({"principal": "user:root", "did": "authenticated_to", "on": "host:web-1"})
+    );
+    assert_eq!(
+        used[0]["record"],
+        json!({
+            "principal": "user:root", "did": "authenticated_to", "on": "host:web-1",
+            "used": today, "refused": null, "unknown": null,
+        })
+    );
+
+    // The case is disposed of, and the question with it.
+    let (ok, _, err) = helios(&server, &["case", "dispose", &id.to_string(), "expected"]).await;
+    assert!(ok, "{err}");
+    let ops: Vec<String> = feed(&server, "/feeds/v1/referrals/changes?after=0")
+        .await
+        .iter()
+        .map(|line| line["op"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ops, ["upsert", "retire"]);
+    let closed = get(&server, &format!("/v1/cases/{id}")).await;
+    assert_eq!(closed["referrals"][0]["closed_because"], "case_closed");
+    let (ok, _, err) = helios(&server, &asked).await;
+    assert!(!ok);
+    assert!(err.contains("disposed of"), "{err}");
 }
