@@ -36,7 +36,7 @@ pub const KIND_PATTERN: &str = "pattern";
 pub const KIND_INDICATOR: &str = "indicator";
 
 /// How a table of Helios's writes the zone of its times, which are all UTC.
-const UTC: &str = "+00:00";
+pub(crate) const UTC: &str = "+00:00";
 
 /// A detection as its signals name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,7 +135,7 @@ pub fn fields() -> Fields {
     ])
 }
 
-fn list() -> ListBuilder<StringBuilder> {
+pub(crate) fn list() -> ListBuilder<StringBuilder> {
     ListBuilder::new(StringBuilder::new()).with_field(Field::new("element", DataType::Utf8, true))
 }
 
@@ -313,7 +313,7 @@ pub fn sources(events: &RecordBatch) -> Result<Option<StringArray>, String> {
 }
 
 /// Each row as a JSON object of the columns that hold something.
-fn as_json(events: &RecordBatch) -> Result<Vec<String>, String> {
+pub(crate) fn as_json(events: &RecordBatch) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     {
         let mut writer = arrow::json::LineDelimitedWriter::new(&mut out);

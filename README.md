@@ -28,6 +28,8 @@ merged once the hour has settled. A search for one value in a column a pack has
 named opens only the files that could hold it. Agents can read all of it and
 propose mappings, and Helios can run two of its own. Rules a person has turned
 on run on events as they arrive and write what they find to a table of signals.
+An event that names an address, a domain or a hash somebody has said is bad
+makes a signal too.
 A pack's derivations make events of their own from groups of those: eight failed
 logins under eight names are one event. Two [feeds](FEEDS.md) publish what
 happened and what moved for the systems beside Helios. A pack's interactions
@@ -749,6 +751,96 @@ beyond anything here: a stolen key used once from a new address, and two
 people whose ordinary calls on one bucket fit together across a weekend.
 Nothing catches those yet, and the list says so.
 
+### Indicators
+
+An indicator is something somebody says is bad: an address or a network of
+them, a domain, the hash of a file, the fingerprint of a certificate
+(DESIGN 9.4). Tell Helios of them a line each, a value alone or a JSON object:
+
+```text
+# feed.txt
+203.0.113.0/24
+evil.example
+{"value": "d41d8cd98f00b204e9800998ecf8427e", "level": "high", "note": "dropper"}
+{"value": "198.51.100.7", "from": "2026-12-01T00:00:00Z", "until": "2026-12-20T00:00:00Z"}
+```
+
+```bash
+./target/release/helios indicator add feed.txt --source a-feed
+```
+
+```bash
+curl -sS --data-binary @feed.txt 'http://127.0.0.1:8760/v1/indicators?source=a-feed'
+```
+
+A line's object may say `kind` (`address`, `domain`, `hash`, `certificate`),
+`source`, `from` and `until` (the time its source held it bad over), `level`
+and `note`. What it does not say, `--source`, `--kind` and `--level` say for
+it; a value alone is taken for what it looks like, and a fingerprint looks like
+a hash, so say `--kind certificate`. Lines that cannot be read are counted and
+the first twenty named; the rest are taken. Telling it of one again says it as
+it now is.
+
+From then on every event of a dataset that has a mapping is looked through, in
+each column OCSF says holds such a thing: an address wherever the table has
+one, a host's name, a fingerprint's value. An address is matched to itself and
+each network it is in, a domain to itself and each name under it. An event
+that names one at a time its source held it bad makes a row of `signals` of
+kind `indicator`, `helios/indicator`, which carries the event and, under
+`helios.indicators`, what it named, who says so and in which column. It lands
+on the entities the event is about, as a rule's signal does.
+
+```bash
+./target/release/helios query "SELECT time, severity, json_get(event, 'helios.indicators') AS named FROM signals WHERE kind = 'indicator' ORDER BY time DESC LIMIT 20"
+```
+
+The indicators are a table, `indicators`, to join to any other. That is how to
+look for one in what arrived before Helios knew of it: `learned_at` after the
+event's `time` says it did not know then.
+
+```bash
+./target/release/helios query "SELECT e.time, e.\"user\".name, i.value, i.source, i.learned_at > e.time AS not_known_then FROM sshd e JOIN indicators i ON i.kind = 'address' AND i.value = e.src_endpoint.ip WHERE e.time >= i.since AND (i.until IS NULL OR e.time < i.until)"
+```
+
+```bash
+./target/release/helios indicator check 203.0.113.77
+```
+
+```bash
+./target/release/helios indicator list --source a-feed
+```
+
+```bash
+./target/release/helios indicator withdraw 203.0.113.0/24 --source a-feed
+```
+
+`check` says what marks a value, a network it is in or a domain it is under
+included. `withdraw` gives one an end and deletes nothing: an event from before
+the end still names it. `GET /v1/indicators`, `POST /v1/indicators/withdraw`
+and `indicators` in `/v1/stats` are the same.
+
+What to know about it:
+
+- `from` is when Helios learned of it unless the line says. An event whose own
+  time is before that is not named, even if it arrives after: give `from` where
+  the source says since when.
+- The join above finds an address that is an indicator itself, and not one that
+  is only in a network that is: SQL has the values as text.
+- Nothing searches what is stored when an indicator arrives (DESIGN 9.4,
+  "backwards"). The join is that, asked by hand.
+- The signal carries the event with what it named; the event's own row in its
+  table is not changed.
+- Helios fetches no feed and reads no STIX, TAXII or MISP. Something has to
+  send the lines.
+- Records with no mapping and derived events are not looked through. A URL is
+  not taken apart for its host.
+- Nothing says an indicator is too common to mean anything, beyond refusing a
+  network wider than /8. A feed that lists your own gateway makes a signal of
+  every event through it.
+- A million are held at most, in memory. How long telling it of a large feed
+  takes has not been measured.
+- Anyone with a token may tell it of indicators and withdraw them.
+
 ### Alerts and cases
 
 Most signals are weak on their own. Each lands on the entities it names, and
@@ -1374,7 +1466,8 @@ makes up the difference where four or five share one thing.
   somebody who is not a member uses one and it works, that is a row of
   `signals` of kind `indicator`, `ring/mark_used`, of medium severity, on them,
   on the thing and on the ring (DESIGN 9.4). It is said once for the three of
-  them from start to stop.
+  them from start to stop. Marks are kept with their rings, and are not rows of
+  the table [`indicators`](#indicators).
 - **A ring is the same ring while it keeps members.** Found again, it is the
   ring it shares the most members with, and keeps its number. Members are kept
   with when each joined and left. One that nothing found shares a member with

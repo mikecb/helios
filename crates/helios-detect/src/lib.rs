@@ -15,6 +15,7 @@ pub mod attack;
 mod compile;
 pub mod condition;
 mod eval;
+pub mod indicator;
 pub mod measure;
 pub mod pack;
 pub mod pattern;

@@ -95,6 +95,8 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/cases/{id}/unassign", post(unassign))
         .route("/v1/people", get(people))
         .route("/v1/whoami", get(whoami))
+        .route("/v1/indicators", get(indicators).post(learn_indicators))
+        .route("/v1/indicators/withdraw", post(withdraw_indicator))
         .route("/v1/rings", get(rings))
         .route("/v1/rings/find", post(find_rings))
         .route("/v1/rings/{id}", get(one_ring))
@@ -830,6 +832,7 @@ pub(crate) async fn run_sql(api: &Api, sql: &str, max_rows: usize) -> Result<Ran
             sources_table(&api.sources),
             detections_table(&api.core),
             attacks_table(&api.core),
+            indicators_table(&api.core),
         ];
         let mut stream =
             helios_query::query_with(&api.core.store, all, &beside, sql, &memory).await?;
@@ -1547,6 +1550,201 @@ pub(crate) fn attacks_table(core: &Arc<Core>) -> helios_query::Reckoned {
     }
 }
 
+/// The table `indicators`: what somebody says is bad, to be joined to
+/// events by a query (DESIGN 9.4).
+pub(crate) fn indicators_table(core: &Arc<Core>) -> helios_query::Reckoned {
+    let core = core.clone();
+    helios_query::Reckoned {
+        name: crate::indicators::TABLE.to_string(),
+        schema: crate::indicators::schema(),
+        rows: Arc::new(move || core.indicators.table()),
+    }
+}
+
+/// An indicator as the API gives it, with whether it is held bad now.
+fn indicator_json(one: &helios_detect::indicator::Indicator, now: i64) -> serde_json::Value {
+    let mut said = one.as_json();
+    said["held_now"] = one.held_at(now).into();
+    said
+}
+
+/// `POST /v1/indicators?source=...`: indicators to look for from now, a
+/// line each, as JSON or a value alone. `source`, `kind` and `level` say
+/// what a line does not. What is known already is said as it now is.
+async fn learn_indicators(State(api): State<Api>, asked: Asked, body: Bytes) -> Response {
+    use helios_detect::indicator;
+    let Ok(text) = String::from_utf8(body.to_vec()) else {
+        return error(StatusCode::BAD_REQUEST, "the indicators are not UTF-8");
+    };
+    let given = |name: &str| {
+        asked
+            .0
+            .iter()
+            .find(|(asked, _)| asked == name)
+            .map(|(_, value)| value.as_str())
+    };
+    let kind = match given("kind").map(|kind| (kind, indicator::Kind::parse(kind))) {
+        None => None,
+        Some((_, Some(kind))) => Some(kind),
+        Some((kind, None)) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                &format!("{kind} is not a kind: one is address, domain, hash or certificate"),
+            );
+        }
+    };
+    let level = match given("level").map(|level| (level, indicator::level(level))) {
+        None => helios_detect::sigma::Level::Medium,
+        Some((_, Some(level))) => level,
+        Some((level, None)) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                &format!(
+                    "{level} is not a level: one is informational, low, medium, high or critical"
+                ),
+            );
+        }
+    };
+    let defaults = indicator::Defaults {
+        source: given("source").unwrap_or("").to_string(),
+        kind,
+        level,
+        now: helios_types::now_micros(),
+    };
+    let (read, not_read, refused) = match indicator::read(&text, &defaults) {
+        Ok(read) => read,
+        Err(why) => return error(StatusCode::BAD_REQUEST, &why),
+    };
+    let count = read.len();
+    match api.core.indicators.learn(read).await {
+        Ok(learned) => Json(json!({
+            "read": count,
+            "new": learned.new,
+            "changed": learned.changed,
+            "same": learned.same,
+            "not_read": not_read,
+            "refused": refused,
+            "held": api.core.indicators.len(),
+        }))
+        .into_response(),
+        Err(e) => error(StatusCode::CONFLICT, &format!("{e:#}")),
+    }
+}
+
+/// `GET /v1/indicators`: the indicators held, the most lately learned of
+/// first; of a `kind` or from a `source`; or, with `value`, those that
+/// mark it, which for an address are also those of each network it is in.
+async fn indicators(State(api): State<Api>, asked: Asked) -> Response {
+    use helios_detect::indicator;
+    let given = |name: &str| {
+        asked
+            .0
+            .iter()
+            .find(|(asked, _)| asked == name)
+            .map(|(_, value)| value.as_str())
+    };
+    let kind = match given("kind").map(|kind| (kind, indicator::Kind::parse(kind))) {
+        None => None,
+        Some((_, Some(kind))) => Some(kind),
+        Some((kind, None)) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                &format!("{kind} is not a kind: one is address, domain, hash or certificate"),
+            );
+        }
+    };
+    let now = helios_types::now_micros();
+    let held = &api.core.indicators;
+    if let Some(value) = given("value") {
+        let kind = kind.unwrap_or_else(|| indicator::guess(value));
+        let found: Vec<serde_json::Value> = held
+            .of(kind, value)
+            .iter()
+            .map(|one| indicator_json(one, now))
+            .collect();
+        return Json(json!({ "value": value, "kind": kind.as_str(), "indicators": found }))
+            .into_response();
+    }
+    let most = given("most")
+        .and_then(|most| most.parse().ok())
+        .unwrap_or(100);
+    let (listed, more) = held.list(kind, given("source"), most);
+    let listed: Vec<serde_json::Value> =
+        listed.iter().map(|one| indicator_json(one, now)).collect();
+    Json(json!({ "indicators": listed, "more": more, "held": held.stats(now) })).into_response()
+}
+
+#[derive(Deserialize)]
+struct NoLongerHeld {
+    value: String,
+    #[serde(default)]
+    kind: Option<String>,
+    /// Who no longer holds it bad. Everyone who did, where not given.
+    #[serde(default)]
+    source: Option<String>,
+    /// From when, as RFC 3339. Now, where not given.
+    #[serde(default)]
+    at: Option<String>,
+}
+
+/// `POST /v1/indicators/withdraw`: a value is no longer held bad. It is
+/// given an end and not deleted: an event from before still names it.
+async fn withdraw_indicator(State(api): State<Api>, body: Bytes) -> Response {
+    use helios_detect::indicator;
+    let Ok(asked) = serde_json::from_slice::<NoLongerHeld>(&body) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            r#"expected {"value": "203.0.113.9", "kind": "address", "source": "who held it bad", "at": "2026-12-31T00:00:00Z"}, of which only the value must be there"#,
+        );
+    };
+    let kind = match asked.kind.as_deref() {
+        None => indicator::guess(&asked.value),
+        Some(kind) => match indicator::Kind::parse(kind) {
+            Some(kind) => kind,
+            None => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    &format!("{kind} is not a kind: one is address, domain, hash or certificate"),
+                );
+            }
+        },
+    };
+    let value = match indicator::normal(kind, &asked.value) {
+        Ok(value) => value,
+        Err(why) => return error(StatusCode::BAD_REQUEST, &why),
+    };
+    let at = match asked.at.as_deref() {
+        None => helios_types::now_micros(),
+        Some(at) => match chrono::DateTime::parse_from_rfc3339(at) {
+            Ok(at) => at.timestamp_micros(),
+            Err(_) => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    &format!("at is {at:?}, which is not a time as RFC 3339"),
+                );
+            }
+        },
+    };
+    match api
+        .core
+        .indicators
+        .withdraw(kind, &value, asked.source.as_deref(), at)
+        .await
+    {
+        Ok(0) => error(
+            StatusCode::NOT_FOUND,
+            &format!(
+                "no indicator that is still held is the {} {value}",
+                kind.as_str()
+            ),
+        ),
+        Ok(ended) => {
+            Json(json!({ "kind": kind.as_str(), "value": value, "ended": ended })).into_response()
+        }
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
 /// The table `coverage`: who is being heard from, as of the moment it is
 /// read (DESIGN 9.6).
 pub(crate) fn coverage_table(core: &Arc<Core>) -> helios_query::Reckoned {
@@ -1795,6 +1993,7 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
     stats["cases"] = api.core.cases.stats().await;
     stats["nudges"] = api.core.nudges.stats();
     stats["rings"] = api.core.rings.stats();
+    stats["indicators"] = api.core.indicators.stats(helios_types::now_micros());
     stats
 }
 

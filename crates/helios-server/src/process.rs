@@ -114,6 +114,8 @@ pub struct Core {
     pub nudges: Arc<crate::nudge::Nudges>,
     /// The rings that stand, as last found.
     pub rings: Arc<crate::rings::Rings>,
+    /// What somebody says is bad, to be looked for in every event.
+    pub indicators: Arc<crate::indicators::Indicators>,
     /// The people Helios knows: nobody, where it was told of none.
     pub people: Arc<crate::people::People>,
     pub stats: ServerStats,
@@ -359,6 +361,9 @@ impl Core {
         let newest = records.iter().map(|r| r.received_at).max();
         let published = derive.published();
         let running = self.detections.running();
+        // The indicators as they are now, for every event of the segment.
+        let indicators = self.indicators.held();
+        let named = self.indicators.clone();
         let signals_schema = self
             .store
             .schema(SIGNALS)
@@ -387,7 +392,8 @@ impl Core {
                         if skip[at]
                             && !read[at]
                             && (skip_signals
-                                || running.set(&routes.targets[at].dataset).is_none()) => {}
+                                || (indicators.is_empty()
+                                    && running.set(&routes.targets[at].dataset).is_none())) => {}
                     Some(at) => mapped[at].push((record, parsed)),
                     None if skip_records => {}
                     None => {
@@ -431,6 +437,48 @@ impl Core {
                                 tracing::error!(
                                     dataset = target.dataset,
                                     "the signals of a batch of events could not be made: {e:#}"
+                                );
+                            }
+                        }
+                    }
+                }
+                // And what an event names that an indicator marks, in
+                // whichever column holds such a thing (DESIGN 9.4).
+                if !skip_signals && !indicators.is_empty() {
+                    let places = helios_detect::indicator::places(
+                        target.mapping.schema(),
+                        target.schema.fields(),
+                    );
+                    for events in &made {
+                        let signals = indicators
+                            .signals(events, &target.dataset, &places, now)
+                            .map_err(|why| anyhow!(why))
+                            .and_then(|columns| {
+                                columns
+                                    .map(|columns| {
+                                        helios_store::conform(
+                                            &helios_detect::signal::fields(),
+                                            &columns,
+                                            &signals_schema,
+                                        )
+                                    })
+                                    .transpose()
+                            });
+                        match signals {
+                            Ok(Some(signals)) => {
+                                let signals = derive.name_entities(&target.dataset, signals);
+                                found.signals += signals.num_rows() as u64;
+                                named
+                                    .named
+                                    .fetch_add(signals.num_rows() as u64, Ordering::Relaxed);
+                                batches.push((SIGNALS.to_string(), signals));
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                found.failures += 1;
+                                tracing::error!(
+                                    dataset = target.dataset,
+                                    "what the events of a batch name that an indicator marks could not be said: {e:#}"
                                 );
                             }
                         }
