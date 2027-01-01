@@ -80,11 +80,19 @@ pub fn records_schema() -> Result<SchemaRef> {
     table::new_records_arrow_schema()
 }
 
+/// Where a store keeps what is not in its data directory.
+#[derive(Clone, Debug, Default)]
+pub struct Kept {
+    /// The catalog's database, as a `postgres://` URL. Nothing, and it is
+    /// a file of SQLite in the data directory.
+    pub catalog: Option<String>,
+}
+
 pub struct Store {
     catalog: Arc<dyn Catalog>,
     /// The catalog's database and the name its rows are kept under, for the
     /// commits Helios writes itself.
-    db: PathBuf,
+    db: String,
     catalog_name: &'static str,
     /// One piece of upkeep at a time: tidying or compaction.
     maintaining: tokio::sync::Mutex<()>,
@@ -205,7 +213,14 @@ impl Store {
     /// newest commit is not all on the disk is left as it is and listed by
     /// [`Store::damaged`]: see [`Store::open_with_log`].
     pub async fn open(dir: &Path) -> Result<Self> {
-        Self::open_with(dir, None).await
+        Self::open_with(dir, &Kept::default(), None).await
+    }
+
+    /// Opens the store under `dir` with its catalog where `kept` says, and
+    /// with the log's segments where there is a log: see
+    /// [`Store::open_with_log`].
+    pub async fn open_kept(dir: &Path, kept: &Kept, log: Option<&[u64]>) -> Result<Self> {
+        Self::open_with(dir, kept, log).await
     }
 
     /// Opens the store beside a write-ahead log that holds the segments
@@ -220,10 +235,10 @@ impl Store {
     /// is and listed by [`Store::damaged`], or, where not even its metadata
     /// can be read, this fails.
     pub async fn open_with_log(dir: &Path, log: &[u64]) -> Result<Self> {
-        Self::open_with(dir, Some(log)).await
+        Self::open_with(dir, &Kept::default(), Some(log)).await
     }
 
-    async fn open_with(dir: &Path, log: Option<&[u64]>) -> Result<Self> {
+    async fn open_with(dir: &Path, kept: &Kept, log: Option<&[u64]>) -> Result<Self> {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let dir = dir.canonicalize()?;
         let table::Opened {
@@ -233,7 +248,7 @@ impl Store {
             tables: loaded,
             stepped_back,
             damaged,
-        } = table::open(&dir, log).await?;
+        } = table::open(&dir, kept.catalog.as_deref(), log).await?;
         let mut tables = BTreeMap::new();
         for table in loaded {
             tables.insert(table.identifier().name().to_string(), Held::new(table)?);
@@ -253,6 +268,11 @@ impl Store {
             stepped_back,
             damaged,
         })
+    }
+
+    /// The catalog's database, said without what lets one into it.
+    pub fn catalog(&self) -> String {
+        table::without_secrets(&self.db)
     }
 
     /// The count of files searches have asked the filters of, and of those

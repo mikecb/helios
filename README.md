@@ -23,8 +23,8 @@ are acknowledged, and can be queried with SQL within a fraction of a second. A
 record whose dataset has a mapping becomes an [OCSF](https://schema.ocsf.io) event
 in a table of that dataset's own; the rest are kept as they came. About once a
 minute everything is committed to Apache Iceberg tables of Parquet files on local
-disk, with a SQLite catalog beside them, and the small files of each hour are
-merged once the hour has settled. A search for one value in a column a pack has
+disk, with a SQLite catalog beside them or one in PostgreSQL, and the small files
+of each hour are merged once the hour has settled. A search for one value in a column a pack has
 named opens only the files that could hold it. Agents can read all of it and
 propose mappings, and Helios can run two of its own. Rules a person has turned
 on run on events as they arrive and write what they find to a table of signals.
@@ -520,6 +520,27 @@ covered. A file that was synced once and has gone since is damage of another
 kind: the table is left exactly as it is, Helios starts and takes records as
 before, a query that needs the missing file fails, and `damaged_tables` and the
 log say which table and why.
+
+### The catalog in PostgreSQL
+
+The catalog says which files each table is made of, and a commit is one row of it
+changed. It is a file of SQLite in the data directory unless `HELIOS_CATALOG` names
+a PostgreSQL database:
+
+```bash
+HELIOS_CATALOG=postgres://helios@db.example/helios helios serve
+```
+
+The URL takes what PostgreSQL's own do (`sslmode`, `sslrootcert`), and is better in
+the environment than after `--catalog`, where a password in it can be read in the
+list of what is running. Helios makes its two tables there on first use. The
+tables' files, the log and everything else stay in the data directory.
+
+This is the first part of running on more than one node (DESIGN 17, step 8) and by
+itself changes little: one Helios, with its catalog somewhere that is backed up
+and looked after already. A catalog is one Helios's. Give each its own database:
+one pointed at another's finds tables whose files it does not have, and refuses to
+start, having changed nothing.
 
 ### Guarding it
 
@@ -1786,6 +1807,9 @@ the changes after it. What to know about it:
 
 ### What it does not do yet
 
+- It runs on one node. The catalog can be kept in PostgreSQL; the tables'
+  files are on that node's disk, and so are the log, the cases and
+  everything else Helios keeps. Two Helioses cannot share a catalog.
 - A replay is of one detection, takes ten minutes at most, and is not kept
   beyond its counts. A rule on a derived dataset replays over the events
   that were derived, and not over what the derivation would make now.
@@ -1885,6 +1909,14 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 ```bash
 cargo test --workspace --locked
+```
+
+CI then runs the tests of the store and of the server a second time with the
+catalog in PostgreSQL. To do the same, name a server the tests may make
+databases in, one for each test:
+
+```bash
+HELIOS_TEST_POSTGRES=postgres://helios@127.0.0.1:5432 cargo test --locked -p helios-store -p helios-server
 ```
 
 The compiler is pinned in `rust-toolchain.toml`, so a checkout and CI build with the

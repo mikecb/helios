@@ -57,6 +57,9 @@ pub use helios_graph::baseline::Settings as Baselines;
 pub struct Config {
     /// Everything Helios keeps lives under here.
     pub data_dir: PathBuf,
+    /// The database the catalog is kept in, as a `postgres://` URL
+    /// (DESIGN 8.5). `None`: a file of SQLite in the data directory.
+    pub catalog: Option<String>,
     /// A directory of packs: the mappings that make events of records. Each
     /// dataset one of them maps has a table of its own. They are compiled
     /// and run in this process, so what is put here is what whoever runs
@@ -157,6 +160,7 @@ impl Config {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         Self {
             data_dir: data_dir.into(),
+            catalog: None,
             packs: None,
             trier: None,
             trial_timeout: Duration::from_secs(60),
@@ -240,10 +244,17 @@ pub async fn start(config: Config) -> Result<Running> {
         tokio::task::spawn_blocking(move || wal.segments()).await??
     };
     let store = Arc::new(
-        Store::open_with_log(&config.data_dir, &held)
-            .await
-            .context("opening the store")?,
+        Store::open_kept(
+            &config.data_dir,
+            &helios_store::Kept {
+                catalog: config.catalog.clone(),
+            },
+            Some(&held),
+        )
+        .await
+        .context("opening the store")?,
     );
+    tracing::info!(catalog = store.catalog(), "the catalog");
     let stats = ServerStats::default();
     for back in store.stepped_back() {
         stats.stepped_back.fetch_add(1, Ordering::Relaxed);

@@ -87,6 +87,40 @@ fn by_hour(schema: &Schema) -> Result<UnboundPartitionSpec> {
         .build())
 }
 
+/// Where the catalog is kept when nothing says: a file of SQLite in the
+/// data directory.
+fn beside(dir: &Path) -> Result<String> {
+    Ok(format!(
+        "sqlite:{}?mode=rwc",
+        in_a_url(&dir.join("catalog.sqlite"))?
+    ))
+}
+
+/// A catalog's database as its URL names it, with nothing that lets one in:
+/// for saying which it is.
+pub fn without_secrets(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.split('?').next().unwrap_or(url).to_string();
+    };
+    let rest = rest.split('?').next().unwrap_or(rest);
+    let rest = match rest.rsplit_once('@') {
+        Some((_, host)) => host,
+        None => rest,
+    };
+    format!("{scheme}://{rest}")
+}
+
+/// A URL is one of a database Helios keeps a catalog in.
+fn known(url: &str) -> Result<()> {
+    if url.starts_with("postgres://") || url.starts_with("postgresql://") {
+        return Ok(());
+    }
+    bail!(
+        "the catalog {} is not one Helios keeps: it is a PostgreSQL database, as          postgres://user@host/database, or, with nothing said, SQLite in the data directory",
+        without_secrets(url)
+    )
+}
+
 /// A path as the catalog's connection string takes it: that string ends the
 /// path at `?`, and reads `%` as the start of an escape.
 fn in_a_url(path: &Path) -> Result<String> {
@@ -103,7 +137,7 @@ fn in_a_url(path: &Path) -> Result<String> {
 pub struct Opened {
     pub catalog: Arc<dyn Catalog>,
     /// The catalog's database, and the name its rows are kept under.
-    pub db: PathBuf,
+    pub db: String,
     pub catalog_name: &'static str,
     pub tables: Vec<Table>,
     pub stepped_back: Vec<SteppedBack>,
@@ -111,16 +145,23 @@ pub struct Opened {
 }
 
 /// Opens the catalog and loads every table in it, making the table of records
-/// on first use.
-pub async fn open(dir: &Path, log: Option<&[u64]>) -> Result<Opened> {
+/// on first use. The catalog is the database `catalog` names, or SQLite in
+/// `dir`.
+pub async fn open(dir: &Path, catalog: Option<&str>, log: Option<&[u64]>) -> Result<Opened> {
     let warehouse = dir.join("warehouse");
     std::fs::create_dir_all(&warehouse)?;
-    let db = dir.join("catalog.sqlite");
+    let db = match catalog {
+        Some(url) => {
+            known(url)?;
+            // Asked once before the catalog is: it keeps trying for half a
+            // minute, and a database that is not there is not about to be.
+            recover::reachable(url).await?;
+            url.to_string()
+        }
+        None => beside(dir)?,
+    };
     let props = HashMap::from([
-        (
-            SQL_CATALOG_PROP_URI.to_string(),
-            format!("sqlite:{}?mode=rwc", in_a_url(&db)?),
-        ),
+        (SQL_CATALOG_PROP_URI.to_string(), db.clone()),
         (
             SQL_CATALOG_PROP_WAREHOUSE.to_string(),
             warehouse.display().to_string(),
@@ -134,7 +175,8 @@ pub async fn open(dir: &Path, log: Option<&[u64]>) -> Result<Opened> {
         .with_storage_factory(Arc::new(LocalFsStorageFactory))
         .load(CATALOG, props)
         .await
-        .context("opening the catalog")?;
+        .with_context(|| format!("opening the catalog {}", without_secrets(&db)))?;
+    recover::is_this_store(&db, CATALOG, &warehouse).await?;
 
     let namespace = namespace();
     if !catalog.namespace_exists(&namespace).await? {

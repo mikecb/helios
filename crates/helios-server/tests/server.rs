@@ -8,8 +8,59 @@ use helios_server::{Config, Running, start};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 
+/// The catalog of the Helios a test keeps in `dir`.
+///
+/// With nothing said that is SQLite in the data directory. With
+/// `HELIOS_TEST_POSTGRES` set to a PostgreSQL server these tests may make
+/// databases in, as `postgres://user@host:port`, every test here runs with
+/// its catalog there instead: each data directory has a database of its
+/// own, named for the directory, which a Helios started there again finds.
+fn catalog(dir: &Path) -> Option<String> {
+    use sqlx::Connection;
+    use std::hash::{Hash, Hasher};
+    let server = std::env::var("HELIOS_TEST_POSTGRES")
+        .ok()
+        .filter(|server| !server.is_empty())?;
+    std::fs::create_dir_all(dir).unwrap();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    dir.canonicalize().unwrap().hash(&mut hasher);
+    let name = format!("helios_test_{:016x}", hasher.finish());
+    let (admin, make) = (format!("{server}/postgres"), name.clone());
+    // On a thread of its own: a test's configuration is made where nothing
+    // can be waited for.
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            sqlx::any::install_default_drivers();
+            let mut admin = sqlx::AnyConnection::connect(&admin)
+                .await
+                .expect("HELIOS_TEST_POSTGRES names a server that can be reached");
+            let there = sqlx::query("SELECT 1 FROM pg_database WHERE datname = $1")
+                .bind(&make)
+                .fetch_optional(&mut admin)
+                .await
+                .unwrap()
+                .is_some();
+            if !there {
+                sqlx::query(&format!("CREATE DATABASE {make} TEMPLATE template0"))
+                    .execute(&mut admin)
+                    .await
+                    .unwrap();
+            }
+            admin.close().await.unwrap();
+        });
+    })
+    .join()
+    .unwrap();
+    Some(format!("{server}/{name}"))
+}
+
 fn config(dir: &Path) -> Config {
     let mut config = Config::new(dir);
+    config.catalog = catalog(dir);
     config.http = "127.0.0.1:0".parse().unwrap();
     config.ingest.linger = Duration::from_millis(5);
     // Flushes happen only when a test asks for one.

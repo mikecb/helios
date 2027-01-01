@@ -1118,6 +1118,29 @@ stays in Iceberg's files on object storage, so the catalog can be rebuilt from t
 and Helios serves Iceberg's REST catalog interface so that other engines find the
 tables.
 
+**As built** (step 8, its first part). The catalog is SQLite in the data directory
+or the PostgreSQL database `HELIOS_CATALOG` names. It is the same two tables in
+either, made by the Iceberg library, whose layout Java and Python share; what
+Helios does to them itself (the row it swaps for a compaction, and the row it
+steps back after a power cut, 16) is written once for both. Everything the store
+and the server are tested for, crashes and power cuts included, is tested with
+each.
+
+What it is not yet:
+
+- **It holds table pointers and nothing else.** Definitions, checkpoints, cursors
+  and cases are still files in the data directory of the one node.
+- **A catalog is one store's.** The files are on a node's disk, so a second
+  Helios given the same database would find tables it cannot read and, having a
+  log, would step each back. It is refused instead, before anything is changed:
+  every table the catalog holds must be under the data directory. Sharing a
+  catalog is what the next parts of step 8 are for.
+- **Helios does not serve Iceberg's REST interface.** Another engine reads the
+  tables through the SQL catalog itself, or from a metadata file, as CI does
+  with PyIceberg. That reader has not been pointed at the PostgreSQL catalog.
+- **Nothing is rebuilt from the files.** A catalog that is lost is restored from
+  its own backup.
+
 ## 9. Detection
 
 Every detection is a definition in a pack with an id, a version, an owner, a reason,
@@ -2498,6 +2521,9 @@ Licence: MIT, as the siblings.
    and at query (9.4); access is by dataset and every query is recorded, and
    nothing yet detects on what was asked (14).
 8. **Scale out.** Split roles, PostgreSQL, S3. Load tests at 20 TB a day.
+   *In progress, in this order. Built: the catalog in PostgreSQL (8.5). To come:
+   the tables' files on object storage; nodes that only answer queries; more
+   than one node taking records; and what that is measured to carry.*
 9. **Heavier models.** Sequence, embedding and graph models, each against its
    baseline. Threat intelligence backwards. A pack for abuse of an API.
 

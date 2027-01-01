@@ -18,14 +18,13 @@
 //! The table is then left exactly as it was and is said to be damaged: it
 //! still takes rows, and a query that needs the missing file fails.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use iceberg::spec::{Manifest, ManifestStatus};
 use iceberg::table::Table;
 use iceberg::{Catalog, TableIdent};
-use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{ConnectOptions, Row};
+use sqlx::{AnyConnection, Connection, Row};
 
 use crate::table::{local_path, wal_seq};
 
@@ -113,54 +112,94 @@ async fn not_whole(table: &Table) -> Option<String> {
     None
 }
 
+/// A connection to the catalog's database, whichever kind it is. The
+/// catalog's own are kept to itself, and what Helios does here is rare: a
+/// row read as a table is opened, and one changed for each compaction.
+async fn connect(db: &str) -> Result<AnyConnection> {
+    sqlx::any::install_default_drivers();
+    AnyConnection::connect(db)
+        .await
+        .with_context(|| format!("connecting to {}", crate::table::without_secrets(db)))
+}
+
+/// Whether the catalog's database answers.
+pub async fn reachable(db: &str) -> Result<()> {
+    connect(db).await?.close().await.ok();
+    Ok(())
+}
+
+/// Refuses a catalog whose tables are kept somewhere other than
+/// `warehouse`. A database that serves every node is also one that a
+/// second Helios can be pointed at by mistake, with a data directory of its
+/// own. It would find the first one's tables, none of their files, and set
+/// about stepping each back to a commit it could read.
+pub async fn is_this_store(db: &str, catalog: &str, warehouse: &Path) -> Result<()> {
+    let mut conn = connect(db).await?;
+    let rows = sqlx::query(
+        "SELECT table_name, metadata_location FROM iceberg_tables WHERE catalog_name = $1",
+    )
+    .bind(catalog)
+    .fetch_all(&mut conn)
+    .await
+    .context("reading the catalog")?;
+    conn.close().await.ok();
+    for row in rows {
+        let (table, location): (String, String) = (row.try_get(0)?, row.try_get(1)?);
+        if !local_path(&location).starts_with(warehouse) {
+            bail!(
+                "the catalog {} holds the table {table} at {location}, which is not under {}. \
+                 A catalog is one store's: this one belongs to a Helios with another data \
+                 directory, and nothing has been changed",
+                crate::table::without_secrets(db),
+                warehouse.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The catalog's row for a table: the metadata file it names.
 pub struct CatalogRow {
-    db: PathBuf,
+    db: String,
     catalog: String,
     namespace: String,
     table: String,
 }
 
 impl CatalogRow {
-    pub fn new(db: &Path, catalog: &str, ident: &TableIdent) -> Self {
+    pub fn new(db: &str, catalog: &str, ident: &TableIdent) -> Self {
         Self {
-            db: db.to_path_buf(),
+            db: db.to_string(),
             catalog: catalog.to_string(),
             namespace: ident.namespace().join("."),
             table: ident.name().to_string(),
         }
     }
 
-    async fn connect(&self) -> Result<sqlx::SqliteConnection> {
-        Ok(SqliteConnectOptions::new()
-            .filename(&self.db)
-            .connect()
-            .await?)
-    }
-
     async fn location(&self) -> Result<String> {
-        let mut conn = self.connect().await?;
+        let mut conn = connect(&self.db).await?;
         let row = sqlx::query(
             "SELECT metadata_location FROM iceberg_tables \
-             WHERE catalog_name = ? AND table_namespace = ? AND table_name = ?",
+             WHERE catalog_name = $1 AND table_namespace = $2 AND table_name = $3",
         )
         .bind(&self.catalog)
         .bind(&self.namespace)
         .bind(&self.table)
         .fetch_one(&mut conn)
         .await?;
+        conn.close().await.ok();
         Ok(row.try_get(0)?)
     }
 
     /// Points the row at `to` if it points at `from`, and says which
     /// metadata file came before, as the catalog itself does on a commit.
     pub async fn swap(&self, from: &str, to: &str, previous: Option<&str>) -> Result<()> {
-        let mut conn = self.connect().await?;
+        let mut conn = connect(&self.db).await?;
         let done = sqlx::query(
             "UPDATE iceberg_tables \
-             SET metadata_location = ?, previous_metadata_location = ? \
-             WHERE catalog_name = ? AND table_namespace = ? AND table_name = ? \
-               AND metadata_location = ?",
+             SET metadata_location = $1, previous_metadata_location = $2 \
+             WHERE catalog_name = $3 AND table_namespace = $4 AND table_name = $5 \
+               AND metadata_location = $6",
         )
         .bind(to)
         .bind(previous)
@@ -170,6 +209,7 @@ impl CatalogRow {
         .bind(from)
         .execute(&mut conn)
         .await?;
+        conn.close().await.ok();
         if done.rows_affected() != 1 {
             bail!(
                 "the catalog's row for the table {} changed meanwhile",
@@ -226,7 +266,7 @@ fn earlier(current: &str) -> Result<Vec<String>> {
 pub async fn load(
     catalog: &dyn Catalog,
     catalog_name: &str,
-    db: &Path,
+    db: &str,
     ident: &TableIdent,
     log: Option<&[u64]>,
 ) -> Result<Loaded> {
