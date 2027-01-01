@@ -480,6 +480,51 @@ impl Rings {
         one(&mut *self.db.lock().await, ring).await
     }
 
+    /// The rings that stand, as a pattern on a schedule is told of them.
+    pub async fn told(&self) -> Result<Vec<helios_graph::pattern::Ring>> {
+        let mut db = self.db.lock().await;
+        let ids: Vec<i64> =
+            sqlx::query("SELECT id FROM rings WHERE state = 'standing' ORDER BY id")
+                .fetch_all(&mut *db)
+                .await?
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+        let mut told = Vec::new();
+        for ring in ids {
+            let Some(shown) = one(&mut db, ring).await? else {
+                continue;
+            };
+            let members = sqlx::query(
+                "SELECT entity, since FROM members WHERE ring_id = ? AND until IS NULL \
+                 ORDER BY entity",
+            )
+            .bind(ring)
+            .fetch_all(&mut *db)
+            .await?
+            .iter()
+            .filter_map(|row| {
+                let entity = helios_graph::Entity::parse(&row.get::<String, _>(0)).ok()?;
+                Some((entity, Some(row.get::<i64, _>(1))))
+            })
+            .collect();
+            let marks = shown["marks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|mark| mark["until"].is_null())
+                .filter_map(|mark| mark["observable"].as_str().map(str::to_string))
+                .collect();
+            told.push(helios_graph::pattern::Ring {
+                name: name(ring),
+                members,
+                bonds: shown["bonds"].clone(),
+                marks,
+            });
+        }
+        Ok(told)
+    }
+
     /// The rings an entity is or was in, the latest changed first.
     pub async fn with(&self, entity: &str) -> Result<Vec<Value>> {
         let mut db = self.db.lock().await;

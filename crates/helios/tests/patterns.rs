@@ -148,7 +148,15 @@ async fn a_pattern_is_tried_turned_on_and_makes_signals_of_edges() {
             one["id"].as_str().unwrap()
         })
         .collect();
-    assert_eq!(ids, ["sshd/decoy_login", "sshd/let_in_after_refusals"]);
+    assert_eq!(
+        ids,
+        [
+            "sshd/decoy_login",
+            "sshd/let_in_after_refusals",
+            "sshd/ring_around_the_clock",
+            "sshd/slow_guessing"
+        ]
+    );
     let door = "/v1/patterns/sshd/let_in_after_refusals";
     let decoy = "/v1/patterns/sshd/decoy_login";
     let by = json!({"by": "ana", "note": "looked at what it found"});
@@ -253,7 +261,7 @@ async fn a_pattern_is_tried_turned_on_and_makes_signals_of_edges() {
 
     // The signals count toward what the entities add up to, as a rule's do.
     let stats = get(&server, "/v1/stats").await;
-    assert_eq!(stats["patterns"]["patterns"], 2, "{stats}");
+    assert_eq!(stats["patterns"]["patterns"], 4, "{stats}");
     assert_eq!(stats["patterns"]["on"], 2, "{stats}");
     assert_eq!(stats["patterns"]["found"], 3, "{stats}");
     assert_eq!(stats["patterns"]["failed"], 0, "{stats}");
@@ -279,7 +287,7 @@ async fn a_pattern_is_tried_turned_on_and_makes_signals_of_edges() {
         .iter()
         .map(|one| one["enabled"].as_bool().unwrap())
         .collect();
-    assert_eq!(on, [false, true]);
+    assert_eq!(on, [false, true, false, false]);
     // What was found before is there, and is not found again.
     assert_eq!(rows(&server, signals).await.len(), 3);
 }

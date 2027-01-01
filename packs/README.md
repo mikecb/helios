@@ -1296,7 +1296,7 @@ were, the one the pattern is asked about, and how many things it should find.
 | Key | |
 |---|---|
 | `before` | The edges the graph held: `subject`, `predicate`, `object`, with `outcome` (`succeeded` unless given), how long before the judged edge (`ago`, at the same time unless given) and a `count` |
-| `edge` | The edge the pattern is asked about |
+| `edge` | The edge the pattern is asked about. Left out for a [pattern on a schedule](#a-pattern-on-a-schedule) |
 | `nomos` | Lines of Nomos's feeds as it publishes them, each with its `feed`, where the pattern asks Nomos. Left out, Nomos is not read |
 | `deployment` | What `data.deployment` is for this case |
 | `finds` | How many things it should find |
@@ -1318,12 +1318,93 @@ tried and turned on again. From then on it is asked about each edge it is
 about as the edge is told of, and what it finds is a row of `signals` of kind
 `pattern`, which lands on its entities as a rule's does.
 
+### A pattern on a schedule
+
+Some things no edge shows and a month of them does (DESIGN 9.7): an address
+refused twice a day for weeks, or accounts that between them keep one
+machine busy around the clock. A pattern that says what it is `about` is
+asked by the clock and not of an edge:
+
+```rego
+# METADATA
+# title: An address was refused a few times a day, on many days
+# custom:
+#   helios:
+#     about: address
+#     over: 30d
+#     every: 1d
+#     severity: medium
+#     techniques: [T1110]
+package helios.patterns.sshd.slow_guessing
+
+most := max([day.count | some day in input.profile.days])
+
+signal contains found if {
+	input.profile.active_days >= 7
+	input.profile.refused >= 10
+	input.profile.refused * 10 >= input.profile.events * 9
+	most <= 20
+	found := {"reason": sprintf("%s was refused %v times on %v days", [input.entity, input.profile.refused, input.profile.active_days])}
+}
+```
+
+| Under `custom.helios` | |
+|---|---|
+| `about` | `ring`: it is asked of each ring that stands. Or a kind of entity (`address`, `host`, `user`, `process`, `resource`, `domain`, `file`, `key`, `service`, `interface`): it is asked of each one that did anything in the time it looks back over, twenty thousand at most, in the order of their names |
+| `over` | How far back it looks, from `1d` to `400d`: ninety days unless given |
+| `every` | How often it is asked, from `1h` to `30d`: a day unless given |
+
+It has no `select` and no `needs`, which are of an edge. The rule is handed
+the thing it is about, with what that did over the time:
+
+| In `input`, about a ring | |
+|---|---|
+| `ring.name` | As `ring:7` |
+| `ring.members` | Each with `entity`, `kind`, `name`, `since` (when it became a member) and its `profile` |
+| `ring.bonds` | The ties between two members, each `a`, `b`, `weight`, and `why` as `GET /v1/rings/{id}` gives them |
+| `ring.marks` | What the members are joined by sharing, as `address:198.51.100.23` |
+
+| In `input`, about an entity | |
+|---|---|
+| `entity`, `kind`, `name` | What it is |
+| `profile` | What it did over the time |
+| `shares` | Whom it shares something with that few carry: each `with`, `weight`, and `through` (`observable`, `carriers`, `weight`) |
+| `rings` | The rings it is in, as `ring:7` |
+
+In both, `about` is `ring` or the kind, `now` is when it is asked and `over`
+how far back it looks, in seconds. A `profile` is what
+`GET /v1/graph/profile` gives: `events`, `first`, `last`, `active_days`,
+`others` (how many things it did anything to), `refused`, `hours` (twenty-four
+counts by the hour of the day in UTC, of the `hours_of` events whose hour is
+still kept, which is ninety days' worth), `weekdays` (seven, from Monday),
+`did` (each `predicate`, kind it was done `to`, `outcome` and `count`) and
+`days` (each `day` and `count`).
+
+What it finds is a signal on the ring, or on the entity, and then on any
+`entities` the finding names. It is said **once**: found again at the next
+asking, it is not a second signal, and it is one again only after an asking
+that did not find it. A reason's numbers may change from day to day; it is
+the entities a finding is of that say whether it is the same one.
+
+Its cases have no `edge`. One about rings is asked of the rings that are
+found in the case's `before` edges, and one about a kind of each entity of
+the kind in them; `finds` is how many things it finds of them all. `ago` may
+be as long as `400d`.
+
+It is tried and turned on as any pattern is: `helios pattern try` asks it now
+and shows what it finds, and makes no signal. Once on, it is asked when it is
+due, and `helios pattern run <pack>/<pattern>` asks it at once.
+
+It knows what Helios watched as it happened and no more. An event that
+arrives after its minute is over makes no edge, so a month of old logs
+loaded today is not a month a pattern can look back over.
+
 ### What a pattern may not do
 
 A pattern reads what it is handed and nothing else. It cannot fetch anything,
 read the clock or draw a random number: the same edge in the same graph gets
-the same answer. A rule that runs longer than a tenth of a second on an edge
-is stopped and counted as having failed on it, and `helios pattern list` says
+the same answer. A rule that runs longer than a tenth of a second on an edge,
+or on one ring or entity, is stopped and counted as having failed on it, and `helios pattern list` says
 so. That catches a rule that loops; it does not make a pattern safe to take
 from a stranger, any more than a mapping is
 ([above](#what-a-mapping-may-not-do)): a pack is something

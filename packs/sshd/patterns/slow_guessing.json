@@ -1,0 +1,67 @@
+[
+  {
+    "name": "refused twice a day for eight days",
+    "before": [
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "1d", "count": 2},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "2d", "count": 2},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "3d", "count": 2},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "4d", "count": 2},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "5d", "count": 2},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "6d", "count": 2},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "7d", "count": 2},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "8d", "count": 2}
+    ],
+    "finds": 1,
+    "says": "16 times on 8 days"
+  },
+  {
+    "name": "forty refusals in one afternoon are for what counts by the minute",
+    "before": [
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "3h", "count": 40}
+    ],
+    "finds": 0
+  },
+  {
+    "name": "an address that is let in day after day, and mistypes once",
+    "before": [
+      {"subject": "address:10.0.0.5", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "succeeded", "ago": "1d", "count": 3},
+      {"subject": "address:10.0.0.5", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "succeeded", "ago": "2d", "count": 3},
+      {"subject": "address:10.0.0.5", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "succeeded", "ago": "3d", "count": 3},
+      {"subject": "address:10.0.0.5", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "succeeded", "ago": "4d", "count": 3},
+      {"subject": "address:10.0.0.5", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "succeeded", "ago": "5d", "count": 3},
+      {"subject": "address:10.0.0.5", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "succeeded", "ago": "6d", "count": 3},
+      {"subject": "address:10.0.0.5", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "succeeded", "ago": "7d", "count": 3},
+      {"subject": "address:10.0.0.5", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "succeeded", "ago": "8d", "count": 3},
+      {"subject": "address:10.0.0.5", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "2d", "count": 1}
+    ],
+    "finds": 0
+  },
+  {
+    "name": "thirty refusals a day is not slow",
+    "before": [
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "1d", "count": 30},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "2d", "count": 30},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "3d", "count": 30},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "4d", "count": 30},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "5d", "count": 30},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "6d", "count": 30},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "7d", "count": 30},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "8d", "count": 30}
+    ],
+    "finds": 0
+  },
+  {
+    "name": "refusals of more than thirty days ago are not looked at",
+    "before": [
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "40d", "count": 2},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "41d", "count": 2},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "42d", "count": 2},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "43d", "count": 2},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "44d", "count": 2},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "45d", "count": 2},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "46d", "count": 2},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "47d", "count": 2}
+    ],
+    "finds": 0
+  }
+]

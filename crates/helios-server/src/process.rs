@@ -114,6 +114,8 @@ pub struct Core {
     pub nudges: Arc<crate::nudge::Nudges>,
     /// The rings that stand, as last found.
     pub rings: Arc<crate::rings::Rings>,
+    /// The people Helios knows: nobody, where it was told of none.
+    pub people: Arc<crate::people::People>,
     pub stats: ServerStats,
     pub time_bounds: TimeBounds,
     pub flush_bytes: usize,
@@ -669,6 +671,123 @@ impl Core {
             "search_millis": searched.as_millis() as u64,
             "signals_not_added_up": not_added_up,
         }))
+    }
+
+    /// Asks a pattern on a schedule about every ring, or every entity of
+    /// its kind, as things are now. Nothing is kept of it.
+    pub async fn ask_about_all(
+        self: &Arc<Self>,
+        one: Arc<crate::patterns::One>,
+        now: i64,
+        counted: bool,
+    ) -> Result<crate::patterns::Asking> {
+        use helios_graph::pattern::About;
+        let rings = match one.pattern.schedule.map(|schedule| schedule.about) {
+            Some(About::Ring) => self.rings.told().await?,
+            _ => Vec::new(),
+        };
+        let core = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let of = |entity: &str| core.rings.of(entity);
+            one.ask_all(&core.graph, &rings, &of, now, counted)
+        })
+        .await
+        .context("asking a pattern on a schedule")
+    }
+
+    /// Asks a pattern on a schedule, as its schedule would: what it finds
+    /// that it did not find the last time is signals, and what it found is
+    /// kept for the next time.
+    pub async fn run_scheduled(
+        self: &Arc<Self>,
+        one: Arc<crate::patterns::One>,
+        now: i64,
+    ) -> Result<serde_json::Value> {
+        let asking = self.ask_about_all(one.clone(), now, true).await?;
+        let stood = self.patterns.standing(&one);
+        let new: Vec<&helios_graph::pattern::Said> = asking
+            .said
+            .iter()
+            .filter(|said| !stood.contains(&crate::patterns::standing_as(said)))
+            .collect();
+        let mut signals = 0;
+        if !new.is_empty() {
+            let schema = self
+                .store
+                .schema(SIGNALS)
+                .context("the table of signals is always there, and is not")?;
+            // As every signal is taken: one at a time.
+            let _held = self.gate.lock().await;
+            if let Some(batch) = crate::patterns::said_signals(&one, &new, &schema, now) {
+                signals = batch.num_rows() as u64;
+                self.store
+                    .append(None, vec![(SIGNALS.to_string(), batch.clone())])?;
+                self.alert(&[batch]).await;
+                self.stats.signals.fetch_add(signals, Ordering::Relaxed);
+            }
+        }
+        // After the signals: stopped between the two, it says them again.
+        let standing: std::collections::BTreeSet<String> = asking
+            .said
+            .iter()
+            .map(crate::patterns::standing_as)
+            .collect();
+        self.patterns.ran(
+            &one.detection.id,
+            crate::patterns::Ran {
+                version: one.detection.version.clone(),
+                at: now,
+                asked: asking.asked,
+                found: asking.said.len() as u64,
+                failed: asking.failed,
+                standing,
+            },
+        )?;
+        tracing::info!(
+            pattern = one.detection.id,
+            asked = asking.asked,
+            found = asking.said.len(),
+            new = signals,
+            failed = asking.failed,
+            "a pattern on a schedule was asked"
+        );
+        Ok(serde_json::json!({
+            "pattern": one.detection.id,
+            "version": one.detection.version,
+            "asked": asking.asked,
+            "found": asking.said.len(),
+            "new": signals,
+            "failed": asking.failed,
+            "failure": asking.failure,
+            "more_than": asking.more.then_some(helios_graph::pattern::MOST_ABOUT),
+        }))
+    }
+
+    /// Asks the patterns on a schedule that are due, now and then, until
+    /// told to stop.
+    pub async fn run_scheduled_periodically(
+        self: Arc<Self>,
+        every: Duration,
+        mut stop: watch::Receiver<bool>,
+    ) {
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = stop.changed() => return,
+            }
+            let now = now_micros();
+            for one in self.patterns.due(now) {
+                let id = one.detection.id.clone();
+                if let Err(e) = self.run_scheduled(one, now).await {
+                    tracing::error!(
+                        pattern = id,
+                        "a pattern on a schedule could not be asked: {e:#}"
+                    );
+                }
+            }
+        }
     }
 
     /// Looks for rings now and then, until told to stop. Not at once:

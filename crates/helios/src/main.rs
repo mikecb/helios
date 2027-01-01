@@ -163,6 +163,15 @@ struct Serve {
     /// this machine unless --allow-unauthenticated is given.
     #[arg(long, env = "HELIOS_TOKEN", hide_env_values = true)]
     token: Option<String>,
+    /// The people Helios knows, each with a token of their own: a file of
+    /// JSON, as `{"people": [{"name": "ana", "token_sha256": "<the
+    /// SHA-256 of her token, in hex>", "is": ["user:ana"], "assigns":
+    /// true}]}`. With it, a case about people is read by those it is
+    /// assigned to, and never by anybody it names; what somebody decides
+    /// is recorded under their own name. Whoever holds --token reads
+    /// everything. Read once, when Helios starts.
+    #[arg(long, env = "HELIOS_PEOPLE")]
+    people: Option<PathBuf>,
     /// Let HTTP listen beyond this machine with no token. Syslog never has
     /// one: whoever can reach its port can write records.
     #[arg(long)]
@@ -282,6 +291,7 @@ async fn serve(args: Serve) -> Result<()> {
     config.syslog_tcp = args.syslog_tcp;
     config.syslog_dataset = args.syslog_dataset;
     config.token = args.token.filter(|t| !t.is_empty());
+    config.people = args.people;
     config.allow_unauthenticated = args.allow_unauthenticated;
     config.flush_interval = Duration::from_secs(args.flush_interval.max(1));
     config.retention.snapshots = Duration::from_secs(args.snapshot_hours * 3600);

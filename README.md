@@ -38,7 +38,12 @@ what its names meant when it happened. A signal lands on the entities its event
 names; what the signals on an entity add up to opens an alert, alerts whose
 entities are tied join one case, and a person says what the case was. A walk
 follows edges in the order they happened, and a pack's patterns, in Rego, say
-what to make of an edge and the graph around it.
+what to make of an edge and the graph around it. Helios says what two accounts
+share, how each acts and who acts like it, and finds rings of accounts tied by
+those; signals on a ring's members add up on the ring, and a pattern can be
+asked by the clock, of every account or every ring, over months. Where Helios
+is told who people are, a case about somebody is read by those it is assigned
+to and never by whoever it names.
 
 ```bash
 cargo build --release
@@ -520,6 +525,10 @@ HTTP and gRPC request must carry it (`Authorization: Bearer`, or `Splunk` as
 collector clients send). It refuses to listen beyond the machine without a token unless
 `--allow-unauthenticated` is given. Syslog has no authentication and no TLS yet.
 
+That one token is Helios's own: whoever holds it reads and decides everything.
+`--people` gives people tokens of their own, which is what lets a case be kept
+from somebody: see [Cases about people](#cases-about-people).
+
 ### Mappings
 
 A source is described by a **pack**: for each of its datasets a mapping, written in
@@ -935,6 +944,82 @@ with an alert on an entity. Cases that are open are published in the
 - Whoever holds the token can dispose of a case, under whatever name they
   give. Cases about people are not yet kept apart (DESIGN 14).
 
+### Cases about people
+
+A case on an account, or on a ring of them, is a suspicion about somebody, and
+most such suspicions are wrong. Every such case says `restricted`. Whether that
+keeps it from anybody depends on whether Helios knows who is asking, and by
+default it does not: there is one token, and whoever holds it reads everything.
+
+`helios serve --people people.json` tells it who people are:
+
+```json
+{"people": [
+  {"name": "ana", "assigns": true, "is": ["user:ana", "user:ana-admin"],
+   "token_sha256": "4d9fb633a40bd967e2bd2f53eda8e8dd37ee6d079f10a73ee6f9f1c2b1f32238"},
+  {"name": "ben",
+   "token_sha256": "756581d42b75df83b36d39dc2634fff3d368bb318b08826b8fe8d56d9f7fdbce"}
+]}
+```
+
+Each person has a token of their own, and the file holds its SHA-256 and not the
+token (`openssl rand -hex 32` makes one, and `printf %s "$TOKEN" | sha256sum`
+hashes it). `is` lists the entities the person is in the graph: their accounts,
+and a key or a laptop if a case on one should count as being about them.
+`assigns` lets them give cases to people. The file is read once, when Helios
+starts. With it, for anybody who asks with a person's token:
+
+- **A restricted case is read by those it is assigned to.** To everybody else
+  there is no such case: it is left out of `helios case list` and `/v1/alerts`,
+  and asking for it by number answers as a number nobody has used would.
+  Somebody who assigns cases is told that it is there, when it opened and whom
+  it is assigned to, and nothing of what it says, so that they can give it to
+  somebody.
+- **Nobody reads a case that names them**, assigned or not, and whether or not
+  they assign cases: one with an alert on an entity they are, or on a ring one
+  of those is or was in. They are not told it exists, cannot be given it, and
+  cannot decide on it. Nor do they read a ring they are in: `helios ring list`
+  leaves it out for them.
+- **What somebody decides is recorded under their own name.** A disposition,
+  a referral, a containment request or an assignment made with a person's token
+  is by that person, whatever `--by` said; and nobody else, Helios's own token
+  included, can have one recorded under a name the file holds.
+- **Reading is recorded.** Each reading of a restricted case is kept, and the
+  case shows who read it, how often and when last.
+
+```sh
+helios case whoami                  # who Helios takes you to be
+helios case assign 12 ben           # by somebody who assigns; never to whom it names
+helios case unassign 12 ben
+curl -s -H "authorization: Bearer $HELIOS_TOKEN" localhost:8760/v1/people
+```
+
+`helios ring show` now ends with the edges a ring rests on: for two accounts
+that share an address, what each did to the address, how often and when last.
+That is what to check before anybody is asked about it (DESIGN 14).
+
+What this is and is not:
+
+- It keeps **the case** from people: the suspicion, the score, the
+  assessments, what was asked for and decided, the agent runs that read it.
+  It does not keep **the data** from them. Anybody with a token can still ask
+  `/v1/query` for the signals and events a case is made of, read the feeds,
+  ask the graph about an account, their own included, or try a pattern about
+  rings and see whom it finds. That needs access by
+  dataset (DESIGN 14), which is not built. Until it is, treat this as keeping
+  honest colleagues out of each other's cases and as a record of who looked,
+  and not as a wall against the person being looked into.
+- Helios's own token reads everything, and so do Helios's agents, which work
+  as the machine does: the triage agent reads a restricted case and sends what
+  it reads to the Claude API like any other. Its run is shown to whoever may
+  read the case.
+- A case on a machine or an address alone is not restricted, unless it is on
+  one somebody's `is` lists, and then it is kept only from them.
+- Only what is done to a case is recorded by token. Who accepted a proposal,
+  turned a detection on or asked for a replay is still the name they gave.
+- Over MCP a person's token gives the tools the cases that person may read,
+  and no others.
+
 ### Derived events
 
 A pack can say what its events add up to (DESIGN 6;
@@ -1261,6 +1346,7 @@ what one end did in the hour before, whether the two have met, what led here,
 what Nomos says of them. Helios answers those from the graph and hands the rule
 the answers. The `sshd` pack has two: an address let in to a host within an
 hour of being refused at three others, and a login made or tried to a decoy.
+It has two more that are asked by the clock, below.
 
 ```bash
 ./target/release/helios pattern list
@@ -1282,6 +1368,21 @@ signal does. The same is at `GET /v1/patterns` and
   found where something it asked could not be fully answered. The third is
   counted apart (`unknown`) and is not a pass: a pattern that asks Nomos about
   a host Nomos cannot be matched to has not learnt that the host is fine.
+A pattern **on a schedule** (DESIGN 9.7) is asked by the clock and not of an
+edge: of each ring that stands, or each entity of a kind, over as much as
+four hundred days of what the graph holds. `sshd/slow_guessing` is asked of
+every address once a day and finds one refused a few times a day on a week
+of days or more, which nothing that counts by the minute sees;
+`sshd/ring_around_the_clock` is asked of every ring and finds accounts that
+share an address and are used in eighteen hours of the day between them,
+none of them alone. They are tried and turned on as the others are: a trial
+asks now and makes no signal. Once on, one is asked when it is due (Helios
+looks every five minutes for any that are), and `helios pattern run
+<pack>/<pattern>`, or `POST /v1/patterns/{pack}/{pattern}/run`, asks it at
+once. What it finds is a signal of kind `pattern` on the ring or the entity,
+said once and not again while it goes on being found; what stood at the
+last asking is kept in `patterns.json` with what was decided.
+
 - `--pattern-data <file>` gives the patterns what the deployment says of
   itself, as JSON: `{"decoys": ["host:files-old", "user:svc-backup"]}` is what
   `sshd/decoy_login` reads. Without it that pattern finds nothing. The decoys
@@ -1473,6 +1574,12 @@ the changes after it. What to know about it:
   need a summary for each hour or day, asked first (DESIGN 8.2).
 - A proposal is for a pack of one dataset. A pack that defines several is
   changed by hand.
+- A pattern on a schedule looks back over what Helios watched as it
+  happened. An event that arrives after its minute is over makes no edge, so
+  old logs loaded today give it nothing to look back over. The two the sshd
+  pack ships have been run over months only in their cases, which are made
+  up. Each is asked of twenty thousand entities at most, and says when
+  there were more.
 - The agents have been run only against a stand-in for the Claude API. How
   good a mapping a model writes with these tools, how sound an assessment of
   a case is, and what a run costs, are not measured: DESIGN 12.5's scenarios
@@ -1495,13 +1602,17 @@ the changes after it. What to know about it:
   knows it as, since Helios is not yet connected to Nomos. Where it says a
   source belongs in another dataset, that is advice: Helios cannot yet move
   a source's records between datasets.
-- An agent's identity is a name Helios gives it. It acts for no principal, and
-  cannot be limited to what somebody may read, until there are people.
-- A decision is recorded with the name its maker gave and is not checked
-  against anyone: whoever holds the token can accept. The rules about who may
-  decide what (DESIGN 12.3) need people first.
-- The tools are for one caller with the one token. There are no people yet,
-  so no tool acts for anybody or is limited to what somebody may read.
+- An agent's identity is a name Helios gives it. It acts for no principal and
+  reads as the machine does, restricted cases included.
+- People are a file read when Helios starts, each a name and a token: there
+  are no groups, no roles beyond who may assign, no sign-in through an
+  identity provider, and no changing them without a restart. Only cases and
+  rings are kept from anybody. Queries, feeds and the graph are open to every
+  token, and no query is yet recorded as an event (DESIGN 14).
+- A decision on a proposal, a detection or a pattern is recorded with the
+  name its maker gave and is not checked against anyone: whoever holds a
+  token can accept. Of the rules about who may decide what (DESIGN 12.3),
+  only the one about a case that names you is enforced.
 - Coverage knows sources by the name they send under, not yet as systems
   Nomos knows, and has no list of who ought to be sending: it finds a source
   that stopped, not one that never started. A source going silent is logged

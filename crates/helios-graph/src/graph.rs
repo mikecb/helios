@@ -320,6 +320,27 @@ impl Graph {
         self
     }
 
+    /// The entities of a kind that did anything from a time on.
+    pub fn active(&self, kind: crate::Kind, since: i64) -> Vec<Entity> {
+        let window = Window {
+            from: Some(since),
+            to: None,
+        };
+        let mut active = Vec::new();
+        let mut last = None;
+        for (key, stretches) in &self.edges {
+            if last == Some(key.subject) {
+                continue;
+            }
+            let subject = &self.entities[key.subject as usize];
+            if subject.kind == kind && seen(stretches, window).is_some() {
+                active.push(subject.clone());
+                last = Some(key.subject);
+            }
+        }
+        active
+    }
+
     pub fn stats(&self) -> Stats {
         Stats {
             entities: self.entities.len(),

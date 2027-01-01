@@ -3,16 +3,18 @@
 //! carries one JSON-RPC message and gets one JSON answer. Nothing is
 //! streamed and no session is kept, so a GET is refused.
 //!
-//! It is behind the same token as everything else.
+//! It is behind the same token as everything else, and a person's own
+//! token gives them the cases they may read and no others.
 
-use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use serde_json::{Value, json};
 
 use crate::api::Api;
+use crate::people::Who;
 use crate::tools;
 
 /// The versions of the protocol spoken, newest first.
@@ -35,7 +37,7 @@ fn error(id: &Value, code: i64, message: &str) -> Value {
 
 /// Answers one JSON-RPC message. None for a notification or a response,
 /// which get no answer.
-pub(crate) async fn dispatch(api: &Api, message: &Value) -> Option<Value> {
+pub(crate) async fn dispatch(api: &Api, who: &Who, message: &Value) -> Option<Value> {
     let Some(object) = message
         .as_object()
         .filter(|m| m.get("jsonrpc") == Some(&json!("2.0")))
@@ -82,7 +84,7 @@ pub(crate) async fn dispatch(api: &Api, message: &Value) -> Option<Value> {
                 return Some(error(id, -32602, "a tool call names the tool"));
             };
             let arguments = params.get("arguments").unwrap_or(&Value::Null);
-            match tools::call(api, name, arguments).await {
+            match tools::call(api, who, name, arguments).await {
                 None => error(id, -32602, &format!("there is no tool {name:?}")),
                 // A tool that could not do what was asked says so in its
                 // result, where the model sees it and can try again.
@@ -112,11 +114,15 @@ pub(crate) async fn dispatch(api: &Api, message: &Value) -> Option<Value> {
 }
 
 /// `POST /mcp`.
-pub(crate) async fn post(State(api): State<Api>, body: Bytes) -> Response {
+pub(crate) async fn post(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    body: Bytes,
+) -> Response {
     let Ok(message) = serde_json::from_slice::<Value>(&body) else {
         return Json(error(&Value::Null, -32700, "the body is not JSON")).into_response();
     };
-    match dispatch(&api, &message).await {
+    match dispatch(&api, &who, &message).await {
         Some(answer) => Json(answer).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     }
