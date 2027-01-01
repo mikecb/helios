@@ -1001,7 +1001,7 @@ The words are closed sets, so that two packs that mean one thing say one word:
   a password), `service`, `interface` (a network interface, by its hardware
   address).
 - **Predicates:** `authenticated_to`, `connected_to`, `spawned`, `assumed`,
-  `read`, `wrote`, `resolved`.
+  `read`, `wrote`, `resolved`, `used`.
 - **Outcomes:** `succeeded`, `failed` (tried, and it did not work), `denied`
   (tried, and something said no), `unknown`.
 
@@ -1010,6 +1010,15 @@ the same stretch are one row with a count, the first time and the last time:
 forty failed logins in a minute are a row that says forty. The row is written
 when its stretch is over, so an edge is there to be asked about a minute or
 two after its events.
+
+**`used` says what was acted by means of.** Its subject did something by way
+of its object: an account and the address it came from, the key it presented,
+the device it was on. That makes the object something the subject carries,
+and two entities that carry a thing few others do share it (DESIGN 7.1;
+README, "The graph"). Say it of the thing an actor holds, and not of what the
+actor did something to: everyone who logs in to a host has not thereby got
+the host in common. The `sshd` pack says it of an account and the address a
+login came from.
 
 **Say the failures.** An attempt that was refused is an edge. An attacker
 fails far more often than it succeeds, and the failures are most of the trail

@@ -725,6 +725,15 @@ every other derivation's, and given again from the log after a crash.
   says the step is approximate, and so may miss an order it cannot show but never
   claims one. A walk is of the entities as resolved (5.3), over the edges in
   memory, and reads half a million at most before it stops and says so.
+- **Shares**, in step 7, are made from interactions and are not a table of their
+  own. A pack says that a subject acted by means of an object with the predicate
+  `used` (an account and the address it came from, a key, a device), and that makes
+  the object an observable the subject carries. Two entities share an observable
+  both used with success, where no more than a bound carry it (five unless asked),
+  and it weighs one over how many others carry it. They are worked out when asked
+  for, from the edges in memory, for one entity or for every pair; nothing is
+  stored. How many carry a thing is how many of Helios's own entities do: an
+  address that is rare here and common in the world looks rare.
 - **Where could this go next**, in step 6, is a search over what is possible and so
   takes no account of order. A step is one of three things: the one before has done
   this and it worked, within ninety days, so it can again; it is an account, a key or

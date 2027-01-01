@@ -77,6 +77,7 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/graph/walk", get(graph_walk))
         .route("/v1/graph/path", get(graph_path))
         .route("/v1/graph/reach", get(graph_reach))
+        .route("/v1/graph/shares", get(graph_shares))
         .route("/v1/graph/meant", get(graph_meant))
         .route("/v1/alerts", get(alerts))
         .route("/v1/cases", get(cases))
@@ -274,6 +275,27 @@ async fn graph_reach(State(api): State<Api>, axum::extract::Query(given): Asked)
         };
         let now = helios_types::now_micros();
         crate::graph::reach(&api.core.graph, &api.core.nomos, &entities, &asked, now)
+    });
+    match answered {
+        Ok(found) => Json(found).into_response(),
+        Err(why) => error(StatusCode::BAD_REQUEST, &why),
+    }
+}
+
+/// `GET /v1/graph/shares?entity=user:deploy`: what an entity shares that
+/// entities rarely share, and with whom (DESIGN 7.1): of the things it
+/// used, those few others used too. A share accuses nobody.
+async fn graph_shares(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+    let may = ["entity", "from", "to", "bound", "limit"];
+    let answered = asked(&given, &may).and_then(|values| {
+        let asked = crate::graph::Sharing {
+            entity: values[0],
+            from: values[1],
+            to: values[2],
+            bound: a_number("bound", values[3])?,
+            limit: a_number("limit", values[4])?,
+        };
+        crate::graph::shares(&api.core.graph, &asked, helios_types::now_micros())
     });
     match answered {
         Ok(found) => Json(found).into_response(),

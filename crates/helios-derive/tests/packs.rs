@@ -314,8 +314,8 @@ fn what_is_kept_across_a_restart_goes_on_where_it_was() {
     second.restore(serde_json::from_str(&kept).unwrap());
     assert_eq!(second.through, Some(41));
     // The two aggregates' groups, the host's rate of failures, and the
-    // two edges the interactions are counting.
-    assert_eq!(second.running().iter().map(|r| r.held()).sum::<usize>(), 5);
+    // three edges the interactions are counting.
+    assert_eq!(second.running().iter().map(|r| r.held()).sum::<usize>(), 6);
     second.take("sshd", &events(3..7), bounds);
 
     let (whole, second) = (finished(&mut whole), finished(&mut second));
