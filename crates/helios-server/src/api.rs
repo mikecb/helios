@@ -79,6 +79,7 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/cases", get(cases))
         .route("/v1/cases/{id}", get(one_case))
         .route("/v1/cases/{id}/dispose", post(dispose))
+        .route("/v1/cases/{id}/refer", post(refer))
         .route("/feeds/v1/{feed}/snapshot", get(feed_snapshot))
         .route("/feeds/v1/{feed}/changes", get(feed_changes))
         .route("/v1/detections/{pack}/{rule}/enable", post(enable))
@@ -1200,6 +1201,56 @@ async fn dispose(State(api): State<Api>, Path(id): Path<i64>, body: Bytes) -> Re
         Ok((case, lines)) => {
             if let Err(e) = api.core.feeds.publish(&lines, now).await {
                 tracing::error!(case = id, "its closing could not be published: {e:#}");
+            }
+            Json(case).into_response()
+        }
+        Err(crate::cases::Refused::Unknown) => {
+            error(StatusCode::NOT_FOUND, &format!("there is no case {id}"))
+        }
+        Err(crate::cases::Refused::Cannot(why)) => error(StatusCode::CONFLICT, &why),
+        Err(crate::cases::Refused::Failed(e)) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Referred {
+    /// Who asks, as they name themselves.
+    by: String,
+    /// What they want to know.
+    #[serde(default)]
+    question: String,
+}
+
+/// `POST /v1/cases/{id}/refer`: somebody asks that Horae be asked about
+/// a case. It is published in the `referrals` feed, and changes nothing
+/// else about the case.
+async fn refer(State(api): State<Api>, Path(id): Path<i64>, body: Bytes) -> Response {
+    let Ok(said) = serde_json::from_slice::<Referred>(&body) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            r#"expected {"by": "who asks", "question": "what they want to know"}"#,
+        );
+    };
+    if said.by.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, "who asks must be said");
+    }
+    let now = helios_types::now_micros();
+    match api
+        .core
+        .cases
+        .refer(id, &said.by, &said.question, now)
+        .await
+    {
+        Ok((case, lines)) => {
+            if let Err(e) = api.core.feeds.publish(&lines, now).await {
+                tracing::error!(case = id, "its referral could not be published: {e:#}");
+                return error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the referral was kept and could not be published; Helios's log says why",
+                );
             }
             Json(case).into_response()
         }

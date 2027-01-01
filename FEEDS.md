@@ -18,10 +18,11 @@ whatever another system wants changed in Helios is asked of a person, in Helios.
 | `events` | Derived event of a derivation that says `publish: true` | Horae, as the things that happened before an anomaly |
 | `series` | Hour of a series: what a dataset received, or what one key of a published rate did | Horae, to see what moved together. Not to detect on |
 | `detections` | Case that is open | Horae, as signals; Nomos, as items beside findings |
+| `referrals` | Case Helios asks about | Horae, as a question to weigh |
+| `usage` | Account, what it did, and what to | Nomos, as what a grant was used for and when last |
 
-DESIGN 13.2 names five more: `referrals`, `usage`, `interactions`, `coverage`
-and `counts`. None is served yet: asking for one is a 404 that names the three
-there are.
+DESIGN 13.2 names three more: `interactions`, `coverage` and `counts`. None is
+served yet: asking for one is a 404 that names the five there are.
 
 ## The endpoints
 
@@ -55,7 +56,7 @@ curl -H "Authorization: Bearer $HELIOS_TOKEN" http://127.0.0.1:8760/feeds/v1/eve
 ```
 
 - **Cursor.** A number, given in order. A reader keeps the last one it processed
-  and asks for what came after. One sequence runs through both feeds, so a
+  and asks for what came after. One sequence runs through every feed, so a
   cursor from one can be given to the other.
 - **Repeatable.** Lines are never rewritten. Asking again from an old cursor
   returns the same lines.
@@ -70,12 +71,16 @@ curl -H "Authorization: Bearer $HELIOS_TOKEN" http://127.0.0.1:8760/feeds/v1/eve
   have is `null`.
 - **Upsert and retire.** A record's newer line replaces its older one. A line
   whose `op` is `retire` says the record is over, and carries it as it last
-  was: a reader that held it lets it go. Only `detections` retires. A retired
-  record stays in the snapshot, as its retire line, for the thirty days below.
-- **The snapshot is thirty days.** Events and hours do not change once they are
-  over, so, as Nomos does for its `inventory-changes`, a record whose newest
-  line is over thirty days old has left the snapshot. The changes keep every
-  line for ever.
+  was: a reader that held it lets it go. `detections` and `referrals` retire.
+  A retired record stays in the snapshot, as its retire line, for the thirty
+  days below.
+- **What is over leaves the snapshot after thirty days.** Events and hours do
+  not change once they are over, so, as Nomos does for its
+  `inventory-changes`, a record of `events` or `series` whose newest line is
+  over thirty days old has left the snapshot, and so has a retire line that
+  old. A record of `detections`, `referrals` or `usage` that has not been
+  retired says what is still so, and stays however old its line is. The
+  changes keep every line for ever.
 - **Version.** `v` is 1. Fields may be added; none is repurposed or removed
   within a version.
 
@@ -180,6 +185,94 @@ was said to be is not published here: `counts` is for that.
 DESIGN 13.2 says one per open alert or case. A case's alerts are its entities,
 so there is one line a case.
 
+## `referrals`
+
+One record for each case Helios asks Horae about (DESIGN 13.3; README,
+"Asking Horae"). A referral points at what Horae already reads in `events`,
+`series` and `detections`; it carries no events.
+
+```json
+{"feed": "referrals", "v": 1, "cursor": "2304", "op": "upsert",
+ "recorded_at": "2026-12-30T03:02:11.004512Z",
+ "effective_at": "2026-12-30T03:02:11.004512Z",
+ "key": {"referral": 3},
+ "record": {"referral": 3, "case": 7, "opened_at": "2026-12-30T03:02:11.004512Z",
+            "asked_by": "helios", "why": "only_conditions", "question": null,
+            "entities": ["host:web-1"], "systems": [],
+            "from": "2026-12-30T00:00:00.000000Z", "to": "2026-12-30T03:00:00.000000Z",
+            "conditions": [{"detection": "sshd/failed_logins_departed",
+                            "title": "A host's failed logins left what is usual",
+                            "severity_id": 3, "severity": "Medium", "signals": 2,
+                            "first": "2026-12-30T00:00:00.000000Z",
+                            "last": "2026-12-30T03:00:00.000000Z"}],
+            "actions": [],
+            "candidates": [{"event": "5b1c9a7e2f0d4c11", "derivation": "deploy/rollout",
+                            "start": "2026-12-29T23:41:07.000000Z"}]}}
+```
+
+| Field | |
+|---|---|
+| `case` | The case, as in `detections` |
+| `asked_by` | `helios`, or whoever asked: a person by the name they gave, or an agent (`agent:triage`) |
+| `why` | `only_conditions`: every signal in the case says a condition and none what anybody did. `asked`: somebody asked |
+| `question` | What whoever asked wants to know, in their words. Null where Helios asked |
+| `entities`, `systems` | As in `detections` |
+| `from`, `to` | The first and the last of the signals its alerts are of |
+| `conditions` | The detections in the case that find a condition: each with its title, severity, how many signals, and the first and last |
+| `actions` | The same for those that find something somebody did. Empty in a case that is `only_conditions` when it was referred; a referral is kept, and says so here, if one joins later |
+| `candidates` | Up to twenty records of `events` that might account for it: those that began from an hour before `from` to `to` and whose key holds the name of one of the entities. By their `uid`, the newest first |
+
+A line is written when a case is referred and whenever what the record says
+changes. A referral is retired when its case is disposed of or becomes part
+of another, and when it is given up: only so many are open at once (twenty
+unless Helios was started with `--most-referrals`), and a new one past that
+takes the place of the oldest. `candidates` is what was published when the
+line was written; it is not revisited until something else in the record
+changes.
+
+**What Helios expects back.** DESIGN 13.3 has Horae publish a `hypotheses`
+feed keyed by `referral`: possibilities, each with a probability and its
+evidence, and the share given to none of them. Horae does not publish it, and
+Helios does not read it. Nothing changes in a case for having been referred.
+
+## `usage`
+
+One record for each account, what it did, and what it did it to: the day it
+last did, and no more (DESIGN 13.2; Nomos 6.8).
+
+```json
+{"feed": "usage", "v": 1, "cursor": "2291", "op": "upsert",
+ "recorded_at": "2026-12-30T02:16:00.412207Z",
+ "effective_at": "2026-12-30T00:00:00.000000Z",
+ "key": {"principal": "user:root", "did": "authenticated_to", "on": "host:bastion-2"},
+ "record": {"principal": "user:root", "did": "authenticated_to", "on": "host:bastion-2",
+            "used": "2026-12-30", "refused": "2026-12-29", "unknown": null}}
+```
+
+| Field | |
+|---|---|
+| `principal` | The account, as `kind:name`: a `user`, a `key` or a `service` |
+| `did` | What it did: an interaction's predicate (packs/README, "Interactions") |
+| `on` | What to, as `kind:name` |
+| `used` | The day it last did and it worked |
+| `refused` | The day it last tried and it failed or was denied. That is not use, and is kept apart |
+| `unknown` | The day it last did with nothing saying how it went |
+
+It is made from the edges of the graph: each edge whose subject is an account
+says that account did that on the day the edge was last seen. A line is
+written when a day moves forward, so at most three a day for each record.
+`effective_at` is the newest of the days.
+
+What it leaves out is on purpose, and is Nomos's rule for usage: no time of
+day, no counts, no address. An edge from an address or to one is not
+published. The accounts are named, which is personal data where they are
+people's; the feed is behind the token like the rest.
+
+What Nomos asks for and this does not have: the permission exercised, in the
+provider's own words (`s3:GetObject`), and the grant it was exercised under.
+Helios has the predicate an interaction was given, out of seven, and does not
+know grants. Matching a principal and what it did to a grant is Nomos's.
+
 ## What to know
 
 - **At least once, published once.** After a crash the log is given again and
@@ -197,5 +290,10 @@ so there is one line a case.
   reads as the convention says a reader does: a snapshot, the changes after its
   cursor, and the two together equal to the later snapshot.
   `crates/helios/tests/cases.rs` reads `detections` through a case's opening
-  and closing. Horae does not yet
-  read them: that is a change to Horae.
+  and closing, a referral through its asking and its end, and `usage` after a
+  login. Horae does not yet read them, and Nomos does not yet read `usage`:
+  each is a change to the other system.
+- **`usage` asks its own record back for every edge.** A line is written from
+  what the record last said, so each edge of an account is one read of
+  `feeds.sqlite`. That is fine for thousands of edges a minute and will need
+  holding in memory past that.

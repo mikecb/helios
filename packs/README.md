@@ -361,6 +361,24 @@ that fires on everything passes the first kind alone, and one that fires on
 nothing the second. A case names its `dataset` where the rule runs on several of
 the pack's, and its `format` where that is not the dataset's.
 
+### A rule that finds a condition
+
+Most rules find something somebody did: a login, a call, a file written. Some
+find that something changed and say nothing of who changed it: a rate that
+left what is usual, a source that went silent. A rule of the second kind says
+so with a tag:
+
+```yaml
+tags:
+  - helios.condition
+```
+
+It matters to what Helios does with a case (DESIGN 13.3). A case in which
+every signal is a condition is one Helios cannot explain by itself, and it
+asks Horae, in the `referrals` feed. A case with one signal that says what
+somebody did is never asked about unless a person asks. So the tag is for a
+rule that really names no actor, and leaving it off is the safe mistake.
+
 ### A rule on what a derivation makes
 
 What a [derivation](#derivations) makes is a dataset, and a rule is written on

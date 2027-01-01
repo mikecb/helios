@@ -452,6 +452,15 @@ fn a_rule_says_what_it_is() {
     assert_eq!(rule.title, "Root login refused");
     assert_eq!(rule.level, helios_detect::Level::High);
     assert_eq!(rule.techniques(), ["T1078", "T1110.001"]);
+    // What it finds is something somebody did, unless it says otherwise.
+    assert!(!rule.is_condition());
+    let condition = parse(&native("s:\n  status: x\ncondition: s").replace(
+        "detection:",
+        "tags:\n  - attack.t1110\n  - Helios.Condition\ndetection:",
+    ))
+    .unwrap()
+    .remove(0);
+    assert!(condition.is_condition());
     assert_eq!(rule.fields(), ["Status", "User"]);
     assert_eq!(rule.references, ["https://example.org/a"]);
     assert_eq!(rule.falsepositives, ["Administrators who forgot"]);

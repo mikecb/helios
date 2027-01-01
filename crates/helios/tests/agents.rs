@@ -1162,7 +1162,10 @@ const ROOT_LOGINS: &str = "sshd/root_login_accepted";
 async fn watching_root(data: &Path, packs: &Path, model: &MockHttpClient) -> Running {
     packs_with_sshd_and_its_rules(packs);
     let mut config = config(data, packs, model);
-    config.alerts = helios_server::cases::Settings { alert_at: 30.0 };
+    config.alerts = helios_server::cases::Settings {
+        alert_at: 30.0,
+        ..Default::default()
+    };
     let server = start(config).await.unwrap();
     let client = Client::new(&server);
     let now = chrono::Utc::now();

@@ -56,6 +56,18 @@ enum CaseCommand {
         #[arg(long, default_value = "")]
         note: String,
     },
+    /// Ask that Horae be asked about a case Helios cannot explain. The
+    /// case is published in the `referrals` feed for Horae to read, and
+    /// is otherwise as it was.
+    Refer {
+        id: i64,
+        /// What you want to know.
+        #[arg(long, default_value = "")]
+        question: String,
+        /// Who asks. Recorded as given: Helios does not yet know people.
+        #[arg(long, env = "USER")]
+        by: String,
+    },
     /// What became of the cases each detection had a part in.
     Detections {
         /// Print it all as JSON.
@@ -95,6 +107,30 @@ fn show(case: &Value) {
     if let Some(by) = case["disposed_by"].as_str() {
         let note = case["note"].as_str().unwrap_or("");
         println!("  said by {}: {}", plain(by), plain(note));
+    }
+    // What Horae was asked of it. Nothing reads an answer yet.
+    for referral in case["referrals"].as_array().into_iter().flatten() {
+        let asked = match referral["why"].as_str() {
+            Some("only_conditions") => "no signal in it says what anybody did".to_string(),
+            _ => match referral["question"].as_str() {
+                Some(question) => format!("asked: {}", plain(question)),
+                None => "asked".to_string(),
+            },
+        };
+        let state = match (
+            referral["state"].as_str(),
+            referral["closed_because"].as_str(),
+        ) {
+            (Some("open"), _) => "no answer is read yet".to_string(),
+            (_, Some("budget")) => "given up for a newer referral".to_string(),
+            (_, Some(because)) => format!("ended: {}", plain(because).replace('_', " ")),
+            _ => "ended".to_string(),
+        };
+        println!(
+            "\nreferred to Horae by {} at {} ({asked}); {state}",
+            plain(text(&referral["by"])),
+            text(&referral["at"]),
+        );
     }
     // What a reader made of it, the newest first. It decides nothing.
     for assessed in case["assessments"].as_array().into_iter().flatten() {
@@ -206,6 +242,17 @@ pub async fn run(args: CaseArgs) -> Result<()> {
                 .post(&format!("/v1/cases/{id}/dispose"), body)
                 .await?;
             println!("{}", headline(&case));
+        }
+        CaseCommand::Refer { id, question, by } => {
+            let body = json!({ "by": by, "question": question });
+            let case = client.post(&format!("/v1/cases/{id}/refer"), body).await?;
+            println!("{}", headline(&case));
+            if let Some(referral) = case["referrals"].get(0) {
+                println!(
+                    "  referral {} is published for Horae to read",
+                    referral["referral"]
+                );
+            }
         }
         CaseCommand::Detections { json } => {
             let found = client.get("/v1/detections").await?;

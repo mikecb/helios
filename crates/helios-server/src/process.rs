@@ -287,6 +287,7 @@ impl Core {
                     for batch in &edges {
                         self.graph.take(batch);
                     }
+                    self.used(&edges).await;
                     self.alert(&signals).await;
                     self.publish(&lines).await;
                     self.stats
@@ -483,6 +484,7 @@ impl Core {
         for batch in &edges {
             self.graph.take(batch);
         }
+        self.used(&edges).await;
         self.alert(&signals).await;
         // While the gate is held, so before what the derivations hold can
         // be written down: what is lost here by a crash is told of again
@@ -604,6 +606,31 @@ impl Core {
             // They are in the table, and are added up from it at the next
             // start.
             Err(e) => tracing::error!("signals could not be added up into alerts: {e:#}"),
+        }
+    }
+
+    /// Publishes what the edges say accounts did, in the `usage` feed.
+    /// Edges given again after a crash say what was said, and change
+    /// nothing.
+    async fn used(&self, edges: &[RecordBatch]) {
+        let mut all = Vec::new();
+        for batch in edges {
+            match crate::feeds::used(batch) {
+                Ok(used) => all.extend(used),
+                Err(e) => {
+                    self.stats.feed_failures.fetch_add(1, Ordering::Relaxed);
+                    tracing::error!("edges could not be read for what accounts did: {e:#}");
+                }
+            }
+        }
+        match self.feeds.usage(&all, now_micros()).await {
+            Ok(written) => {
+                self.stats.feed_lines.fetch_add(written, Ordering::Relaxed);
+            }
+            Err(e) => {
+                self.stats.feed_failures.fetch_add(1, Ordering::Relaxed);
+                tracing::error!("what accounts did could not be published: {e:#}");
+            }
         }
     }
 

@@ -426,6 +426,25 @@ pub fn tools() -> Vec<Tool> {
             input: object(json!({"case": {"type": "integer"}}), &["case"]),
         },
         Tool {
+            name: "refer_case",
+            description: "Asks that Horae be asked about an open case: the system beside \
+                Helios that looks for causes across everything it watches, and not only \
+                what Helios reads. Use it for a case Helios cannot explain from what it \
+                holds: signals that say something changed and none that says who did \
+                what. It publishes the case's entities, its time and your question for \
+                Horae to read; it changes nothing else about the case, and an answer \
+                may never come. One referral a case at a time, and only so many open at \
+                once: the oldest is given up for a new one.",
+            input: object(
+                json!({
+                    "case": {"type": "integer"},
+                    "question": {"type": "string",
+                        "description": "What you could not explain, and what would settle it"},
+                }),
+                &["case", "question"],
+            ),
+        },
+        Tool {
             name: "assess_case",
             description: "Leaves an assessment with an open case, for the person who will \
                 dispose of it: what happened, what is usual for the entities in it, what \
@@ -536,6 +555,7 @@ pub(crate) async fn call_as(
         "list_cases" => list_cases(api, arguments).await,
         "get_case" => get_case(api, arguments).await,
         "assess_case" => assess_case(api, by, arguments).await,
+        "refer_case" => refer_case(api, by, arguments).await,
         "list_proposals" => list_proposals(api, arguments),
         "get_proposal" => get_proposal(api, arguments),
         _ => unreachable!("every tool listed is run here"),
@@ -615,6 +635,9 @@ fn case_for_agents(mut case: Value) -> Value {
         for name in ["summary", "usual", "why"] {
             untrusted(assessment, name);
         }
+    }
+    for referral in case["referrals"].as_array_mut().into_iter().flatten() {
+        untrusted(referral, "question");
     }
     for signal in case["signals"].as_array_mut().into_iter().flatten() {
         for name in ["title", "source", "event"] {
@@ -698,6 +721,29 @@ async fn assess_case(api: &Api, by: &str, arguments: &Arguments) -> Result<Value
     let now = helios_types::now_micros();
     match api.core.cases.assess(case, by, said, now).await {
         Ok(kept) => Ok(kept),
+        Err(crate::cases::Refused::Unknown) => Err(failed(
+            "not_found",
+            format!("there is no case {case}; list_cases gives those there are"),
+        )),
+        Err(crate::cases::Refused::Cannot(why)) => Err(failed("invalid_arguments", why)),
+        Err(crate::cases::Refused::Failed(e)) => Err(not_kept(e)),
+    }
+}
+
+async fn refer_case(api: &Api, by: &str, arguments: &Arguments) -> Result<Value, Failed> {
+    let case = case_number(arguments)?;
+    let question = required(arguments, "question")?;
+    let now = helios_types::now_micros();
+    match api.core.cases.refer(case, by, question, now).await {
+        Ok((shown, lines)) => {
+            if let Err(e) = api.core.feeds.publish(&lines, now).await {
+                return Err(not_kept(e));
+            }
+            Ok(json!({
+                "case": case,
+                "referrals": case_for_agents(shown)["referrals"],
+            }))
+        }
         Err(crate::cases::Refused::Unknown) => Err(failed(
             "not_found",
             format!("there is no case {case}; list_cases gives those there are"),

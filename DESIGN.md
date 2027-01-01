@@ -1704,10 +1704,10 @@ planted attack refuses a proposal; losing a true case does not, and is put
 before the person deciding, because which events were a case's is matched by
 entity and time and is not exact.
 
-Not built of 12.1's rows: a referral to Horae from triage (13.3, next); a
-changed threshold or an exception that ends, from tuning, which narrows a
-rule's condition only; tuning started by a detection that never fires or by
-more alerts than a person can work.
+Triage can refer a case to Horae (13.3), with the question it could not
+answer. Not built of 12.1's rows: a changed threshold or an exception that
+ends, from tuning, which narrows a rule's condition only; tuning started by a
+detection that never fires or by more alerts than a person can work.
 
 Not built: acting for a principal, since there are none; and the proposal
 naming the records it was drawn from, beyond the samples it carries and the
@@ -1794,6 +1794,22 @@ that have a part, and the worst severity; retired when the case is disposed of
 or becomes part of another. A case's alerts are its entities, so alerts have no
 lines of their own. This is the first feed in which a record ends, so the lines
 gained `retire`.
+
+`referrals` (step 5) is one line a case Helios asks about: see 13.3. `usage`
+(step 5) is one line for each account, what it did and what to, with the day
+it last did, the day it was last refused and the day it last did with nothing
+saying how it went. It is made from the edges: an edge whose subject is a
+`user`, a `key` or a `service` says that account did that. The table above
+says per principal and grant. Helios does not know grants, and what it knows
+of what was done is an interaction's predicate and not the provider's name
+for a permission, so matching usage to a grant, and to the permissions the
+grant allows, is left to Nomos, which has both. Nomos's rule for usage is
+kept: the day and no finer, no counts, no addresses.
+
+With feeds whose records say what is still so, the thirty-day snapshot was
+wrong for them: a case open for thirty-one days and unchanged had left the
+snapshot of `detections` while still open. A record of `detections`,
+`referrals` or `usage` now stays in the snapshot until it is retired.
 
 ### 13.3 Cases and Horae's groups
 
@@ -1903,6 +1919,30 @@ The rule will sometimes be wrong, most likely by explaining away the opening of 
 attack that so far shows only as conditions. An explained case therefore still
 counts toward its entities' accumulated signals (9.5), and how often one later
 reopened is reported.
+
+*Built in step 5: the asking.* A rule declares that it finds a condition
+with the tag `helios.condition`; the baseline for an unusual hour is one; any
+detection that does not say is taken to find what somebody did, which is the
+safe way to be wrong, since such a case is never referred by itself and could
+never be explained away. A case whose every detection finds a condition is
+referred when it opens. A person refers any open case (`helios case refer`),
+and so does the triage agent (`refer_case`), each with a question. The
+referral carries the case's entities and systems, the time its signals span,
+its conditions, what in it says somebody did something, and as candidates
+the published events that began from an hour before to the end of that time
+and whose key holds the name of one of the entities. The budget is twenty
+open at once unless set; since no answer is read, the oldest is the oldest
+unanswered, and is given up for a new one. A case referred once is not
+referred again by itself.
+
+Not built: the other three things that would be referred (a departure
+nothing accounts for, several cases at once on entities that share nothing,
+signals gathering under the line for days); and everything after the asking.
+Horae does not read `referrals` or publish `hypotheses`, so Helios reads no
+answer, marks nothing explained, and links no group. A referred case stays in
+the queue, which is what this section says of one that is never answered.
+The shape of `hypotheses` is Horae's to set when it is built; FEEDS.md says
+what Helios expects of it.
 
 ### 13.4 Response
 
@@ -2139,7 +2179,10 @@ Licence: MIT, as the siblings.
    alerts, alerts that join cases, dispositions, and the `detections` feed (9.5,
    13.2); the triage agent, which leaves an assessment with a case, and the
    tuning agent, which proposes a rule narrowed and is answered by what that
-   would take away (12.4). Next: referrals to Horae and the `usage` feed.*
+   would take away (12.4); referrals to Horae, for a case made only of
+   conditions and for any a person or the triage agent asks about (13.3); and
+   the `usage` feed (13.2). Horae and Nomos do not read them yet, and Helios
+   reads no answer to a referral.*
 6. **Graph patterns.** Rego, path questions, the anti-join with Nomos. Outcomes on
    edges, exploration and decoy patterns, where a case could go next. Requests for
    containment.
@@ -2259,6 +2302,9 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | What a disposition spends | What happened to the case's entities before it, by the event's time: the time a signal was found changes when the log is replayed (9.5) | 2026-12-31 |
 | What triage may do | Leave an assessment with an open case. It proposes a disposition and a person disposes: the agent that reads what an adversary wrote has no tool that closes what the adversary is in (12.4) | 2027-01-01 |
 | What a narrowed rule is judged by | Helios runs it beside the rule it would replace and says what that one finds and it would not, and which true cases that touches. The proposer's account of it is not evidence. A lost planted attack refuses; a lost true case is shown to whoever decides (12.4) | 2027-01-01 |
+| How a detection says it finds a condition | The Sigma tag `helios.condition`. One that does not say finds what somebody did: such a case is never referred by itself, and could never be explained away (13.3) | 2027-01-01 |
+| What `usage` says | What an account did to what, by the day, from the edges. Not the permission or the grant: Nomos has those and Helios does not (13.2) | 2027-01-01 |
+| What stays in a snapshot | A record that says what is still so (`detections`, `referrals`, `usage`) until it is retired. What is over leaves after thirty days (13.2) | 2027-01-01 |
 | When a detection's cases are read for tuning | Three or more disposed of since they were last read, four in five benign or expected. Counted from the last reading, so that a run that found nothing to narrow is not repeated over the same cases (12.4) | 2027-01-01 |
 | What is published in `events` | What a derivation says to, with `publish: true`. Lines are written as events are made and a repeated or earlier telling is not written, so at-least-once tellings are published once (13.2) | 2026-12-31 |
 | What `series` is of | Each dataset by the hour, by time of receipt, and each key of a published rate. Not each sender: those are too many (13.2) | 2026-12-31 |

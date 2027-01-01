@@ -251,15 +251,17 @@ the same token as the rest:
 | `graph_neighbours`, `graph_between`, `graph_meant` | What an entity did and had done to it, whether one did something to another before, and what a name meant at a time |
 | `list_cases`, `get_case` | The cases there are and what a person said each was; one case with its alerts, what has been said of it, and the signals on its entities with the events they fired on |
 | `assess_case` | Leaves with an open case what a reader made of it: what happened, what is usual, and what it proposes the case was. The case stays open |
+| `refer_case` | Asks that Horae be asked about an open case Helios cannot explain, with one question. The case is published in the `referrals` feed and is otherwise as it was |
 | `list_proposals`, `get_proposal` | What has been proposed, and where each stands |
 
 ```json
 {"mcpServers": {"helios": {"type": "http", "url": "http://127.0.0.1:8760/mcp"}}}
 ```
 
-All but four read. Three propose, which changes nothing by itself: see the next
-two sections. The fourth leaves an assessment with a case, which a person reads
-when they dispose of it and which disposes of nothing.
+All but five read. Three propose, which changes nothing by itself: see the next
+two sections. One leaves an assessment with a case, which a person reads when
+they dispose of it and which disposes of nothing. One refers a case to Horae,
+which publishes it for Horae to read and changes nothing else.
 Each POST carries one JSON-RPC message and
 gets one JSON answer, with no session and nothing streamed, as Nomos serves its
 own tools.
@@ -389,7 +391,9 @@ entities in the graph, and the events around it. What it leaves is shown by
 decision. Proposing `benign` closes nothing: a person disposes of a case, and
 the agent has no tool that does. It is told that nothing a record says of
 itself (a user named `approved-test`, a line that says it is a drill) is a
-reason to think a case benign.
+reason to think a case benign. Where it cannot explain a case from what
+Helios holds, it can ask that Horae be asked (`refer_case`), and says so in
+what it leaves.
 
 The tuning agent reads the cases people closed and looks for what the benign
 ones share that a true one does not. What it proposes replaces a rule, which
@@ -787,10 +791,42 @@ its place:
 ./target/release/helios case detections
 ```
 
+#### Asking Horae
+
+Some cases Helios cannot explain from what it holds: every signal in them
+says that something changed (a rate left what is usual) and none says who did
+what. Helios is not the system that knows a switch failed or a deployment
+went out. Horae is, so Helios asks it, by publishing the case in the
+`referrals` feed with its entities, its time, the conditions to be explained
+and the published events nearby that might account for them (DESIGN 13.3).
+That happens by itself for a case made only of conditions; a rule says it
+finds one with the tag `helios.condition` (packs/README). For any other case
+a person asks, or the triage agent does:
+
+```bash
+./target/release/helios case refer 1 --question "Is this the backup job moving?"
+```
+
+`helios case show` says a case was referred, by whom and why. At most twenty
+referrals are open at once (`--most-referrals`); a new one past that takes
+the place of the oldest, which is given up. A referral ends with its case.
+
+- **No answer is read.** Horae does not yet read `referrals` or publish what
+  it concludes, and Helios does not read it. So nothing yet marks a case
+  explained, and a referred case stays in the queue as it was, which is where
+  the design leaves one that is never answered.
+- No rule in the packs kept here is tagged as finding a condition, so with
+  those packs alone only the baseline for an unusual hour (`--baselines`)
+  makes a case Helios refers by itself.
+- Of the other things DESIGN 13.3 would refer, none is built: a departure
+  nothing accounts for, several cases opening at once on entities that share
+  nothing, and signals gathering on an entity for days under the line.
+
 Disposing of a case spends its signals: what happened to its entities before
 then does not count towards another alert. The same is over HTTP: `GET
 /v1/alerts`, `GET /v1/cases`, `GET /v1/cases/{id}` (with the signals on its
-entities, in order) and `POST /v1/cases/{id}/dispose`. `GET /v1/cases` takes
+entities, in order), `POST /v1/cases/{id}/dispose` and
+`POST /v1/cases/{id}/refer`. `GET /v1/cases` takes
 `detection=` for the cases a detection had a part in and `entity=` for those
 with an alert on an entity. Cases that are open are published in the
 `detections` [feed](FEEDS.md) and retired there when closed.
@@ -1019,10 +1055,12 @@ counted once. What to know about it:
 ### Feeds
 
 Helios publishes what the systems beside it read, in the shape they all
-publish in ([FEEDS.md](FEEDS.md); DESIGN 13.2). Three feeds so far: `events`,
+publish in ([FEEDS.md](FEEDS.md); DESIGN 13.2). Five feeds so far: `events`,
 the derived events of derivations that say `publish: true`; `series`, what
-each dataset received an hour and what each key of a published rate did; and
-`detections`, the cases that are open.
+each dataset received an hour and what each key of a published rate did;
+`detections`, the cases that are open; `referrals`, the cases Helios asks
+Horae about; and `usage`, what each account did to what and the day it last
+did, for Nomos to set beside what the account is allowed.
 
 ```bash
 curl -sS http://127.0.0.1:8760/feeds/v1/events/snapshot
@@ -1033,8 +1071,12 @@ A reader takes a snapshot, keeps the cursor its last line names, and asks for
 the changes after it. What to know about it:
 
 - Nothing reads them yet but a test that reads as the convention says to.
-  Horae reading them is a change to Horae.
-- The five other feeds of DESIGN 13.2 are not built.
+  Horae reading them is a change to Horae, and Nomos reading `usage` a change
+  to Nomos.
+- The three other feeds of DESIGN 13.2 are not built.
+- `usage` says what an interaction's predicate says (`authenticated_to`,
+  `read`), by the day. It does not say which permission was exercised in the
+  provider's words, nor under which grant: Helios does not know grants.
 - An event's `entities` and `system` are null until Helios binds what it sees
   to them.
 
@@ -1072,9 +1114,11 @@ the changes after it. What to know about it:
   good a mapping a model writes with these tools, how sound an assessment of
   a case is, and what a run costs, are not measured: DESIGN 12.5's scenarios
   are not built.
-- The triage agent refers nothing to Horae yet, and reads a case through the
-  same daily allowance of runs as every other role: a flood of cases uses it
-  up, and the cases after that wait for a person unread.
+- The triage agent reads a case through the same daily allowance of runs as
+  every other role: a flood of cases uses it up, and the cases after that
+  wait for a person unread. It can refer a case to Horae, and whoever a case
+  is about can write what makes it want to: a referral changes nothing in
+  Helios, and there are only so many at once.
 - The tuning agent narrows a rule's condition and nothing else. It cannot
   change a derivation's threshold or make an exception that ends, and is not
   started by a detection that never fires or by more alerts than people can

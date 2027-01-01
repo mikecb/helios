@@ -285,6 +285,15 @@ pub async fn start(config: Config) -> Result<Running> {
         flush_bytes: config.flush_bytes,
         flush_now: Notify::new(),
     });
+    // Which detections find conditions is the detections' to say, as they
+    // are when asked.
+    core.cases.conditions_are({
+        let core = Arc::downgrade(&core);
+        move |detection| {
+            core.upgrade()
+                .is_some_and(|core| core.detections.condition(detection))
+        }
+    });
     // The graph is what the table of edges says, read before the log is
     // given again: what the log adds is added as it is stored.
     let edges = core
