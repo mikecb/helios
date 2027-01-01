@@ -1842,6 +1842,8 @@ async fn an_agent_asks_through_the_model_context_protocol() {
             "refer_case",
             "graph_reach",
             "graph_shares",
+            "graph_profile",
+            "graph_resembles",
             "assess_case",
             "list_proposals",
             "get_proposal",

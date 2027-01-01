@@ -78,6 +78,8 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/graph/path", get(graph_path))
         .route("/v1/graph/reach", get(graph_reach))
         .route("/v1/graph/shares", get(graph_shares))
+        .route("/v1/graph/profile", get(graph_profile))
+        .route("/v1/graph/resembles", get(graph_resembles))
         .route("/v1/graph/meant", get(graph_meant))
         .route("/v1/alerts", get(alerts))
         .route("/v1/cases", get(cases))
@@ -296,6 +298,43 @@ async fn graph_shares(State(api): State<Api>, axum::extract::Query(given): Asked
             limit: a_number("limit", values[4])?,
         };
         crate::graph::shares(&api.core.graph, &asked, helios_types::now_micros())
+    });
+    match answered {
+        Ok(found) => Json(found).into_response(),
+        Err(why) => error(StatusCode::BAD_REQUEST, &why),
+    }
+}
+
+/// `GET /v1/graph/profile?entity=user:deploy`: what an entity did over a
+/// time, summed up (DESIGN 7.2).
+async fn graph_profile(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+    let answered = asked(&given, &["entity", "from", "to"]).and_then(|values| {
+        let asked = crate::graph::Acting {
+            entity: values[0],
+            from: values[1],
+            to: values[2],
+            limit: None,
+        };
+        crate::graph::profile(&api.core.graph, &asked, helios_types::now_micros())
+    });
+    match answered {
+        Ok(found) => Json(found).into_response(),
+        Err(why) => error(StatusCode::BAD_REQUEST, &why),
+    }
+}
+
+/// `GET /v1/graph/resembles?entity=user:deploy`: who an entity acts like
+/// beyond what its peers do, and who it takes turns with (DESIGN 7.1). A
+/// resemblance accuses nobody.
+async fn graph_resembles(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+    let answered = asked(&given, &["entity", "from", "to", "limit"]).and_then(|values| {
+        let asked = crate::graph::Acting {
+            entity: values[0],
+            from: values[1],
+            to: values[2],
+            limit: a_number("limit", values[3])?,
+        };
+        crate::graph::resembles(&api.core.graph, &asked, helios_types::now_micros())
     });
     match answered {
         Ok(found) => Json(found).into_response(),

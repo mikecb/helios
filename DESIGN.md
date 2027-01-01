@@ -754,6 +754,22 @@ pace between its actions, and, where a source supplies them, features of the con
 it sends (14). Profiles are derived, rolled up as edge summaries are, and kept for
 years. They are what peer baselines (9.3) and *resembles* are computed from.
 
+*As built (step 7).* A profile is worked out when asked for, from the edges in
+memory, and is not kept: what an entity did as a subject, counted by hour of the day
+(UTC), by day, by what it did to what kind of thing and how it went. It is as old as
+the edges are, and since those are widened to a day past ninety days, so is the hour
+lost. Pace between actions, and features of content, are not in it.
+
+*Resembles* is two measures over profiles. **Alike**: the mean of the cosines of two
+entities' hours and of their mixes, which must be three spreads beyond what is usual
+among the peers of each of the two, peers being the others of the kind that did
+twenty things or more, and ten of them at least. Requiring it of both keeps one
+entity whose peers are all unlike it from resembling whoever is nearest. **Takes
+turns**: the two's days correlate at minus a half or below, and a day of the two
+together varies no more than half as much as a day of the steadier one. Neither is
+stored; both are worked out for one entity when asked and for every pair when rings
+are found. The thresholds are unmeasured.
+
 ### 7.3 Rings
 
 A ring is a set of entities bound together by *shares* and *resembles* more tightly
