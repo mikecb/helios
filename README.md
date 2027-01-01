@@ -38,7 +38,12 @@ what its names meant when it happened. A signal lands on the entities its event
 names; what the signals on an entity add up to opens an alert, alerts whose
 entities are tied join one case, and a person says what the case was. A walk
 follows edges in the order they happened, and a pack's patterns, in Rego, say
-what to make of an edge and the graph around it.
+what to make of an edge and the graph around it. Helios says what two accounts
+share, how each acts and who acts like it, and finds rings of accounts tied by
+those; signals on a ring's members add up on the ring, and a pattern can be
+asked by the clock, of every account or every ring, over months. Where Helios
+is told who people are, a case about somebody is read by those it is assigned
+to and never by whoever it names.
 
 ```bash
 cargo build --release
