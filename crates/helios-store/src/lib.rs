@@ -386,6 +386,30 @@ impl Store {
         self.remote.is_some()
     }
 
+    /// The rows of one of a table's data files that a node with this share
+    /// of the deciding is to read, in the columns this node has the table
+    /// in: those the node that took them marked for it, and those not
+    /// marked, or marked by a node that runs other derivations than
+    /// those `digest` is of.
+    pub async fn rows_wanted(
+        &self,
+        table: &str,
+        file: &str,
+        share: helios_types::Share,
+        digest: u64,
+    ) -> Result<Vec<RecordBatch>> {
+        let (held, schema) = self.held_table(table)?;
+        let bytes = held
+            .file_io()
+            .new_input(file)?
+            .read()
+            .await
+            .with_context(|| format!("reading {file}"))?;
+        tokio::task::spawn_blocking(move || compact::read_wanted(bytes, &schema, share, digest))
+            .await?
+            .with_context(|| format!("reading {file}"))
+    }
+
     /// Says whether this node decides on the rows it takes, for its
     /// commits to say from now on. A node that follows what this one
     /// commits goes by it.

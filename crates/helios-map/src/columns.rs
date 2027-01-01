@@ -56,6 +56,8 @@ impl Columns {
     /// knows of the record that the record does not say: when it was received
     /// (`logged_time`), from whom (`log_source`), how it was read
     /// (`log_format`), and anything that went wrong on the way (`debug`).
+    /// And in Helios's own object, which of the nodes that share the
+    /// deciding want the event (`wanted_by`), empty where none do.
     pub fn base(schema: &Schema) -> Columns {
         let mut columns = Columns::default();
         for path in [
@@ -65,6 +67,7 @@ impl Columns {
             &["category_uid"],
             &["class_name"],
             &["class_uid"],
+            &[helios_ocsf::EXTENSION, "wanted_by"],
             &["metadata", "debug"],
             &["metadata", "log_format"],
             &["metadata", "log_source"],

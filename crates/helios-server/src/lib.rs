@@ -473,6 +473,14 @@ pub async fn start(mut config: Config) -> Result<Running> {
         leads,
         share,
         said: said::Said::default(),
+        parts: std::sync::atomic::AtomicU32::new(match decides {
+            true => share.of(),
+            false => 1,
+        }),
+        leader: std::sync::atomic::AtomicU32::new(match leads {
+            true => share.which(),
+            false => 0,
+        }),
         followed: follow::Followed::open(&config.data_dir)?,
         follow_slack: config.follow_slack.as_micros() as i64,
         others: std::sync::atomic::AtomicBool::new(false),

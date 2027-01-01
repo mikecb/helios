@@ -375,13 +375,30 @@ fn nodes_that_share_the_groups_make_together_what_one_node_makes() {
     of_whole.extend(whole.close(sooner, bounds));
     of_whole.extend(whole.close(i64::MAX, bounds));
 
-    let mut nodes: Vec<Engine> = (1..=3)
-        .map(|which| {
-            let mut engine = Engine::new(compiled.clone());
-            engine.sharing(format!("{which}/3").parse().unwrap(), which == 1);
-            engine
-        })
-        .collect();
+    // A batch big enough is taken by its derivations on several threads,
+    // and what is made is the same, in the same order.
+    let mut threaded = Engine::new(compiled.clone());
+    threaded.threads_from(1);
+    let mut of_threaded = threaded.take("sshd", &events, bounds);
+    of_threaded.extend(threaded.close(sooner, bounds));
+    of_threaded.extend(threaded.close(i64::MAX, bounds));
+    // And so is what each holds, copied on several threads or on one.
+    let mut again = Engine::new(compiled.clone());
+    again.take("sshd", &events, bounds);
+    let mut again_threaded = Engine::new(compiled.clone());
+    again_threaded.threads_from(1);
+    again_threaded.take("sshd", &events, bounds);
+    assert!(again.running().iter().map(|r| r.held()).sum::<usize>() > 100);
+    assert_eq!(
+        serde_json::to_value(again.keep()).unwrap(),
+        serde_json::to_value(again_threaded.keep()).unwrap()
+    );
+    assert_eq!(of_whole.len(), of_threaded.len());
+    for (one, other) in of_whole.iter().zip(&of_threaded) {
+        assert_eq!(one.dataset, other.dataset);
+        assert_eq!(one.batch, other.batch, "{}", one.dataset);
+    }
+
     // What each made goes to the others, as they would read it from its
     // table, until nothing more comes of that.
     fn pass(nodes: &mut [Engine], mut made: Vec<Vec<Made>>, all: &mut [Vec<Made>]) {
@@ -404,19 +421,77 @@ fn nodes_that_share_the_groups_make_together_what_one_node_makes() {
             made = next;
         }
     }
-    let mut of_nodes: Vec<Vec<Made>> = nodes.iter().map(|_| Vec::new()).collect();
-    let taken = nodes
-        .iter_mut()
-        .map(|node| node.take("sshd", &events, bounds))
+    let shares: Vec<helios_types::Share> = (1..=3)
+        .map(|which| format!("{which}/3").parse().unwrap())
         .collect();
-    pass(&mut nodes, taken, &mut of_nodes);
-    for clock in [sooner, i64::MAX] {
-        let closed = nodes
-            .iter_mut()
-            .map(|node| node.close(clock, bounds))
+    // Three nodes, each given the events `given` says it is: all of them,
+    // or only those marked as wanted by its share.
+    let together = |given: &dyn Fn(usize) -> arrow::array::RecordBatch| {
+        let mut nodes: Vec<Engine> = shares
+            .iter()
+            .enumerate()
+            .map(|(at, share)| {
+                let mut engine = Engine::new(compiled.clone());
+                engine.sharing(*share, at == 0);
+                engine
+            })
             .collect();
-        pass(&mut nodes, closed, &mut of_nodes);
+        let mut of_nodes: Vec<Vec<Made>> = nodes.iter().map(|_| Vec::new()).collect();
+        let taken = nodes
+            .iter_mut()
+            .enumerate()
+            .map(|(at, node)| node.take("sshd", &given(at), bounds))
+            .collect();
+        pass(&mut nodes, taken, &mut of_nodes);
+        for clock in [sooner, i64::MAX] {
+            let closed = nodes
+                .iter_mut()
+                .map(|node| node.close(clock, bounds))
+                .collect();
+            pass(&mut nodes, closed, &mut of_nodes);
+        }
+        (nodes, of_nodes)
+    };
+    let (nodes, of_nodes) = together(&|_| events.clone());
+    // The node that took the events says which nodes want each, and a
+    // node given only those it is said to want makes what it made of all.
+    let marks = whole
+        .router()
+        .wanted_by("sshd", &events, 3, Some(shares[0]));
+    assert_eq!(marks.len(), events.num_rows());
+    let digest = whole.router().digest();
+    let wanted = |at: usize| {
+        let rows: Vec<u32> = (0..events.num_rows() as u32)
+            .filter(|row| shares[at].wants(Some(marks[*row as usize]), digest))
+            .collect();
+        let rows = arrow::array::UInt32Array::from(rows);
+        arrow::compute::take_record_batch(&events, &rows).unwrap()
+    };
+    let (read, of_marked) = together(&wanted);
+    drop(read);
+    let given: Vec<usize> = (0..3).map(|at| wanted(at).num_rows()).collect();
+    // The leading node is given all of these, which a published rate
+    // counts whole. The others are given fewer than all and still more
+    // than a third: an event is counted under its account, under its
+    // address and under both.
+    assert_eq!(given[0], events.num_rows(), "{given:?}");
+    for given in &given[1..] {
+        assert!(*given < events.num_rows(), "{given}");
+        assert!(*given > events.num_rows() / 3, "{given}");
     }
+    // Said of no leader, a published rate is anybody's.
+    let anybodys = whole.router().wanted_by("sshd", &events, 3, None);
+    assert!(
+        anybodys
+            .iter()
+            .all(|mark| shares[2].wants(Some(*mark), digest))
+    );
+    // And to a node that runs other derivations a mark says nothing.
+    assert!(
+        marks
+            .iter()
+            .all(|mark| shares[2].wants(Some(*mark), digest ^ 1))
+    );
 
     let mut datasets: Vec<&str> = of_whole.iter().map(|m| m.dataset.as_str()).collect();
     datasets.sort();
@@ -441,9 +516,11 @@ fn nodes_that_share_the_groups_make_together_what_one_node_makes() {
     };
     for dataset in &datasets {
         let one = sorted(&of_whole.iter().collect::<Vec<_>>(), dataset);
-        let together = sorted(&of_nodes.iter().flatten().collect::<Vec<_>>(), dataset);
-        assert_eq!(one.len(), together.len(), "{dataset}");
-        assert_eq!(one, together, "{dataset}");
+        for of_nodes in [&of_nodes, &of_marked] {
+            let together = sorted(&of_nodes.iter().flatten().collect::<Vec<_>>(), dataset);
+            assert_eq!(one.len(), together.len(), "{dataset}");
+            assert_eq!(one, together, "{dataset}");
+        }
         assert!(!one.is_empty(), "{dataset}");
     }
     // And it was shared: more than one of them made the bursts, each made

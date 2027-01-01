@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use arrow::array::RecordBatch;
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use helios_ingest::Segment;
 use helios_map::{Mapper, STACK_BYTES};
 use helios_parse::{Parsed, parse};
@@ -56,6 +56,9 @@ pub struct ServerStats {
     /// on, the rows they brought, and what of them could not be read.
     pub followed_commits: AtomicU64,
     pub followed_rows: AtomicU64,
+    /// Of those, the rows this node read: all of a file it decides the
+    /// rules over, and otherwise those marked as wanted by its share.
+    pub followed_rows_read: AtomicU64,
     pub follow_failures: AtomicU64,
     /// Hours of tables whose small files were merged, the files read and
     /// written, and their sizes.
@@ -148,6 +151,13 @@ pub struct Core {
     pub share: helios_types::Share,
     /// What was last said or heard of what is on.
     pub said: crate::said::Said,
+    /// In how many parts the deciding is shared, as this node knows it:
+    /// by its own share if it has one, and otherwise as the leading node
+    /// says. One, where it is not shared or this node has not heard.
+    pub parts: std::sync::atomic::AtomicU32,
+    /// Which of those parts the leading node has, the first being 1, and
+    /// 0 while that is not known.
+    pub leader: std::sync::atomic::AtomicU32,
     /// How far each table has been followed for what others commit.
     pub followed: crate::follow::Followed,
     /// How long after it happened another node's event may reach this
@@ -519,9 +529,20 @@ impl Core {
                 })
                 .collect();
             // Read several at a time: most of the wait is for the storage.
+            // Of a file this node does not decide the rules over, only the
+            // rows the node that took them marked for its share.
+            let digest = derive.router().digest();
             let mut reading = Vec::with_capacity(wanted.len());
-            for (file, _) in &wanted {
-                reading.push(self.store.rows_of(&told.table, &file.file));
+            for (file, judge) in &wanted {
+                let only_wanted =
+                    matches!(what, Theirs::Events(..)) && !judge && !self.share.is_whole();
+                reading.push(match only_wanted {
+                    true => self
+                        .store
+                        .rows_wanted(&told.table, &file.file, self.share, digest)
+                        .boxed(),
+                    false => self.store.rows_of(&told.table, &file.file).boxed(),
+                });
             }
             let rows: Vec<_> = futures::stream::iter(reading)
                 .buffered(FOLLOWED_AT_ONCE)
@@ -534,6 +555,10 @@ impl Core {
                         self.stats
                             .followed_rows
                             .fetch_add(file.rows, Ordering::Relaxed);
+                        let read: usize = rows.iter().map(RecordBatch::num_rows).sum();
+                        self.stats
+                            .followed_rows_read
+                            .fetch_add(read as u64, Ordering::Relaxed);
                         match what {
                             Theirs::Events(at, _) => theirs
                                 .entry(at)
@@ -563,6 +588,14 @@ impl Core {
             self.stats.followed_commits.fetch_add(1, Ordering::Relaxed);
         }
         let leads = self.leads;
+        // Where the deciding is shared, each event this node takes says
+        // which of the nodes want it, so that the others need not read it.
+        let parts = self.parts.load(Ordering::Relaxed);
+        let leader = self.leader.load(Ordering::Relaxed);
+        let leader: Option<helios_types::Share> = (leader > 0)
+            .then(|| format!("{leader}/{parts}").parse().ok())
+            .flatten();
+        let router = (parts > 1).then(|| derive.router());
 
         let (mut batches, errors, heard, mut found, lines) = tokio::task::spawn_blocking(move || -> Result<_> {
             let parsed = parse_all(&routes, records);
@@ -609,7 +642,7 @@ impl Core {
                 let mine = if rows.is_empty() {
                     Vec::new()
                 } else {
-                    map_all(target, &rows, bounds)
+                    map_all(target, &rows, bounds, router.as_deref().map(|router| (router, parts, leader)))
                         .with_context(|| format!("mapping the dataset {}", target.dataset))?
                 };
                 // Decided on alike: the events this node made and those
@@ -1610,10 +1643,39 @@ struct Found {
     derived: u64,
 }
 
+/// Writes on each event which of the nodes that share the deciding want
+/// it. A batch with no place for that is left as it is.
+fn marked(batch: RecordBatch, marks: Vec<i64>) -> RecordBatch {
+    use arrow::array::{Array, ArrayRef, Int64Array, StructArray};
+    let (object, attribute) = helios_types::WANTED_BY;
+    let Ok(at) = batch.schema().index_of(object) else {
+        return batch;
+    };
+    let Some(old) = batch.column(at).as_any().downcast_ref::<StructArray>() else {
+        return batch;
+    };
+    let Some(within) = old.fields().iter().position(|f| f.name() == attribute) else {
+        return batch;
+    };
+    if old.column(within).data_type() != &arrow::datatypes::DataType::Int64 {
+        return batch;
+    }
+    let mut attributes: Vec<ArrayRef> = old.columns().to_vec();
+    attributes[within] = Arc::new(Int64Array::from(marks));
+    // The object is there on every event now, whatever else of it is.
+    let Ok(object) = StructArray::try_new(old.fields().clone(), attributes, None) else {
+        return batch;
+    };
+    let mut columns = batch.columns().to_vec();
+    columns[at] = Arc::new(object);
+    RecordBatch::try_new(batch.schema(), columns).unwrap_or(batch)
+}
+
 fn map_all(
     target: &Target,
     rows: &[(Record, Parsed)],
     bounds: TimeBounds,
+    router: Option<(&helios_derive::Router, u32, Option<helios_types::Share>)>,
 ) -> Result<Vec<RecordBatch>> {
     let one = |part: &[(Record, Parsed)]| -> Result<RecordBatch> {
         let mut mapper = Mapper::new(&target.mapping, &target.columns, bounds);
@@ -1632,7 +1694,14 @@ fn map_all(
         counts.with_notes.fetch_add(noted, Ordering::Relaxed);
         counts.unplaced.fetch_add(unplaced, Ordering::Relaxed);
         let fields = mapper.fields().clone();
-        conform(&fields, &mapper.finish(), &target.schema)
+        let batch = conform(&fields, &mapper.finish(), &target.schema)?;
+        Ok(match router {
+            Some((router, parts, leader)) => {
+                let marks = router.wanted_by(&target.dataset, &batch, parts, leader);
+                marked(batch, marks)
+            }
+            None => batch,
+        })
     };
     let chunk = rows.len().div_ceil(threads_for(rows.len()));
     std::thread::scope(|scope| {

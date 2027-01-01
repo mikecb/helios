@@ -563,6 +563,18 @@ impl Derivation {
         rows: Vec<u32>,
         share: helios_types::Share,
     ) -> Vec<u32> {
+        let hashes = self.hashes(input, batch, &rows);
+        rows.into_iter()
+            .zip(hashes)
+            .filter(|(_, hash)| hash.is_none_or(|hash| share.holds(hash)))
+            .map(|(row, _)| row)
+            .collect()
+    }
+
+    /// For each of some rows, the hash of the key its group is held
+    /// under: what says which node holds it, where nodes share the
+    /// deciding. Nothing for a row with no key.
+    fn hashes(&self, input: &Input, batch: &RecordBatch, rows: &[u32]) -> Vec<Option<u64>> {
         let of_records: Vec<&str> = input
             .key
             .iter()
@@ -572,36 +584,98 @@ impl Derivation {
             })
             .collect();
         let mut from_records =
-            read::of_records(batch, &input.raw_column, &of_records, &rows).into_iter();
+            read::of_records(batch, &input.raw_column, &of_records, rows).into_iter();
         let key: Vec<Vec<Option<String>>> = input
             .key
             .iter()
             .map(|spot| match spot {
-                Spot::Column(path) => read::texts(batch, path, &rows),
+                Spot::Column(path) => read::texts(batch, path, rows),
                 Spot::Record(_) => from_records.next().unwrap_or_default(),
                 Spot::Rules => vec![None; rows.len()],
             })
             .collect();
-        let mut mine = Vec::with_capacity(rows.len() / share.of() as usize + 1);
-        for (at, row) in rows.iter().enumerate() {
-            let parts = key.iter().map(|part| part[at].as_deref());
-            let named = match &self.definition.edge {
-                None => parts
-                    .map(|part| part.map(str::to_string))
-                    .collect::<Option<Vec<_>>>(),
-                Some(edge) => self.ends(edge, parts),
-            };
-            let held = match named {
-                Some(named) => {
-                    share.holds(helios_types::Share::hash(named.iter().map(String::as_str)))
-                }
-                None => true,
-            };
-            if held {
-                mine.push(*row);
+        (0..rows.len())
+            .map(|at| {
+                let parts = key.iter().map(|part| part[at].as_deref());
+                let named = match &self.definition.edge {
+                    None => parts
+                        .map(|part| part.map(str::to_string))
+                        .collect::<Option<Vec<_>>>(),
+                    Some(edge) => self.ends(edge, parts),
+                };
+                named.map(|named| helios_types::Share::hash(named.iter().map(String::as_str)))
+            })
+            .collect()
+    }
+
+    /// Adds to `wanted`, for each row of a batch of events as mapped, the
+    /// parts of the deciding that hold a group of this derivation the row
+    /// would be counted in, a bit each (`helios_types::Share::bit`); or
+    /// the parts `whole` names, where what this derivation reads is not
+    /// divided by key. Nothing is held or counted by asking. It may say more than
+    /// will be taken, and never less: what a derivation leaves out by what
+    /// it holds, it leaves out when the row is read.
+    pub fn wanted_by(
+        &self,
+        dataset: &str,
+        batch: &RecordBatch,
+        parts: u32,
+        whole: Option<u64>,
+        wanted: &mut [u64],
+    ) {
+        let Some(input) = self.inputs.iter().find(|input| input.dataset == dataset) else {
+            return;
+        };
+        let hits = match &input.matcher {
+            Some(matcher) => matcher.matches(batch),
+            None => Vec::new(),
+        };
+        let rows: Vec<u32> = match (input.picks, input.counted.is_empty()) {
+            (Some(at), _) => hits[at].clone(),
+            (None, true) => (0..batch.num_rows() as u32).collect(),
+            (None, false) => {
+                let mut fired: Vec<u32> = input
+                    .counted
+                    .iter()
+                    .flat_map(|(at, _)| hits[*at].iter().copied())
+                    .collect();
+                fired.sort_unstable();
+                fired.dedup();
+                fired
+            }
+        };
+        let rows: Vec<u32> = match self.definition.kind {
+            Kind::Sequence => {
+                let steps: Vec<&Vec<u32>> = input
+                    .steps
+                    .iter()
+                    .filter_map(|at| at.map(|at| &hits[at]))
+                    .collect();
+                rows.into_iter()
+                    .filter(|row| steps.iter().any(|step| step.binary_search(row).is_ok()))
+                    .collect()
+            }
+            _ => rows,
+        };
+        // What names mean is every node's to hold.
+        let whole = match self.definition.binds {
+            Some(_) => Some(helios_types::Share::every()),
+            None => whole,
+        };
+        if let Some(to) = whole {
+            for row in rows {
+                wanted[row as usize] |= to;
+            }
+            return;
+        }
+        let hashes = self.hashes(input, batch, &rows);
+        for (row, hash) in rows.iter().zip(hashes) {
+            // An event with no key is part of no group, and is only
+            // counted as such by a node that reads it: nobody wants it.
+            if let Some(hash) = hash {
+                wanted[*row as usize] |= helios_types::Share::bit(parts, hash);
             }
         }
-        mine
     }
 
     /// The key of an event an interaction takes: the entities at its two
