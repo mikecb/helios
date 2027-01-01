@@ -29,6 +29,8 @@ pub const KIND_RULE: &str = "rule";
 /// A counting baseline: what is new or rare by what the graph has seen
 /// (DESIGN 9.3).
 pub const KIND_BASELINE: &str = "baseline";
+/// A graph pattern: a condition on the behaviour graph (DESIGN 9.2).
+pub const KIND_PATTERN: &str = "pattern";
 
 /// How a table of Helios's writes the zone of its times, which are all UTC.
 const UTC: &str = "+00:00";

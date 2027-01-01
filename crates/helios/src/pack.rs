@@ -207,6 +207,7 @@ fn test(args: Test) -> Result<()> {
     let (mut rules, mut rules_failed) = (0, 0);
     let (mut attacks, mut attacks_failed) = (0, 0);
     let (mut derivations, mut derivations_failed) = (0, 0);
+    let (mut patterns, mut patterns_failed) = (0, 0);
     for dir in &args.packs {
         let pack = Pack::load(dir)?;
         println!("{} {} (OCSF {})", pack.name, pack.version, pack.ocsf);
@@ -301,6 +302,28 @@ fn test(args: Test) -> Result<()> {
                 derivations_failed += 1;
             }
         }
+        let graph_patterns =
+            helios_graph::pattern::load(&pack.name, &pack.dir).map_err(|why| anyhow!(why))?;
+        if !graph_patterns.is_empty() {
+            println!("  patterns: {}", graph_patterns.len());
+        }
+        for one in &graph_patterns {
+            patterns += 1;
+            let failures = one.test();
+            let verdict = if failures.is_empty() { "ok" } else { "FAILED" };
+            println!(
+                "    {verdict}  {}.rego: {} ({} cases)",
+                one.pattern.name,
+                one.pattern.title,
+                one.cases.len()
+            );
+            for failure in &failures {
+                println!("        {failure}");
+            }
+            if !failures.is_empty() {
+                patterns_failed += 1;
+            }
+        }
         let planted = made.attacks(&pack).map_err(|why| anyhow!(why))?;
         if !planted.is_empty() {
             println!("  planted attacks: {}", planted.len());
@@ -341,7 +364,17 @@ fn test(args: Test) -> Result<()> {
             }
         }
     }
-    if failed > 0 || rules_failed > 0 || attacks_failed > 0 || derivations_failed > 0 {
+    if patterns_failed > 0 {
+        println!("{patterns_failed} of {patterns} patterns failed");
+    } else if patterns > 0 {
+        println!("{patterns} patterns passed");
+    }
+    if failed > 0
+        || rules_failed > 0
+        || attacks_failed > 0
+        || derivations_failed > 0
+        || patterns_failed > 0
+    {
         bail!(
             "{failed} of {samples} samples, {rules_failed} of {rules} rules, \
              {derivations_failed} of {derivations} derivations and \

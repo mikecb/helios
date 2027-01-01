@@ -1,0 +1,33 @@
+[
+  {
+    "name": "a login tried to a decoy host",
+    "deployment": {"decoys": ["host:files-old", "user:svc-backup"]},
+    "edge": {"subject": "address:10.0.0.5", "predicate": "authenticated_to", "object": "host:files-old", "outcome": "failed"},
+    "finds": 1,
+    "says": "did not work"
+  },
+  {
+    "name": "a decoy account used on a host that is not one",
+    "deployment": {"decoys": ["host:files-old", "user:svc-backup"]},
+    "edge": {"subject": "user:svc-backup", "predicate": "authenticated_to", "object": "host:web-1"},
+    "finds": 1,
+    "says": "the decoy user:svc-backup was used"
+  },
+  {
+    "name": "a decoy account on a decoy host is found as each",
+    "deployment": {"decoys": ["host:files-old", "user:svc-backup"]},
+    "edge": {"subject": "user:svc-backup", "predicate": "authenticated_to", "object": "host:files-old"},
+    "finds": 2
+  },
+  {
+    "name": "an ordinary login",
+    "deployment": {"decoys": ["host:files-old", "user:svc-backup"]},
+    "edge": {"subject": "user:ana", "predicate": "authenticated_to", "object": "host:web-1"},
+    "finds": 0
+  },
+  {
+    "name": "nothing is found where the deployment names no decoys",
+    "edge": {"subject": "address:10.0.0.5", "predicate": "authenticated_to", "object": "host:files-old"},
+    "finds": 0
+  }
+]

@@ -182,6 +182,11 @@ impl Edges {
         }
     }
 
+    /// The graph, to be asked something this does not ask for it.
+    pub fn with<R>(&self, ask: impl FnOnce(&Graph) -> R) -> R {
+        ask(&self.graph.read().unwrap())
+    }
+
     /// Reads the table of edges, all of it. Returns the rows read.
     pub async fn load(&self, store: &Store, events: &Fields, now: i64) -> Result<u64> {
         let sql = format!("SELECT * FROM {}", helios_graph::EDGES);

@@ -87,6 +87,13 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/detections/{pack}/{rule}/enable", post(enable))
         .route("/v1/detections/{pack}/{rule}/disable", post(disable))
         .route("/v1/detections/{pack}/{rule}/replay", post(replay_one))
+        .route("/v1/patterns", get(patterns))
+        .route("/v1/patterns/{pack}/{pattern}/try", post(try_pattern))
+        .route("/v1/patterns/{pack}/{pattern}/enable", post(enable_pattern))
+        .route(
+            "/v1/patterns/{pack}/{pattern}/disable",
+            post(disable_pattern),
+        )
         .route("/v1/replay", post(replay_rule))
         .route("/v1/agents", get(agents))
         .route("/v1/agents/runs", get(list_runs).post(start_run))
@@ -818,6 +825,178 @@ async fn replay_one(
     }
 }
 
+/// `GET /v1/patterns`: every graph pattern the packs hold, whether it
+/// runs, and what it has made of the edges since start (DESIGN 9.2).
+async fn patterns(State(api): State<Api>) -> Response {
+    Json(json!({ "patterns": api.core.patterns.list() })).into_response()
+}
+
+/// `POST /v1/patterns/{pack}/{pattern}/enable`: a person turns a pattern
+/// on, as the text it now is.
+async fn enable_pattern(
+    State(api): State<Api>,
+    Path((pack, pattern)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    switch_pattern(api, format!("{pack}/{pattern}"), body, true).await
+}
+
+/// `POST /v1/patterns/{pack}/{pattern}/disable`: a person turns one off.
+async fn disable_pattern(
+    State(api): State<Api>,
+    Path((pack, pattern)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    switch_pattern(api, format!("{pack}/{pattern}"), body, false).await
+}
+
+async fn switch_pattern(api: Api, id: String, body: Bytes, on: bool) -> Response {
+    let Ok(decision) = serde_json::from_slice::<Decision>(&body) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            r#"expected {"by": "who decides", "note": "why"}"#,
+        );
+    };
+    if decision.by.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, "who decides must be said");
+    }
+    // Between two segments: a segment is judged by the patterns that were
+    // on when it began, all of it.
+    let _held = api.core.gate.lock().await;
+    let now = helios_types::now_micros();
+    let decided = api
+        .core
+        .patterns
+        .decide(&id, on, &decision.by, &decision.note, now);
+    match decided {
+        Ok(listed) => Json(listed).into_response(),
+        Err(crate::patterns::Refused::Unknown) => error(
+            StatusCode::NOT_FOUND,
+            &format!("no pack has a pattern {id}"),
+        ),
+        Err(crate::patterns::Refused::Cannot(why)) => error(StatusCode::CONFLICT, &why),
+        Err(crate::patterns::Refused::Failed(e)) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"))
+        }
+    }
+}
+
+/// `POST /v1/patterns/{pack}/{pattern}/try`: what a pattern would have
+/// found in the edges that are stored. The fact of it is kept: a pattern
+/// is turned on only once it has been tried as it now is.
+///
+/// Each edge told of in the time asked about is judged against the graph
+/// as it is now. A pattern's questions look back from the edge, so what it
+/// is answered is what it would have been answered then, but for two
+/// things: edges old enough to be kept by the hour or the day answer
+/// approximately, and what came later counts toward how many others an
+/// entity has had to do with.
+async fn try_pattern(
+    State(api): State<Api>,
+    Path((pack, pattern)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let (asked, from, to) = match ReplayAsked::read(&body) {
+        Ok(read) => read,
+        Err(response) => return response,
+    };
+    if asked.rule.is_some() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "a pattern is tried as its pack has it",
+        );
+    }
+    if asked.by.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, "who asks must be said");
+    }
+    if from >= to {
+        return error(StatusCode::BAD_REQUEST, "from is before to");
+    }
+    let id = format!("{pack}/{pattern}");
+    let Some(one) = api.core.patterns.one(&id) else {
+        return error(
+            StatusCode::NOT_FOUND,
+            &format!("no pack has a pattern {id}"),
+        );
+    };
+    let trial = match tried(&api, one.clone(), from, to).await {
+        Ok(trial) => trial,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    };
+    let kept = api.core.patterns.tried(
+        &id,
+        crate::patterns::Tried {
+            version: one.detection.version.clone(),
+            from,
+            to,
+            edges: trial.edges,
+            found: trial.found,
+            unknown: trial.unknown,
+            failed: trial.failed,
+            by: asked.by,
+            at: helios_types::now_micros(),
+        },
+    );
+    if let Err(e) = kept {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"));
+    }
+    Json(json!({
+        "pattern": id,
+        "version": one.detection.version,
+        "edges": trial.edges,
+        "found": trial.found,
+        "unknown": trial.unknown,
+        "why_unknown": trial.why_unknown,
+        "failed": trial.failed,
+        "failure": trial.failure,
+        "stopped_at": trial.stopped.then_some(crate::patterns::MOST_TRIED),
+        "examples": trial.examples,
+    }))
+    .into_response()
+}
+
+/// Reads the edges told of in a time and tries a pattern on each, a few
+/// hundred at a time so that the graph is never held for long.
+async fn tried(
+    api: &Api,
+    one: Arc<crate::patterns::One>,
+    from: i64,
+    to: i64,
+) -> anyhow::Result<crate::patterns::Trial> {
+    use futures::StreamExt;
+    let sql = format!(
+        "SELECT * FROM {} WHERE time >= to_timestamp_micros({from}) \
+         AND time < to_timestamp_micros({to}) ORDER BY time",
+        helios_graph::EDGES
+    );
+    let mut stream = helios_query::query(
+        &api.core.store,
+        &api.core.every_event,
+        &sql,
+        &Default::default(),
+    )
+    .await?;
+    let mut trial = crate::patterns::Trial::default();
+    while let Some(batch) = stream.next().await {
+        let (rows, _) = helios_graph::rows(&batch?).map_err(|why| anyhow::anyhow!(why))?;
+        let (core, one) = (api.core.clone(), one.clone());
+        trial = tokio::task::spawn_blocking(move || {
+            for rows in rows.chunks(256) {
+                core.nomos.with_estate(|estate| {
+                    core.graph
+                        .with(|graph| one.try_on(rows, graph, estate, &mut trial))
+                });
+            }
+            trial
+        })
+        .await?;
+        if trial.stopped {
+            break;
+        }
+    }
+    Ok(trial)
+}
+
 /// `POST /v1/replay`: the same for a rule given as text, which is in no
 /// pack. Nothing of it is kept.
 async fn replay_rule(State(api): State<Api>, body: Bytes) -> Response {
@@ -1081,6 +1260,7 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
     stats["feed_failures"] = load(&s.feed_failures).into();
     stats["graph"] = api.core.graph.stats();
     stats["baselines"] = api.core.graph.baselines();
+    stats["patterns"] = api.core.patterns.stats();
     stats["bindings"] = api.core.derivations.bound();
     stats["nomos"] = api.core.nomos.status();
     stats["cases"] = api.core.cases.stats().await;

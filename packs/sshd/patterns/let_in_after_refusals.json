@@ -1,0 +1,43 @@
+[
+  {
+    "name": "refused at three hosts, then let in to a fourth",
+    "before": [
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:db-1", "outcome": "failed", "ago": "40m", "count": 2},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:db-2", "outcome": "failed", "ago": "30m"},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:mail-1", "outcome": "failed", "ago": "20m"}
+    ],
+    "edge": {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1"},
+    "finds": 1,
+    "says": "refused at 3 other hosts"
+  },
+  {
+    "name": "many refusals at the one host that let it in are not this",
+    "before": [
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1", "outcome": "failed", "ago": "5m", "count": 40}
+    ],
+    "edge": {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1"},
+    "finds": 0
+  },
+  {
+    "name": "refusals long before, and another address's, do not count",
+    "before": [
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:db-1", "outcome": "failed", "ago": "3h"},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:db-2", "outcome": "failed", "ago": "2h"},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:mail-1", "outcome": "failed", "ago": "10m"},
+      {"subject": "address:198.51.100.7", "predicate": "authenticated_to", "object": "host:db-3", "outcome": "failed", "ago": "10m"},
+      {"subject": "address:198.51.100.7", "predicate": "authenticated_to", "object": "host:db-4", "outcome": "failed", "ago": "9m"}
+    ],
+    "edge": {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1"},
+    "finds": 0
+  },
+  {
+    "name": "logins that worked elsewhere are not refusals",
+    "before": [
+      {"subject": "address:10.0.0.5", "predicate": "authenticated_to", "object": "host:db-1", "ago": "40m"},
+      {"subject": "address:10.0.0.5", "predicate": "authenticated_to", "object": "host:db-2", "ago": "30m"},
+      {"subject": "address:10.0.0.5", "predicate": "authenticated_to", "object": "host:mail-1", "ago": "20m"}
+    ],
+    "edge": {"subject": "address:10.0.0.5", "predicate": "authenticated_to", "object": "host:web-1"},
+    "finds": 0
+  }
+]

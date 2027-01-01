@@ -169,6 +169,7 @@ pub struct Packs {
     pub rules: Vec<KeptRule>,
     pub attacks: Vec<KeptAttack>,
     pub derivations: Vec<crate::derive::KeptDerivation>,
+    pub patterns: Vec<helios_graph::pattern::Kept>,
 }
 
 impl Wanted {
@@ -250,6 +251,7 @@ pub fn load_packs(dir: &Path) -> Result<Packs> {
     let mut rules = Vec::new();
     let mut attacks = Vec::new();
     let mut derivations = Vec::new();
+    let mut patterns = Vec::new();
     let mut tables: HashMap<String, String> = HashMap::new();
     for pack in packs {
         let derived = helios_derive::pack::load(&pack)
@@ -270,6 +272,21 @@ pub fn load_packs(dir: &Path) -> Result<Packs> {
         }));
         let kept = helios_detect::pack::load(&pack)
             .map_err(|why| anyhow!("the rules of the pack {}: {why}", pack.name))?;
+        let graph_patterns = helios_graph::pattern::load(&pack.name, &pack.dir)
+            .map_err(|why| anyhow!("the patterns of the pack {}: {why}", pack.name))?;
+        // A rule and a pattern are both detections, named for their pack
+        // and their file: one name is one detection.
+        if let Some(both) = graph_patterns
+            .iter()
+            .find(|one| kept.iter().any(|rule| rule.name() == one.pattern.name))
+        {
+            bail!(
+                "the pack {} has a rule and a pattern both named {}",
+                pack.name,
+                both.pattern.name
+            );
+        }
+        patterns.extend(graph_patterns);
         rules.extend(kept.into_iter().map(|rule| KeptRule {
             pack: pack.name.clone(),
             rule,
@@ -307,6 +324,7 @@ pub fn load_packs(dir: &Path) -> Result<Packs> {
         rules,
         attacks,
         derivations,
+        patterns,
     })
 }
 

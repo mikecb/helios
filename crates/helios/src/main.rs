@@ -5,6 +5,7 @@ mod case;
 mod derivation;
 mod detection;
 mod pack;
+mod pattern;
 mod proposal;
 mod replay;
 mod rule;
@@ -45,6 +46,9 @@ enum Command {
     /// See the rules a running Helios's packs hold, and turn them on and
     /// off.
     Detection(detection::DetectionArgs),
+    /// See the graph patterns a running Helios's packs hold, try one over
+    /// the edges that are stored, and turn them on and off.
+    Pattern(pattern::PatternArgs),
     /// See the cases a running Helios has open, and say what one was.
     Case(case::CaseArgs),
     /// See the planted attacks a running Helios's packs hold, and which
@@ -106,6 +110,11 @@ struct Serve {
     /// way; this says to tell.
     #[arg(long)]
     baselines: bool,
+    /// A file of JSON that says what this deployment's graph patterns
+    /// should know of it, which they read as `data.deployment`: its
+    /// decoys, as `{"decoys": ["host:files-old", "user:svc-backup"]}`.
+    #[arg(long, env = "HELIOS_PATTERN_DATA")]
+    pattern_data: Option<PathBuf>,
     /// What the signals on one entity add up to before it is an alert. A
     /// signal counts 1, 5, 20, 60 or 100 by its severity and half that a
     /// day later, and one detection never for more than twice one signal.
@@ -203,6 +212,7 @@ fn main() -> Result<()> {
             Command::Bench(args) => bench::run(args).await,
             Command::Proposal(args) => proposal::run(args).await,
             Command::Detection(args) => detection::run(args).await,
+            Command::Pattern(args) => pattern::run(args).await,
             Command::Case(args) => case::run(args).await,
             Command::Attack(args) => attack::run(args).await,
             Command::Derivation(args) => derivation::run(args).await,
@@ -238,6 +248,7 @@ async fn serve(args: Serve) -> Result<()> {
         });
     }
     config.baselines = args.baselines.then(Default::default);
+    config.pattern_data = args.pattern_data;
     if args.alert_at.is_nan() || args.alert_at <= 0.0 {
         anyhow::bail!("--alert-at is more than nothing");
     }

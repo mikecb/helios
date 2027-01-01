@@ -17,6 +17,7 @@ pub mod feeds;
 pub mod graph;
 mod mcp;
 pub mod nomos;
+pub mod patterns;
 mod process;
 pub mod proposals;
 pub mod replay;
@@ -71,6 +72,10 @@ pub struct Config {
     /// are off, and count all the same, so that they have something to
     /// judge by when they are turned on.
     pub baselines: Option<Baselines>,
+    /// What the deployment says of itself for the graph patterns to read
+    /// as `data.deployment` (DESIGN 9.2): a file of JSON. Its decoys, for
+    /// one, until Nomos says which they are.
+    pub pattern_data: Option<PathBuf>,
     /// Where Nomos is, for reading what the estate is (DESIGN 13.1).
     /// `None`: it is not read, and what was read before is still held.
     pub nomos: Option<nomos::Settings>,
@@ -139,6 +144,7 @@ impl Config {
             apply_what_only_adds: false,
             agents: None,
             baselines: None,
+            pattern_data: None,
             nomos: None,
             alerts: cases::Settings::default(),
             http: SocketAddr::from(([127, 0, 0, 1], 8760)),
@@ -226,6 +232,7 @@ pub async fn start(config: Config) -> Result<Running> {
         rules,
         attacks,
         derivations: derived,
+        patterns: kept_patterns,
     } = match config.packs.clone() {
         Some(dir) => tokio::task::spawn_blocking(move || route::load_packs(&dir))
             .await?
@@ -246,6 +253,8 @@ pub async fn start(config: Config) -> Result<Running> {
         .await
         .context("the table of bindings")?;
     let detections = detect::Detections::open(&config.data_dir)?;
+    let patterns = patterns::Patterns::open(&config.data_dir, config.pattern_data.as_deref())?;
+    patterns.take_up(kept_patterns)?;
     // First the tables there are, each taking what it took: the log is
     // replayed by the routes its records were first sent by.
     for damaged in store.damaged() {
@@ -275,6 +284,7 @@ pub async fn start(config: Config) -> Result<Running> {
         wal,
         coverage: Coverage::open(&config.data_dir, helios_types::now_micros()),
         detections,
+        patterns,
         derivations,
         feeds: Arc::new(feeds::Feeds::open(&config.data_dir).await?),
         graph: graph::Edges::new(config.baselines),

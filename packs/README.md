@@ -2,8 +2,9 @@
 
 A pack is what Helios needs to understand one source: for each of its datasets, a
 mapping from the source's records to OCSF events, and sample records that test
-the mapping. It also carries the source's rules and its derivations, each with
-records that test it. (Later its baselines too; DESIGN 4.)
+the mapping. It also carries the source's rules, its derivations and its
+patterns on the graph, each with cases that test it. (Later its baselines too;
+DESIGN 4.)
 
 The packs here:
 
@@ -35,6 +36,8 @@ sshd/
   rules/*.json       for each rule, records and whether it fires on each
   derivations/*.yml  events made from the datasets' events, edges, and what names mean
   derivations/*.json for each derivation, records and the events they must make
+  patterns/*.rego    conditions on the graph, in Rego
+  patterns/*.json    for each pattern, edges and what it must find in them
   attacks/*.json     what an attack left, and the rules that must see it
 ```
 
@@ -1177,6 +1180,148 @@ A proposed mapping is tried with the pack's derivations over their cases as it
 is with its rules, so a mapping that moves a column a derivation reads says so
 before it is accepted. Derivations themselves are written by hand: nothing
 proposes one yet.
+
+## Patterns
+
+A rule reads one event. A pattern reads an edge and the graph around it
+(DESIGN 9.2): an address let in to one host after being refused at several is
+nothing in any one event, and is plain in the edges. A pattern is a file of
+[Rego](https://www.openpolicyagent.org/docs/latest/policy-language/) under
+`patterns/`, written as Nomos writes its norms, so that whoever can write one
+can write the other:
+
+```rego
+# METADATA
+# title: An address is let in after being refused at several other hosts
+# description: What goes from door to door, and finds one open.
+# custom:
+#   helios:
+#     select: {predicate: authenticated_to, subject: address, object: host, outcome: succeeded}
+#     needs:
+#       refused: {ask: neighbours, of: subject, direction: out, predicate: authenticated_to, outcome: [failed, denied], within: 1h}
+#     severity: high
+#     techniques: [T1110, T1021.004]
+package helios.patterns.sshd.let_in_after_refusals
+
+elsewhere contains refusal.entity if {
+	some refusal in input.answers.refused.neighbours
+	refusal.entity != input.edge.object
+}
+
+signal contains found if {
+	count(elsewhere) >= 3
+	found := {"reason": sprintf("%s was let in to %s after being refused at %d other hosts", [input.edge.subject, input.edge.object, count(elsewhere)])}
+}
+```
+
+The comment at the top says what the pattern is about and what it needs to
+know; the rule says what to make of it. The pattern does no walking of its
+own: it declares its questions, Helios answers them from the graph for each
+edge the pattern is about, and the rule is handed the answers.
+
+| Under `custom.helios` | |
+|---|---|
+| `select` | The edges it is about, by `predicate`, the kind of `subject` and of `object`, and `outcome`: one word or a list, and any where left out. A pattern is asked only about these |
+| `needs` | Up to eight questions, each under the name its answer is given by |
+| `severity` | `informational`, `low`, `medium`, `high` or `critical`: what a signal of it weighs |
+| `techniques` | ATT&CK techniques, as a rule's tags name them |
+
+The package begins `helios.patterns.`, and the rule is `signal`: a set, each
+member of it one thing found, with a `reason` in words. A member may name the
+`entities` it is about, as `kind:name`, eight at most; left out, they are the
+edge's two ends. Whatever else it holds is kept with the signal.
+
+| A question | Asks | Is answered |
+|---|---|---|
+| `ask: neighbours` | What one end (`of: subject` or `object`) did (`direction: out`), had done to it (`in`) or `both`, in the time `within` before the edge, kept to an `outcome` and a `predicate` where given | `neighbours`: each other entity with `direction`, `predicate`, `outcome`, `count`, `first`, `last`, `first_ever`, `approximate`; and `more` where there were over `limit` (50 unless given, 200 at most) |
+| `ask: between` | What the subject had done to the object before this | `before`: for each thing done and how it went, `count`, `first`, `last`, and how many others have done it to the object (`subjects_of_object`) and to how many the subject has (`objects_of_subject`). Empty where the edge is new |
+| `ask: walk` | What led to one end (`way: backward`, the default) in the time `within` before the edge, or followed from it (`forward`) in the time after, in `depth` steps (3 unless given, 8 at most), each no earlier than the one before | `steps`: each with `depth`, `subject`, `predicate`, `object`, `outcome`, `at`, `approximate`; with `more` and `deeper` |
+| `ask: nomos` | What Nomos says of the two ends | `read`, whether Nomos is read at all; `subject` and `object`, each what Nomos holds of it (its `item`, `class`, `systems` with how critical each is, what it `rests_on`, whether it is a `decoy`) or `null`; and `related`, the ways Nomos says the two are tied, either way round, or `null` where one of them is nothing of Nomos's |
+
+`within` is a length of time as `90s`, `10m`, `1h` or `7d`, thirty days at
+most. The rule reads:
+
+| In `input` | |
+|---|---|
+| `edge` | `subject`, `predicate`, `object`, `outcome`, `count`, `first`, `last`, `said_by` (the interaction that made it), and `subject_was` and `object_was`, the names the ends went by where a binding resolved them |
+| `subject`, `object` | Each end's `entity`, `kind`, `name` and `first_seen` |
+| `answers` | Each question's answer, under its name |
+
+Every time is a whole number of seconds since 1970, so that two can be taken
+from each other. `data.deployment` is what whoever runs Helios says of their
+own estate, from the file given to `helios serve --pattern-data`: which hosts
+and accounts are decoys, for one, which `decoy_login` reads as
+`data.deployment.decoys`.
+
+A pattern has three answers for an edge, and not two. It finds something; or
+it finds nothing and every answer it was given was whole, which is a pass; or
+it finds nothing and something it asked could not be fully answered, which is
+**unknown** and is counted apart. Nomos not being read, an end of the edge
+being nothing Nomos can be matched to, an answer cut off at its limit, and
+edges the graph had no room for, each make it so. "Nomos holds no tie between
+these two" is a finding only where Nomos was asked and knew both; where it
+did not, a pattern that says so is guessing, and `input.answers.<name>.related
+== null` is how the rule tells the two apart from an empty list.
+
+### A pattern's cases
+
+Beside a pattern is a file of the same name ending `.json`: the edges there
+were, the one the pattern is asked about, and how many things it should find.
+
+```json
+[
+  {
+    "name": "refused at three hosts, then let in to a fourth",
+    "before": [
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:db-1", "outcome": "failed", "ago": "40m"},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:db-2", "outcome": "failed", "ago": "30m"},
+      {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:mail-1", "outcome": "failed", "ago": "20m"}
+    ],
+    "edge": {"subject": "address:203.0.113.9", "predicate": "authenticated_to", "object": "host:web-1"},
+    "finds": 1,
+    "says": "refused at 3 other hosts"
+  }
+]
+```
+
+| Key | |
+|---|---|
+| `before` | The edges the graph held: `subject`, `predicate`, `object`, with `outcome` (`succeeded` unless given), how long before the judged edge (`ago`, at the same time unless given) and a `count` |
+| `edge` | The edge the pattern is asked about |
+| `nomos` | Lines of Nomos's feeds as it publishes them, each with its `feed`, where the pattern asks Nomos. Left out, Nomos is not read |
+| `deployment` | What `data.deployment` is for this case |
+| `finds` | How many things it should find |
+| `says` | Something every reason should hold |
+| `unknown` | `true` where finding nothing here would not be a pass |
+
+`helios pack test` runs them, and wants of every pattern a case where it finds
+something and a case where it finds nothing: a pattern that cannot fire, and
+one that cannot keep quiet, both pass a file of cases that only asks one of
+them.
+
+### Turning a pattern on
+
+A pattern in a pack does nothing until someone turns it on, with
+`helios pattern enable <pack>/<pattern>`, and only after `helios pattern try
+<pack>/<pattern>` has run it, as it now is, over the edges already stored and
+shown what it would have found. Changing its file turns it off until it is
+tried and turned on again. From then on it is asked about each edge it is
+about as the edge is told of, and what it finds is a row of `signals` of kind
+`pattern`, which lands on its entities as a rule's does.
+
+### What a pattern may not do
+
+A pattern reads what it is handed and nothing else. It cannot fetch anything,
+read the clock or draw a random number: the same edge in the same graph gets
+the same answer. A rule that runs longer than a tenth of a second on an edge
+is stopped and counted as having failed on it, and `helios pattern list` says
+so. That catches a rule that loops; it does not make a pattern safe to take
+from a stranger, any more than a mapping is
+([above](#what-a-mapping-may-not-do)): a pack is something
+whoever runs Helios has read.
+
+A pattern and a rule of one pack cannot have the same name, since both are
+detections named `<pack>/<name>`.
 
 ## Planted attacks
 

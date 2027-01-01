@@ -39,14 +39,14 @@ pub struct ReplayArgs {
 }
 
 /// A time as RFC 3339, in microseconds since 1970.
-fn time(text: &str) -> Option<i64> {
+pub(crate) fn time(text: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(text)
         .ok()
         .map(|time| time.timestamp_micros())
 }
 
 /// A length of time as `90m`, `24h` or `7d`, in microseconds.
-fn span(text: &str) -> Option<i64> {
+pub(crate) fn span(text: &str) -> Option<i64> {
     let (count, unit) = text.split_at(text.len().checked_sub(1)?);
     let count: i64 = count.parse().ok().filter(|count| *count > 0)?;
     let micros: i64 = match unit {
@@ -58,7 +58,7 @@ fn span(text: &str) -> Option<i64> {
     count.checked_mul(micros)
 }
 
-fn rfc3339(micros: i64) -> Result<String> {
+pub(crate) fn rfc3339(micros: i64) -> Result<String> {
     Ok(chrono::DateTime::from_timestamp_micros(micros)
         .context("a time out of range")?
         .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
