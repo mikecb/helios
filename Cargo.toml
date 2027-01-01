@@ -47,6 +47,9 @@ ipnet = "2"
 libc = "0.2"
 parquet = "58"
 regex = "1"
+# Rego, for graph patterns (DESIGN 9.2). Only what reads nothing and is the
+# same each time it is run: no http, no clock, no randomness.
+regorus = { version = "0.15", default-features = false, features = ["std", "arc", "regex", "glob", "net"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "query", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

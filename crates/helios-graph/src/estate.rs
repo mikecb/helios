@@ -50,6 +50,11 @@ pub struct Item {
     pub mac: Option<String>,
     /// The active systems it is a member of.
     pub systems: BTreeSet<String>,
+    /// Nomos says nothing has reason to use it: whatever touches it is
+    /// worth knowing of (DESIGN 9.2). Nomos does not publish this yet, and
+    /// where a line does not say, it is not one.
+    #[serde(default)]
+    pub decoy: bool,
 }
 
 /// A relationship between two items that holds: its subject, its verb and
@@ -262,6 +267,11 @@ impl Estate {
         item.kind = end.get("type").and_then(text).unwrap_or_default();
         item.label = end.get("label").and_then(text).unwrap_or_default();
         item.mac = end.get("mac").and_then(mac);
+        // Said on some lines and not others: what one line says stands
+        // until another says otherwise.
+        if let Some(decoy) = end.get("decoy").and_then(Value::as_bool) {
+            item.decoy = decoy;
+        }
         if has_systems {
             item.systems = end
                 .get("systems")
@@ -342,6 +352,29 @@ impl Estate {
         Some((id.as_str(), self.items.get(id)?))
     }
 
+    /// The relationships Nomos holds between two entities that are items
+    /// of its own, either way round: each verb once. `None` where either
+    /// is no item Nomos publishes a key for, which is not Nomos saying
+    /// there is nothing between them.
+    pub fn related(&self, one: &Entity, other: &Entity) -> Option<Vec<String>> {
+        let (one, _) = self.item_of(one)?;
+        let (other, _) = self.item_of(other)?;
+        let between = |subject: &str, object: &str| {
+            let from = (subject.to_string(), String::new(), String::new());
+            self.relations
+                .range(from..)
+                .take_while(|((s, _, _), _)| s == subject)
+                .filter(|((_, _, o), _)| o == object)
+                .map(|((_, verb, _), _)| verb.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut verbs = between(one, other);
+        verbs.extend(between(other, one));
+        verbs.sort();
+        verbs.dedup();
+        Some(verbs)
+    }
+
     /// What Nomos says of an entity: the item it is, the systems that is
     /// in, and what it rests on. `None` where it matches no item, which
     /// is not Nomos saying there is none.
@@ -400,6 +433,7 @@ impl Estate {
             "class": item.class,
             "type": item.kind,
             "label": item.label,
+            "decoy": item.decoy,
             "systems": systems,
             "rests_on": rests_on,
         }))

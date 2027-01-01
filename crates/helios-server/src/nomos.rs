@@ -109,6 +109,13 @@ impl Nomos {
         self.from.lock().unwrap().is_some()
     }
 
+    /// The estate as Nomos last said it, or `None` where Nomos is not
+    /// read.
+    pub fn with_estate<R>(&self, ask: impl FnOnce(Option<&Estate>) -> R) -> R {
+        let estate = self.estate.read().unwrap();
+        ask(self.is_read().then_some(&*estate))
+    }
+
     /// What Nomos says of an entity, as kind:name. `None` where Nomos is
     /// not read at all; `Some(null)` where it is and the entity matches
     /// nothing in it.

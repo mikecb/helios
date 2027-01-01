@@ -12,6 +12,7 @@ pub mod baseline;
 pub mod bindings;
 pub mod estate;
 mod graph;
+pub mod pattern;
 mod table;
 pub mod walk;
 

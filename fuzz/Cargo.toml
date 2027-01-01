@@ -186,3 +186,10 @@ path = "fuzz_targets/graph_walks.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "graph_patterns"
+path = "fuzz_targets/graph_patterns.rs"
+test = false
+doc = false
+bench = false

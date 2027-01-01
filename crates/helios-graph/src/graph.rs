@@ -520,6 +520,27 @@ impl Graph {
         predicate: Option<Predicate>,
         limit: usize,
     ) -> Neighbours {
+        self.neighbours_of(
+            entity,
+            direction,
+            window,
+            outcome.as_slice(),
+            predicate.as_slice(),
+            limit,
+        )
+    }
+
+    /// The same, of what went any of several ways and did any of several
+    /// things: any at all, where none are named.
+    pub fn neighbours_of(
+        &self,
+        entity: &Entity,
+        direction: Direction,
+        window: Window,
+        outcomes: &[Outcome],
+        predicates: &[Predicate],
+        limit: usize,
+    ) -> Neighbours {
         let Some(id) = self.id(entity) else {
             return Neighbours {
                 entity: entity.to_string(),
@@ -561,8 +582,8 @@ impl Graph {
                 ("out", Direction::In) | ("in", Direction::Out)
             );
             if !asked
-                || outcome.is_some_and(|wanted| wanted != key.outcome)
-                || predicate.is_some_and(|wanted| wanted != key.predicate)
+                || (!outcomes.is_empty() && !outcomes.contains(&key.outcome))
+                || (!predicates.is_empty() && !predicates.contains(&key.predicate))
             {
                 continue;
             }

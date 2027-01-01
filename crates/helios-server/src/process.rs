@@ -98,6 +98,8 @@ pub struct Core {
     pub coverage: Coverage,
     /// The detections, and which of them are on.
     pub detections: Detections,
+    /// The graph patterns, and which of them are on.
+    pub patterns: crate::patterns::Patterns,
     /// The derivations, and what each holds.
     pub derivations: Arc<Derivations>,
     /// What is published for the systems beside Helios.
@@ -280,11 +282,12 @@ impl Core {
                         made.push((SIGNALS.to_string(), signals));
                     }
                 }
+                let taken = self.judge_patterns(&edges, &signals_schema, &mut made, &mut found);
                 let signals = signals_among(&made);
                 if let Err(e) = self.store.append(None, made) {
                     tracing::error!("derived events could not be kept: {e:#}");
                 } else {
-                    for batch in &edges {
+                    for batch in edges.iter().filter(|_| !taken) {
                         self.graph.take(batch);
                     }
                     self.used(&edges).await;
@@ -478,10 +481,12 @@ impl Core {
                 }
             }
         }
+        let taken =
+            !skip_signals && self.judge_patterns(&edges, &judged_schema, &mut batches, &mut found);
         let rows = batches.iter().map(|(_, b)| b.num_rows()).sum();
         let signals = signals_among(&batches);
         self.store.append(Some(seq), batches)?;
-        for batch in &edges {
+        for batch in edges.iter().filter(|_| !taken) {
             self.graph.take(batch);
         }
         self.used(&edges).await;
@@ -612,6 +617,42 @@ impl Core {
     /// Publishes what the edges say accounts did, in the `usage` feed.
     /// Edges given again after a crash say what was said, and change
     /// nothing.
+    /// What the graph patterns that are on find of edges about to be
+    /// stored, added to what is stored with them. A pattern asks what led
+    /// to an edge, and the edges told of beside it are part of that: so
+    /// the graph takes the edges first, and `true` says it has. Where no
+    /// pattern is on, nothing is taken and nothing asked.
+    ///
+    /// The graph then holds the edges a moment before the table does. If
+    /// the table cannot be written, it holds what the table does not until
+    /// the rows are given again, or until Helios starts again.
+    fn judge_patterns(
+        &self,
+        edges: &[RecordBatch],
+        schema: &arrow::datatypes::SchemaRef,
+        made: &mut Vec<(String, RecordBatch)>,
+        found: &mut Found,
+    ) -> bool {
+        if edges.is_empty() || self.patterns.running().is_empty() {
+            return false;
+        }
+        for batch in edges {
+            self.graph.take(batch);
+        }
+        let now = now_micros();
+        for batch in edges {
+            let signals = self.nomos.with_estate(|estate| {
+                self.graph
+                    .with(|graph| self.patterns.judge(batch, graph, estate, schema, now))
+            });
+            if let Some(signals) = signals {
+                found.signals += signals.num_rows() as u64;
+                made.push((SIGNALS.to_string(), signals));
+            }
+        }
+        true
+    }
+
     async fn used(&self, edges: &[RecordBatch]) {
         let mut all = Vec::new();
         for batch in edges {
@@ -760,6 +801,7 @@ impl Core {
             rules,
             attacks,
             derivations,
+            patterns,
         } = tokio::task::spawn_blocking(move || route::load_packs(&dir))
             .await?
             .context("loading the packs")?;
@@ -792,6 +834,7 @@ impl Core {
             .await?;
         let made = self.derivations.places();
         self.detections.take_up(&rules, &attacks, &renewed, &made);
+        self.patterns.take_up(patterns)?;
         *self.routes.write().unwrap() = Arc::new(renewed);
         Ok(())
     }

@@ -1172,6 +1172,39 @@ question takes a time bound, and a walk follows time. The kinds of item and, whe
 they coincide, the names of predicates are Nomos's. The form of a question should be
 written down once and kept by both (20).
 
+**As built** (step 6; [packs/README.md](packs/README.md#patterns)). A pattern is a
+file of Rego in a pack, `patterns/<name>.rego`, with its selector and its questions
+in the `# METADATA` comment under `custom.helios`, as a norm of Nomos's has them.
+It is run by [regorus](https://github.com/microsoft/regorus), in process, with
+nothing that fetches, reads the clock or draws a random number, and stopped after a
+tenth of a second on an edge.
+
+- It is about **edges**: the selector is a predicate, the kinds of the two ends and
+  an outcome, and the pattern is asked once about each such edge when the edge is
+  told of, over the graph as it then is. That is what makes it incremental, and it
+  is narrower than "which entities it is about": a condition on what an entity has
+  done over a month is the slow path's (9.4), not a pattern's.
+- Four questions: `neighbours` of one end within a time before the edge, `between`
+  the two before it, a `walk` back to one end or forward from it, and `nomos`: what
+  Nomos says of each end and how it ties them. "A path that avoids those kinds" is
+  not one of them yet.
+- Three values: found; nothing found; and nothing found where an answer was not
+  whole (Nomos not read, an end Nomos cannot be matched to, an answer cut off at its
+  limit, edges the graph had no room for), counted apart and never a pass. A
+  coverage gap in the sources behind the edges (9.6) does not yet make it so.
+- **Exercised but not permitted** can be written and mostly answers *unknown*:
+  Nomos ties a reader's entity to an item only by hardware address, and publishes
+  structure (`runs_on`, `connects_to`, `depends_on`) and no grants. It waits on
+  Nomos more than on Helios.
+- **Decoys** are read from an item's `decoy` in Nomos's feeds where a line says it,
+  which no line does yet. Until then a deployment names its own, in a file the
+  patterns read as `data.deployment`.
+- A pattern is turned on by a person, and only after it has been tried over the
+  stored edges as the text it now is, as a rule is replayed (9.6). Its signals are
+  of kind `pattern`, in the commit that stores the edge.
+- Shipped: exploration as one address refused at several hosts and then let in to
+  another (`sshd/let_in_after_refusals`), and a decoy touched (`sshd/decoy_login`).
+
 ### 9.3 Models
 
 Anything that scores instead of matching. One interface: a model declares what it
@@ -2196,6 +2229,11 @@ Licence: MIT, as the siblings.
 6. **Graph patterns.** Rego, path questions, the anti-join with Nomos. Outcomes on
    edges, exploration and decoy patterns, where a case could go next. Requests for
    containment.
+   *Built so far: walks and paths that follow time (7.4); patterns in Rego, asked
+   about each edge as it is told of, with their questions answered from the graph
+   and from Nomos, three-valued, tried before they are turned on (9.2); an
+   exploration pattern and a decoy pattern in the `sshd` pack. Outcomes have been
+   on edges since step 5.*
 7. **Rings and the slow path.** Profiles, shares and resembles, ring finding,
    scheduled detections over months, signals on rings, ring marks as indicators.
    Restricted cases.

@@ -36,7 +36,9 @@ from them what an entity touched and what touched it. A pack's bindings say what
 a name meant and when, the interface an address was lent to, and an edge is of
 what its names meant when it happened. A signal lands on the entities its event
 names; what the signals on an entity add up to opens an alert, alerts whose
-entities are tied join one case, and a person says what the case was.
+entities are tied join one case, and a person says what the case was. A walk
+follows edges in the order they happened, and a pack's patterns, in Rego, say
+what to make of an edge and the graph around it.
 
 ```bash
 cargo build --release
@@ -983,6 +985,59 @@ than the one before, and which chain arrives first.
 - A walk reads half a million edges at most. Past that a walk says `more`, and a
   path says it is not `whole`: no path found is then not no path.
 
+A pack's patterns say what to make of an edge and the graph around it
+([packs/README.md](packs/README.md#patterns); DESIGN 9.2). Each is a file of
+Rego that declares which edges it is about and what it needs to know of them:
+what one end did in the hour before, whether the two have met, what led here,
+what Nomos says of them. Helios answers those from the graph and hands the rule
+the answers. The `sshd` pack has two: an address let in to a host within an
+hour of being refused at three others, and a login made or tried to a decoy.
+
+```bash
+./target/release/helios pattern list
+./target/release/helios pattern try sshd/let_in_after_refusals --from 7d
+./target/release/helios pattern enable sshd/let_in_after_refusals --note "two found last week, both the scanner"
+./target/release/helios query "SELECT time, detection, entities, json_get(event, 'found') FROM signals WHERE kind = 'pattern' ORDER BY time DESC LIMIT 20"
+```
+
+A pattern does nothing until a person turns it on, and is turned on only once
+it has been tried, as the text it now is, over the edges that are stored:
+`try` says how many edges it is about, in how many it found something, and
+shows the first twenty. From then on it is asked about each such edge as the
+edge is told of, and what it finds is a row of `signals` of kind `pattern`,
+written in the same commit as the edge, which lands on its entities as any
+signal does. The same is at `GET /v1/patterns` and
+`POST /v1/patterns/{pack}/{pattern}/try`, `/enable` and `/disable`.
+
+- A pattern has three answers and not two: found, nothing found, and nothing
+  found where something it asked could not be fully answered. The third is
+  counted apart (`unknown`) and is not a pass: a pattern that asks Nomos about
+  a host Nomos cannot be matched to has not learnt that the host is fine.
+- `--pattern-data <file>` gives the patterns what the deployment says of
+  itself, as JSON: `{"decoys": ["host:files-old", "user:svc-backup"]}` is what
+  `sshd/decoy_login` reads. Without it that pattern finds nothing. The decoys
+  are Nomos's to say (DESIGN 9.2), and it does not publish them yet.
+- A trial judges each stored edge against the graph as it is now. A pattern
+  looks back from its edge, so that is what it would have been answered then,
+  except that an old edge is answered from stretches since widened to the
+  hour or the day, and "how many others" counts those who came after. It
+  stops at 200,000 edges and says so.
+- A pattern is asked about an edge once, when the edge is told of, a minute or
+  two after its events. What happens after that does not bring the question
+  back: "let in, and then went on to three more hosts" is asked of the edges
+  to those hosts, looking back.
+- Edges are by the minute. Two things in one minute have no order within it,
+  and a refusal in the same minute as the login counts as before it.
+- A rule that takes more than a tenth of a second on an edge is stopped, and
+  counted under `failed` with why. A pattern is run in the server and on every
+  edge it is about, so one that asks for a wide neighbourhood of a busy
+  entity costs what that costs: nothing yet measures a pattern before it is
+  turned on but the time its trial takes.
+- After a crash, edges that were only in the log are judged again when it is
+  read, by the patterns that are on then and the graph as it is then.
+- `GET /v1/stats` says under `patterns` how many there are, how many are on,
+  and what they have made of the edges since start.
+
 With `--baselines`, Helios says when an edge is new or at an odd hour
 (DESIGN 9.3), by counting what the graph has seen. Each is a row of `signals`
 of kind `baseline`, of low severity, with the two ends of the edge as its
@@ -1003,8 +1058,9 @@ entities:
 ./target/release/helios query "SELECT time, detection, entities, json_get(event, 'found') FROM signals WHERE kind = 'baseline' ORDER BY time DESC LIMIT 20"
 ```
 
-A baseline does not alert: its signals are weak, and are for adding up with
-others, which nothing does yet. The counting goes on whether or not
+A baseline does not alert by itself: its signals are weak, and are for adding
+up with others on the same entity (see Alerts and cases). The counting goes on
+whether or not
 `--baselines` is given, so that turning it on has something to judge by.
 `GET /v1/stats` says under `baselines` what they judge by and how many of each
 they have found since start.
@@ -1081,8 +1137,13 @@ counted once. What to know about it:
   `GET /v1/stats` how many rows it did not take (`graph.edges_not_held`).
   They are in the table. At start it reads the whole table, which will not do
   for a large one.
-- It answers about one entity or two. Walks, paths and patterns are not
-  built, and no rule reads the graph.
+- No shipped pack makes an edge from one host to another, so a walk of more
+  than one step, and a pattern that asks for one, have been tried on made-up
+  edges and not on a pack's.
+- The patterns DESIGN 9.2 lists that are not built: reaching a critical
+  system from an entity with open signals, a grant never used and now used
+  (Nomos publishes no grants), what is tried next following from what the
+  last try revealed, and everything about rings.
 
 ### Feeds
 
