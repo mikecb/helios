@@ -78,6 +78,14 @@ struct Serve {
     /// Where everything is kept: the log, the catalog and the tables.
     #[arg(long, env = "HELIOS_DATA_DIR", default_value = "./data")]
     data_dir: PathBuf,
+    /// The database the catalog is kept in, which says what each table is
+    /// made of: a PostgreSQL database, as `postgres://user@host/database`.
+    /// The tables' files stay in the data directory. Without this the
+    /// catalog is a file of SQLite there too. A catalog is one Helios's:
+    /// give each its own database. Set it in the environment, where a
+    /// password in it is not in the list of what is running.
+    #[arg(long, env = "HELIOS_CATALOG", hide_env_values = true)]
+    catalog: Option<String>,
     /// A directory of packs. Each dataset one of them has a mapping for is
     /// kept as OCSF events in a table of its own. Their mappings run inside
     /// Helios, so put here only packs you have read: `helios pack test`
@@ -250,6 +258,7 @@ fn main() -> Result<()> {
 
 async fn serve(args: Serve) -> Result<()> {
     let mut config = Config::new(args.data_dir);
+    config.catalog = args.catalog;
     config.packs = args.packs;
     // A proposed pack is tried by this program, as a process of its own.
     config.trier = std::env::current_exe().ok();

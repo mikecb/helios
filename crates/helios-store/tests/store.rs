@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use arrow::array::{
@@ -12,9 +13,62 @@ use bytes::Bytes;
 use futures::TryStreamExt;
 use helios_parse::parse;
 use helios_store::{
-    Compaction, Flushed, RECORDS, Retention, Store, Tidied, TimeBounds, build_batch, conform,
+    Compaction, Flushed, Kept, RECORDS, Retention, Store, Tidied, TimeBounds, build_batch, conform,
 };
 use helios_types::{Format, Record};
+
+/// Where a test's store keeps its catalog.
+///
+/// With nothing said that is SQLite in the data directory. With
+/// `HELIOS_TEST_POSTGRES` set to a PostgreSQL server these tests may make
+/// databases in, as `postgres://user@host:port`, every test here runs with
+/// its catalog there instead: each data directory has a database of its
+/// own, named for the directory, so that opening the directory again finds
+/// the same catalog.
+async fn kept(dir: &Path) -> Kept {
+    let Some(server) = std::env::var("HELIOS_TEST_POSTGRES")
+        .ok()
+        .filter(|server| !server.is_empty())
+    else {
+        return Kept::default();
+    };
+    use sqlx::Connection;
+    use std::hash::{Hash, Hasher};
+    std::fs::create_dir_all(dir).unwrap();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    dir.canonicalize().unwrap().hash(&mut hasher);
+    let name = format!("helios_test_{:016x}", hasher.finish());
+    sqlx::any::install_default_drivers();
+    let mut admin = sqlx::AnyConnection::connect(&format!("{server}/postgres"))
+        .await
+        .expect("HELIOS_TEST_POSTGRES names a server that can be reached");
+    let there = sqlx::query("SELECT 1 FROM pg_database WHERE datname = $1")
+        .bind(&name)
+        .fetch_optional(&mut admin)
+        .await
+        .unwrap()
+        .is_some();
+    if !there {
+        // From the template nothing is ever connected to, so that tests
+        // making theirs at once do not stop each other.
+        sqlx::query(&format!("CREATE DATABASE {name} TEMPLATE template0"))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+    }
+    admin.close().await.unwrap();
+    Kept {
+        catalog: Some(format!("{server}/{name}")),
+    }
+}
+
+async fn open(dir: &Path) -> anyhow::Result<Store> {
+    Store::open_kept(dir, &kept(dir).await, None).await
+}
+
+async fn open_with_log(dir: &Path, log: &[u64]) -> anyhow::Result<Store> {
+    Store::open_kept(dir, &kept(dir).await, Some(log)).await
+}
 
 // 2026-12-30T12:00:00Z
 const NOON: i64 = 1_798_632_000_000_000;
@@ -89,7 +143,7 @@ fn times(batch: &RecordBatch, column: &str) -> Vec<i64> {
 #[tokio::test]
 async fn buffered_then_committed_and_never_both() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     assert_eq!(store.committed_wal_seq(RECORDS), None);
     assert_eq!(store.flush().await.unwrap(), None);
 
@@ -128,13 +182,13 @@ async fn buffered_then_committed_and_never_both() {
 async fn reopening_finds_the_table_and_how_far_the_log_was_covered() {
     let dir = tempfile::tempdir().unwrap();
     {
-        let store = Store::open(dir.path()).await.unwrap();
+        let store = open(dir.path()).await.unwrap();
         append(&store, &[json("a", NOON, r#"{"n":1}"#)], Some(9));
         store.flush().await.unwrap();
         // Appended but never flushed: lost with the process, as the buffer is.
         append(&store, &[json("a", NOON, r#"{"n":2}"#)], Some(10));
     }
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     assert_eq!(store.committed_wal_seq(RECORDS), Some(9));
     assert_eq!(committed(&store).await.num_rows(), 1);
 
@@ -149,7 +203,7 @@ async fn reopening_finds_the_table_and_how_far_the_log_was_covered() {
 #[tokio::test]
 async fn one_file_per_hour_of_event_time_sorted_within() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     let at = |t: i64| format!(r#"{{"ts":{}}}"#, t / 1_000_000);
     let records = vec![
         json("b", NOON + HOUR, &at(NOON + 10_000_000)),
@@ -183,7 +237,7 @@ async fn one_file_per_hour_of_event_time_sorted_within() {
 #[tokio::test]
 async fn a_time_out_of_range_is_not_used_and_says_so() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     let records = vec![
         json("a", NOON, r#"{"ts":946684800}"#),  // the year 2000
         json("a", NOON, r#"{"ts":4102444800}"#), // the year 2100
@@ -211,7 +265,7 @@ async fn a_time_received_outside_the_calendar_still_makes_a_row() {
     // Found by fuzzing. No clock should say this, but if one did, failing to
     // build the batch would stop everything behind it.
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     for received_at in [i64::MAX, i64::MAX - 1_000_000_000_000, i64::MIN, 0] {
         let b = batch(&store, &[json("a", received_at, r#"{"ts":1798632000}"#)]);
         assert_eq!(b.num_rows(), 1);
@@ -223,7 +277,7 @@ async fn a_time_received_outside_the_calendar_still_makes_a_row() {
 #[tokio::test]
 async fn bytes_that_are_not_utf8_are_kept_exactly() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     let body: &[u8] = &[b'<', b'1', b'3', b'>', b'h', 0xff, b'i'];
     let records = vec![
         Record {
@@ -368,7 +422,7 @@ async fn rows_of_files(store: &Store, table: &str) -> Vec<serde_json::Value> {
 #[tokio::test]
 async fn a_dataset_with_a_mapping_has_a_table_of_its_own() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     let fields = door_fields(false);
     let props = HashMap::from([("helios.ocsf".to_string(), "1.9.0".to_string())]);
     store
@@ -429,7 +483,7 @@ async fn a_dataset_with_a_mapping_has_a_table_of_its_own() {
 
     // The tables are found again, with what each knows of itself.
     drop(store);
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     let tables = store.tables();
     let names: Vec<&str> = tables.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["door", "records"]);
@@ -443,7 +497,7 @@ async fn a_dataset_with_a_mapping_has_a_table_of_its_own() {
 #[tokio::test]
 async fn a_table_gains_columns_and_keeps_what_it_had() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     let narrow = door_fields(false);
     store
         .ensure_table("door", "door", &narrow, HashMap::new())
@@ -549,7 +603,7 @@ async fn a_table_gains_columns_and_keeps_what_it_had() {
 #[tokio::test]
 async fn columns_that_do_not_fit_a_table_are_refused_not_written() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     let narrow = door_fields(false);
     let schema = store
         .ensure_table("door", "door", &narrow, HashMap::new())
@@ -593,7 +647,7 @@ async fn a_store_from_before_tables_of_events_keeps_its_records() {
 
     let dir = tempfile::tempdir().unwrap();
     {
-        let store = Store::open(dir.path()).await.unwrap();
+        let store = open(dir.path()).await.unwrap();
         append(&store, &[json("a", NOON, r#"{"n":1}"#)], Some(3));
         store.flush().await.unwrap();
     }
@@ -602,7 +656,10 @@ async fn a_store_from_before_tables_of_events_keeps_its_records() {
         let props = HashMap::from([
             (
                 SQL_CATALOG_PROP_URI.to_string(),
-                format!("sqlite:{}", root.join("catalog.sqlite").display()),
+                match kept(&root).await.catalog {
+                    Some(postgres) => postgres,
+                    None => format!("sqlite:{}", root.join("catalog.sqlite").display()),
+                },
             ),
             (
                 SQL_CATALOG_PROP_WAREHOUSE.to_string(),
@@ -627,7 +684,7 @@ async fn a_store_from_before_tables_of_events_keeps_its_records() {
             .await
             .unwrap();
     }
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     assert_eq!(store.tables().len(), 1);
     assert_eq!(store.committed_wal_seq(RECORDS), Some(3));
     assert_eq!(committed(&store).await.num_rows(), 1);
@@ -668,7 +725,7 @@ fn age(path: &std::path::Path, ago: std::time::Duration) {
 #[tokio::test]
 async fn old_snapshots_are_expired_and_what_only_they_needed_is_removed() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     // More commits than a table remembers earlier metadata files for.
     const COMMITS: u64 = 105;
     for seq in 1..=COMMITS {
@@ -739,7 +796,7 @@ async fn old_snapshots_are_expired_and_what_only_they_needed_is_removed() {
     append(&store, &[json("a", NOON, r#"{"n":0}"#)], Some(COMMITS + 1));
     store.flush().await.unwrap().unwrap();
     drop(store);
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     assert_eq!(committed(&store).await.num_rows() as u64, COMMITS + 1);
     assert_eq!(store.committed_wal_seq(RECORDS), Some(COMMITS + 1));
 }
@@ -748,7 +805,7 @@ async fn old_snapshots_are_expired_and_what_only_they_needed_is_removed() {
 async fn a_file_nothing_refers_to_is_removed_only_if_old_and_of_a_kind_helios_writes() {
     let dir = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     append(&store, &[json("a", NOON, r#"{"n":1}"#)], Some(1));
     store.flush().await.unwrap().unwrap();
     let (data, _) = files_under(dir.path(), ".parquet");
@@ -800,7 +857,7 @@ async fn a_file_nothing_refers_to_is_removed_only_if_old_and_of_a_kind_helios_wr
 #[tokio::test]
 async fn nothing_is_removed_while_a_file_the_table_needs_is_missing() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     for seq in 1..=3 {
         append(&store, &[json("a", NOON + seq * HOUR, r#"{"n":1}"#)], None);
         store.flush().await.unwrap().unwrap();
@@ -825,7 +882,7 @@ async fn nothing_is_removed_while_a_file_the_table_needs_is_missing() {
 /// log to segment 1 and the second to segment 2, closed. Returns the data
 /// file the second commit wrote.
 async fn two_commits(dir: &std::path::Path) -> std::path::PathBuf {
-    let store = Store::open(dir).await.unwrap();
+    let store = open(dir).await.unwrap();
     append(&store, &[json("a", NOON, r#"{"n":1}"#)], Some(1));
     store.flush().await.unwrap().unwrap();
     let (first, _) = files_under(dir, ".parquet");
@@ -856,19 +913,19 @@ async fn a_commit_whose_metadata_never_reached_the_disk_is_stepped_back_for_the_
     std::fs::write(&lost, b"").unwrap();
 
     // With no log to make up for it, that is an error, and says what.
-    let said = failure(Store::open(dir.path())).await;
+    let said = failure(open(dir.path())).await;
     assert!(said.contains("is not all on the disk"), "{said}");
     assert!(said.contains("missing or cut short"), "{said}");
     // So it is if the log has been trimmed past what the commit before
     // covers: then the rows were synced once, and this is other damage.
     for log in [&[][..], &[3], &[3, 4]] {
-        let said = failure(Store::open_with_log(dir.path(), log)).await;
+        let said = failure(open_with_log(dir.path(), log)).await;
         assert!(said.contains("Nothing has been changed"), "{log:?}: {said}");
     }
 
     // The log still holds segment 2, so the table goes back to the commit
     // that covers segment 1.
-    let store = Store::open_with_log(dir.path(), &[2]).await.unwrap();
+    let store = open_with_log(dir.path(), &[2]).await.unwrap();
     let back = store.stepped_back();
     assert_eq!(back.len(), 1);
     assert_eq!(back[0].table, RECORDS);
@@ -888,7 +945,7 @@ async fn a_commit_whose_metadata_never_reached_the_disk_is_stepped_back_for_the_
     append(&store, &[json("a", NOON + HOUR, r#"{"n":2}"#)], Some(2));
     store.flush().await.unwrap().unwrap();
     drop(store);
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     assert!(store.stepped_back().is_empty());
     assert_eq!(committed(&store).await.num_rows(), 2);
     assert_eq!(store.committed_wal_seq(RECORDS), Some(2));
@@ -913,8 +970,8 @@ async fn a_commit_whose_data_never_reached_the_disk_is_stepped_back_too() {
         // and said to be damaged; so it is where there is no log at all.
         for log in [None, Some(&[][..]), Some(&[3][..])] {
             let store = match log {
-                None => Store::open(dir.path()).await.unwrap(),
-                Some(log) => Store::open_with_log(dir.path(), log).await.unwrap(),
+                None => open(dir.path()).await.unwrap(),
+                Some(log) => open_with_log(dir.path(), log).await.unwrap(),
             };
             assert!(store.stepped_back().is_empty(), "{log:?}");
             let damaged = store.damaged();
@@ -935,7 +992,7 @@ async fn a_commit_whose_data_never_reached_the_disk_is_stepped_back_too() {
             }
         }
 
-        let store = Store::open_with_log(dir.path(), &[2, 3]).await.unwrap();
+        let store = open_with_log(dir.path(), &[2, 3]).await.unwrap();
         assert_eq!(store.stepped_back().len(), 1);
         assert!(store.damaged().is_empty());
         assert_eq!(store.committed_wal_seq(RECORDS), Some(1));
@@ -947,7 +1004,7 @@ async fn a_commit_whose_data_never_reached_the_disk_is_stepped_back_too() {
 async fn a_lost_commit_that_only_expired_snapshots_is_stepped_back_too() {
     let dir = tempfile::tempdir().unwrap();
     two_commits(dir.path()).await;
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     append(&store, &[json("a", NOON, r#"{"n":3}"#)], Some(3));
     store.flush().await.unwrap().unwrap();
     // Expiring snapshots is a commit too, and holds no rows.
@@ -959,7 +1016,7 @@ async fn a_lost_commit_that_only_expired_snapshots_is_stepped_back_too() {
 
     // What the lost commit covered cannot be read from it. The commit before
     // it covers segment 3, and the log begins at 4, so nothing is missing.
-    let store = Store::open_with_log(dir.path(), &[4]).await.unwrap();
+    let store = open_with_log(dir.path(), &[4]).await.unwrap();
     assert_eq!(store.stepped_back().len(), 1);
     assert_eq!(store.committed_wal_seq(RECORDS), Some(3));
     assert_eq!(committed(&store).await.num_rows(), 3);
@@ -973,7 +1030,7 @@ async fn a_lost_commit_that_only_expired_snapshots_is_stepped_back_too() {
         1
     );
     drop(store);
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     assert_eq!(committed(&store).await.num_rows(), 3);
 }
 
@@ -1011,7 +1068,7 @@ async fn manifests_of(store: &Store, table: &str) -> usize {
 #[tokio::test]
 async fn the_small_files_of_a_settled_hour_become_one_and_no_row_changes() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     // Twelve flushes, each with rows of the noon hour and of the hour
     // after: twenty-four files and twelve manifests.
     const FLUSHES: u64 = 12;
@@ -1105,7 +1162,7 @@ async fn the_small_files_of_a_settled_hour_become_one_and_no_row_changes() {
 
     // And it is all there for a store opened on it afresh.
     drop(store);
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     assert!(store.damaged().is_empty() && store.stepped_back().is_empty());
     assert_eq!(committed(&store).await.num_rows() as u64, 3 * FLUSHES + 1);
     assert_eq!(store.committed_wal_seq(RECORDS), Some(FLUSHES + 1));
@@ -1114,7 +1171,7 @@ async fn the_small_files_of_a_settled_hour_become_one_and_no_row_changes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn compaction_and_flushes_go_on_together_and_every_row_is_there_once() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(dir.path()).await.unwrap());
+    let store = Arc::new(open(dir.path()).await.unwrap());
     const FIRST: u64 = 20;
     const MORE: u64 = 40;
     let row = |seq: u64| json("a", NOON + seq as i64, &format!(r#"{{"n":{seq}}}"#));
@@ -1167,7 +1224,7 @@ async fn compaction_and_flushes_go_on_together_and_every_row_is_there_once() {
     assert!(manifests_of(&store, RECORDS).await <= 2);
 
     drop(store);
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     assert!(store.damaged().is_empty() && store.stepped_back().is_empty());
     assert_eq!(committed(&store).await.num_rows() as u64, FIRST + MORE);
 }
@@ -1175,7 +1232,7 @@ async fn compaction_and_flushes_go_on_together_and_every_row_is_there_once() {
 #[tokio::test]
 async fn a_table_compacted_by_a_clock_that_runs_ahead_still_takes_commits() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).await.unwrap();
+    let store = open(dir.path()).await.unwrap();
     for seq in 1..=4u64 {
         append(
             &store,
@@ -1198,4 +1255,62 @@ async fn a_table_compacted_by_a_clock_that_runs_ahead_still_takes_commits() {
     let tidied = store.tidy(&Retention::default(), later).await.unwrap();
     assert_eq!(tidied.snapshots, 4);
     assert_eq!(committed(&store).await.num_rows(), 5);
+}
+
+#[tokio::test]
+async fn a_catalog_that_is_another_stores_is_refused_and_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = open(dir.path()).await.unwrap();
+        append(&store, &[json("a", NOON, r#"{"n":1}"#)], Some(1));
+        store.flush().await.unwrap().unwrap();
+    }
+    // A second Helios is given the first one's catalog and a data directory
+    // of its own. With SQLite that is a directory copied to somewhere else;
+    // with a database that serves every node it is one setting copied.
+    let other = tempfile::tempdir().unwrap();
+    let theirs = kept(dir.path()).await;
+    if theirs.catalog.is_none() {
+        std::fs::copy(
+            dir.path().join("catalog.sqlite"),
+            other.path().join("catalog.sqlite"),
+        )
+        .unwrap();
+    }
+    let said = failure(Store::open_kept(other.path(), &theirs, Some(&[]))).await;
+    assert!(
+        said.contains("holds the table records at")
+            && said.contains("A catalog is one store's")
+            && said.contains("nothing has been changed"),
+        "{said}"
+    );
+    // It found none of the first one's files, and with a log to make up for
+    // them would have stepped each table back. Nothing was: the first opens
+    // as it was.
+    let store = open(dir.path()).await.unwrap();
+    assert!(store.stepped_back().is_empty() && store.damaged().is_empty());
+    assert_eq!(committed(&store).await.num_rows(), 1);
+}
+
+#[tokio::test]
+async fn a_catalog_that_cannot_be_used_says_which_without_what_lets_one_in() {
+    let dir = tempfile::tempdir().unwrap();
+    // Nothing listens there.
+    let kept = Kept {
+        catalog: Some("postgres://helios:not-to-be-said@127.0.0.1:9/helios?sslmode=disable".into()),
+    };
+    let said = failure(Store::open_kept(dir.path(), &kept, None)).await;
+    assert!(
+        said.contains("postgres://127.0.0.1:9/helios") && !said.contains("not-to-be-said"),
+        "{said}"
+    );
+    // And a kind of database Helios keeps no catalog in.
+    let kept = Kept {
+        catalog: Some("mysql://helios:not-to-be-said@127.0.0.1/helios".into()),
+    };
+    let said = failure(Store::open_kept(dir.path(), &kept, None)).await;
+    assert!(
+        said.contains("is not one Helios keeps") && !said.contains("not-to-be-said"),
+        "{said}"
+    );
 }

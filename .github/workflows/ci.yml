@@ -49,6 +49,19 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace --locked
+      # The catalog is SQLite on one node and PostgreSQL scaled out (DESIGN
+      # 8.5). Everything the store and the server are tested for is tested
+      # again with the catalog in the PostgreSQL the runner already has:
+      # each test makes a database of its own there.
+      - name: Start PostgreSQL
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE helios LOGIN CREATEDB PASSWORD 'only-for-this-run'"
+      - name: Test the store and the server with the catalog in PostgreSQL
+        run: cargo test --locked -p helios-store -p helios-server
+        env:
+          HELIOS_TEST_POSTGRES: postgres://helios:only-for-this-run@127.0.0.1:5432
 
   # Helios writes the commit that replaces small files itself (DESIGN 16).
   # That the library that wrote a table can read it proves little, so another
