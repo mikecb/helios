@@ -725,6 +725,17 @@ every other derivation's, and given again from the log after a crash.
   says the step is approximate, and so may miss an order it cannot show but never
   claims one. A walk is of the entities as resolved (5.3), over the edges in
   memory, and reads half a million at most before it stops and says so.
+- **Where could this go next**, in step 6, is a search over what is possible and so
+  takes no account of order. A step is one of three things: the one before has done
+  this and it worked, within ninety days, so it can again; it is an account, a key or
+  a service that logs in to the one before, and is left there for whoever holds it;
+  or Nomos says it rests on the one before or is connected to from it. An entity and
+  the item of Nomos's it is are one thing at no steps. It gives each thing at its
+  fewest steps, the systems that puts within reach with the most critical first, and
+  the nearest system of `tier_1`. It is what the estate has done and what Nomos
+  describes, and not what a control would allow: Nomos publishes no grants, and the
+  only tie between an entity and an item is a hardware address (5.3), so today most
+  of what it finds it finds in Helios's own graph.
 
 ### 7.2 Profiles
 
@@ -1359,9 +1370,14 @@ relates to what Horae groups is in 13.3.
   people change them. After a crash an entity has the alert it had, because there
   is one open alert an entity and what was disposed of is spent.
 
-Not built: accumulation on rings (step 7); the timeline of attempts and outcomes,
-where a case could go next and priority by distance (step 6); disposition by an
-agent (12); cases about people kept apart (14).
+Where a case could go next is the search of 7.1 from its entities, and every open
+case says how many steps it is from a system of `tier_1` (`could_reach.critical_in`),
+for reading the nearest first. The score is not changed by it: how near a case is
+and how sure its signals are are two things, and a person sees both.
+
+Not built: accumulation on rings (step 7); the timeline of attempts and outcomes as
+one view (the signals of a case in order, and a walk from any of them, are its
+parts); disposition by an agent (12); cases about people kept apart (14).
 
 ### 9.6 Replay and coverage
 
@@ -2232,8 +2248,9 @@ Licence: MIT, as the siblings.
    *Built so far: walks and paths that follow time (7.4); patterns in Rego, asked
    about each edge as it is told of, with their questions answered from the graph
    and from Nomos, three-valued, tried before they are turned on (9.2); an
-   exploration pattern and a decoy pattern in the `sshd` pack. Outcomes have been
-   on edges since step 5.*
+   exploration pattern and a decoy pattern in the `sshd` pack; where a case could
+   go next, and how near each open case is to a critical system (7.1, 9.5).
+   Outcomes have been on edges since step 5.*
 7. **Rings and the slow path.** Profiles, shares and resembles, ring finding,
    scheduled detections over months, signals on rings, ring marks as indicators.
    Restricted cases.

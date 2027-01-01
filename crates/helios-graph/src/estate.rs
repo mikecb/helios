@@ -26,6 +26,8 @@ pub const MOST_RELATIONS: usize = 2_000_000;
 const LONGEST_TEXT: usize = 256;
 /// The most systems one item is kept as a member of.
 const MOST_MEMBERSHIPS: usize = 64;
+/// The verb of Nomos's by which one item has a way to another.
+const CONNECTS_TO: &str = "connects_to";
 /// How many of what an item rests on are given with it.
 const MOST_GIVEN: usize = 10;
 
@@ -350,6 +352,61 @@ impl Estate {
         }
         let id = self.by_mac.get(&entity.name)?.first()?;
         Some((id.as_str(), self.items.get(id)?))
+    }
+
+    /// An item, by Nomos's id for it.
+    pub fn item_by(&self, id: &str) -> Option<&Item> {
+        self.items.get(id)
+    }
+
+    /// A system, by Nomos's id for it.
+    pub fn system_by(&self, id: &str) -> Option<&System> {
+        self.systems.get(id)
+    }
+
+    /// The entity an item is in the logs, where Nomos gives a key a log
+    /// also does: the interface with its hardware address.
+    pub fn entity_of(&self, id: &str) -> Option<Entity> {
+        let mac = self.items.get(id)?.mac.as_deref()?;
+        Entity::new(Kind::Interface, mac)
+    }
+
+    /// What holding an item puts within reach, by what Nomos says of it:
+    /// what rests on it, and what it connects to. Each is the verb, the
+    /// other item, and whether it is a connection from this one and not
+    /// something resting on it. At most `limit`, and whether there were
+    /// more.
+    pub fn onward(&self, id: &str, limit: usize) -> (Vec<(String, String, bool)>, bool) {
+        let from = (id.to_string(), String::new(), String::new());
+        // Where it is the subject: what it connects to, and what rests on
+        // it where the relationship is stated from its end.
+        let as_subject = self
+            .relations
+            .range(from.clone()..)
+            .take_while(|((subject, _, _), _)| subject == id)
+            .filter_map(|((_, verb, object), rests_on)| match rests_on.as_deref() {
+                Some("subject") => Some((verb.clone(), object.clone(), false)),
+                _ if verb == CONNECTS_TO => Some((verb.clone(), object.clone(), true)),
+                _ => None,
+            });
+        // Where it is the object: what rests on it.
+        let as_object = self
+            .into
+            .range(from..)
+            .take_while(|(object, _, _)| object == id)
+            .filter(|(object, verb, subject)| {
+                let key = (subject.clone(), verb.clone(), object.clone());
+                self.relations.get(&key).and_then(|r| r.as_deref()) == Some("object")
+            })
+            .map(|(_, verb, subject)| (verb.clone(), subject.clone(), false));
+        let mut onward: Vec<(String, String, bool)> = as_subject
+            .chain(as_object)
+            .filter(|(_, other, _)| other != id && self.items.contains_key(other))
+            .take(limit + 1)
+            .collect();
+        let more = onward.len() > limit;
+        onward.truncate(limit);
+        (onward, more)
     }
 
     /// The relationships Nomos holds between two entities that are items
