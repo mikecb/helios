@@ -23,8 +23,8 @@ use iceberg::Catalog;
 use iceberg::table::Table;
 use iceberg::transaction::{ApplyTransactionAction, Transaction};
 
+use crate::files::Remote;
 use crate::manifests::Manifests;
-use crate::table::local_path;
 use crate::words;
 
 /// What is kept that a table no longer needs to answer a query.
@@ -110,25 +110,25 @@ pub async fn expire(
 pub async fn referred(
     table: &Table,
     manifests: &mut Manifests,
-) -> Result<(HashSet<PathBuf>, HashSet<String>)> {
+) -> Result<(HashSet<String>, HashSet<String>)> {
     let metadata = table.metadata();
     let mut files = HashSet::new();
     let mut manifest_paths = HashSet::new();
     let now = table
         .metadata_location()
         .context("the table has no metadata file")?;
-    files.insert(local_path(now));
+    files.insert(now.to_string());
     for earlier in metadata.metadata_log() {
-        files.insert(local_path(&earlier.metadata_file));
+        files.insert(earlier.metadata_file.clone());
     }
     for statistics in metadata.statistics_iter() {
-        files.insert(local_path(&statistics.statistics_path));
+        files.insert(statistics.statistics_path.clone());
     }
     for statistics in metadata.partition_statistics_iter() {
-        files.insert(local_path(&statistics.statistics_path));
+        files.insert(statistics.statistics_path.clone());
     }
     for snapshot in metadata.snapshots() {
-        files.insert(local_path(snapshot.manifest_list()));
+        files.insert(snapshot.manifest_list().to_string());
         let list = table
             .manifest_list_reader(snapshot)
             .load()
@@ -138,12 +138,12 @@ pub async fn referred(
             if !manifest_paths.insert(manifest.manifest_path.clone()) {
                 continue;
             }
-            files.insert(local_path(&manifest.manifest_path));
+            files.insert(manifest.manifest_path.clone());
             let live = manifests
                 .live(table, manifest)
                 .await
                 .with_context(|| format!("reading {}", manifest.manifest_path))?;
-            files.extend(live.iter().map(|file| local_path(&file.location)));
+            files.extend(live.iter().map(|file| file.location.clone()));
         }
     }
     Ok((files, manifest_paths))
@@ -229,6 +229,59 @@ pub fn remove_unreferred(
                 }
             }
         }
+    }
+    Ok((removed, bytes))
+}
+
+/// The same for a table kept at `location` in object storage: removes the
+/// objects under it that are of a kind Helios writes, were last written
+/// before `before`, and are not in `referred`. One listing says both what
+/// is there and whether everything referred to is.
+pub async fn remove_unreferred_objects(
+    remote: &Remote,
+    location: &str,
+    referred: &HashSet<String>,
+    earlier_metadata: &HashSet<String>,
+    before: SystemTime,
+) -> Result<(usize, u64)> {
+    let location = location.trim_end_matches('/');
+    let under = format!("{location}/");
+    let found = remote.list(location).await?;
+    let there: HashSet<&str> = found.iter().map(|f| f.location.as_str()).collect();
+    for name in referred {
+        if !name.starts_with(&under) {
+            bail!("{name} is part of the table and outside {location}");
+        }
+        if !earlier_metadata.contains(name) && !there.contains(name.as_str()) {
+            bail!("{name} is part of the table and is missing");
+        }
+    }
+    let before = millis(before);
+    let mut removed = 0;
+    let mut bytes = 0;
+    for object in &found {
+        let rest = &object.location[under.len()..];
+        let ours = [
+            ("data/", &[".parquet"][..]),
+            ("metadata/", &[".avro", ".metadata.json"][..]),
+            ("index/", &[words::SUFFIX][..]),
+        ]
+        .iter()
+        .any(|(sub, kinds)| rest.starts_with(sub) && kinds.iter().any(|k| rest.ends_with(k)));
+        if !ours || referred.contains(&object.location) || object.modified_ms >= before {
+            continue;
+        }
+        // A word filter is needed for as long as the data file it is of.
+        let of = rest
+            .strip_prefix("index/")
+            .and_then(|rest| rest.strip_suffix(words::SUFFIX))
+            .map(|rest| format!("{under}data/{rest}"));
+        if of.is_some_and(|data| referred.contains(&data)) {
+            continue;
+        }
+        remote.remove(&object.location).await?;
+        removed += 1;
+        bytes += object.bytes;
     }
     Ok((removed, bytes))
 }

@@ -158,8 +158,7 @@ pub fn choose(
     Some((hour, inputs))
 }
 
-fn read(path: &Path, schema: &SchemaRef) -> Result<Vec<RecordBatch>> {
-    let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+fn read(file: bytes::Bytes, schema: &SchemaRef) -> Result<Vec<RecordBatch>> {
     let reader = ParquetRecordBatchReaderBuilder::try_new(file)?.build()?;
     let mut batches = Vec::new();
     for batch in reader {
@@ -203,10 +202,16 @@ pub async fn merge(
     let on_disk: u64 = inputs.iter().map(|f| f.bytes).sum();
     let mut found = Words::for_text_of(on_disk.saturating_mul(4));
     for input in inputs {
-        let path = local_path(&input.location);
+        // One small file at a time is all that is held, and it is read
+        // whole from wherever the table's files are.
+        let file = table
+            .file_io()
+            .new_input(&input.location)?
+            .read()
+            .await
+            .with_context(|| format!("reading {}", input.location))?;
         let schema = schema.clone();
-        // One small file at a time is all that is held.
-        let batches = tokio::task::spawn_blocking(move || read(&path, &schema)).await??;
+        let batches = tokio::task::spawn_blocking(move || read(file, &schema)).await??;
         for batch in batches {
             if let Some(text) = column.and_then(|c| batch.column_by_name(c)) {
                 let text = text
@@ -271,7 +276,7 @@ fn entries(manifest: &Manifest, of: &ManifestFile) -> Vec<Entry> {
 pub async fn replace(
     row: &CatalogRow,
     table: &Table,
-    table_dir: &Path,
+    table_dir: Option<&Path>,
     inputs: &[Live],
     new: New,
     manifests: &mut Manifests,
@@ -471,12 +476,15 @@ pub async fn replace(
     let next_location = MetadataLocation::from_str(location)?.with_next_version();
     next.write_to(file_io, &next_location).await?;
 
-    // On the disk before the catalog says so.
-    let dir = table_dir.to_path_buf();
-    let data = new_files;
-    tokio::task::spawn_blocking(move || table::sync_commit(&dir, &data))
-        .await?
-        .context("syncing the commit")?;
+    // On the disk before the catalog says so. What is in object storage
+    // was kept as each write was answered.
+    if let Some(dir) = table_dir {
+        let dir = dir.to_path_buf();
+        let data = new_files;
+        tokio::task::spawn_blocking(move || table::sync_commit(&dir, &data))
+            .await?
+            .context("syncing the commit")?;
+    }
     row.swap(location, &next_location.to_string(), Some(location))
         .await
         .context("changing the catalog")

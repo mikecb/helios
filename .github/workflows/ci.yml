@@ -62,6 +62,30 @@ jobs:
         run: cargo test --locked -p helios-store -p helios-server
         env:
           HELIOS_TEST_POSTGRES: postgres://helios:only-for-this-run@127.0.0.1:5432
+      # And again as it is scaled out: the tables' files in object storage
+      # (DESIGN 8.1) and the catalog in PostgreSQL. What stands in for S3
+      # checks no signature, so the keys are only words.
+      - name: Start a stand-in for S3
+        run: |
+          python3 -m venv "$RUNNER_TEMP/s3"
+          "$RUNNER_TEMP/s3/bin/pip" install --quiet -r interop/s3-requirements.txt
+          "$RUNNER_TEMP/s3/bin/moto_server" -H 127.0.0.1 -p 54330 > "$RUNNER_TEMP/s3.log" 2>&1 &
+          for _ in $(seq 30); do
+            curl --silent --fail -X PUT http://127.0.0.1:54330/helios-test && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/s3.log"
+          exit 1
+      - name: Test the store and the server with the files in object storage
+        run: cargo test --locked -p helios-store -p helios-server
+        env:
+          HELIOS_TEST_POSTGRES: postgres://helios:only-for-this-run@127.0.0.1:5432
+          HELIOS_TEST_FILES: s3://helios-test
+          AWS_ENDPOINT_URL: http://127.0.0.1:54330
+          AWS_ALLOW_HTTP: "true"
+          AWS_REGION: us-east-1
+          AWS_ACCESS_KEY_ID: only-for-this-run
+          AWS_SECRET_ACCESS_KEY: only-for-this-run
 
   # Helios writes the commit that replaces small files itself (DESIGN 16).
   # That the library that wrote a table can read it proves little, so another

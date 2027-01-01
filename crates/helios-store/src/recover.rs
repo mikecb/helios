@@ -133,7 +133,7 @@ pub async fn reachable(db: &str) -> Result<()> {
 /// second Helios can be pointed at by mistake, with a data directory of its
 /// own. It would find the first one's tables, none of their files, and set
 /// about stepping each back to a commit it could read.
-pub async fn is_this_store(db: &str, catalog: &str, warehouse: &Path) -> Result<()> {
+pub async fn is_this_store(db: &str, catalog: &str, warehouse: &str, remote: bool) -> Result<()> {
     let mut conn = connect(db).await?;
     let rows = sqlx::query(
         "SELECT table_name, metadata_location FROM iceberg_tables WHERE catalog_name = $1",
@@ -145,17 +145,128 @@ pub async fn is_this_store(db: &str, catalog: &str, warehouse: &Path) -> Result<
     conn.close().await.ok();
     for row in rows {
         let (table, location): (String, String) = (row.try_get(0)?, row.try_get(1)?);
-        if !local_path(&location).starts_with(warehouse) {
+        let here = if remote {
+            location.starts_with(&format!("{warehouse}/"))
+        } else {
+            local_path(&location).starts_with(Path::new(warehouse))
+        };
+        if !here {
             bail!(
-                "the catalog {} holds the table {table} at {location}, which is not under {}. \
-                 A catalog is one store's: this one belongs to a Helios with another data \
-                 directory, and nothing has been changed",
+                "the catalog {} holds the table {table} at {location}, which is not under \
+                 {warehouse}. A catalog is one store's: this one belongs to a Helios that keeps \
+                 its files somewhere else, and nothing has been changed",
                 crate::table::without_secrets(db),
-                warehouse.display()
             );
         }
     }
     Ok(())
+}
+
+/// The property of the catalog's namespace that names the store's writer.
+const WRITER: &str = "helios.writer";
+
+/// Has the catalog say that the Helios called `node` is the one that
+/// writes this store, or finds that it says so already.
+///
+/// A store has one writer. Each table's commits say how much of that
+/// writer's log they hold, and a second writer, with a log of its own
+/// numbered the same way, would be told its rows were already there. Where
+/// the files are on a disk a second Helios cannot see them, and is refused
+/// for that ([`is_this_store`]). Where they are objects it can, so the
+/// catalog is asked who writes: the first to ask is written down, and
+/// anyone else is refused.
+///
+/// `take_over` names a writer that is gone for good, whose place this one
+/// takes. Its log must be empty (`holds_log` says if it is not): the
+/// tables say how far the log of the one before was written, and records
+/// in a log numbered from one again would be taken for written.
+pub async fn claim(
+    db: &str,
+    catalog: &str,
+    namespace: &str,
+    node: &str,
+    take_over: Option<&str>,
+    holds_log: bool,
+) -> Result<()> {
+    let mut conn = connect(db).await?;
+    let said = crate::table::without_secrets(db);
+    // Asked, then written if the answer allows it; and asked again where
+    // another wrote between the two.
+    for _ in 0..3 {
+        let row = sqlx::query(
+            "SELECT property_value FROM iceberg_namespace_properties \
+             WHERE catalog_name = $1 AND namespace = $2 AND property_key = $3",
+        )
+        .bind(catalog)
+        .bind(namespace)
+        .bind(WRITER)
+        .fetch_optional(&mut conn)
+        .await
+        .context("asking the catalog who writes the store")?;
+        let Some(row) = row else {
+            let written = sqlx::query(
+                "INSERT INTO iceberg_namespace_properties \
+                 (catalog_name, namespace, property_key, property_value) \
+                 VALUES ($1, $2, $3, $4)",
+            )
+            .bind(catalog)
+            .bind(namespace)
+            .bind(WRITER)
+            .bind(node)
+            .execute(&mut conn)
+            .await;
+            if written.is_ok() {
+                conn.close().await.ok();
+                return Ok(());
+            }
+            continue;
+        };
+        let writer: String = row.try_get(0)?;
+        if writer == node {
+            conn.close().await.ok();
+            return Ok(());
+        }
+        if take_over != Some(writer.as_str()) {
+            let asked = match take_over {
+                Some(theirs) => {
+                    format!(" It was told to take over from {theirs}, which is not who writes.")
+                }
+                None => String::new(),
+            };
+            bail!(
+                "the catalog {said} says its store is written by the Helios {writer}, and this \
+                 one is {node}. Two cannot write one store, and nothing has been changed.{asked} \
+                 If {writer} is gone for good and this one is to take its place, start it once \
+                 with --take-over {writer}",
+            );
+        }
+        if holds_log {
+            bail!(
+                "this Helios was told to take over the store of {writer}, and its own log \
+                 holds records. The tables say how far the log of {writer} was written, and \
+                 these would be taken for written. Nothing has been changed. Take over with a \
+                 data directory that has taken nothing",
+            );
+        }
+        let taken = sqlx::query(
+            "UPDATE iceberg_namespace_properties SET property_value = $1 \
+             WHERE catalog_name = $2 AND namespace = $3 AND property_key = $4 \
+               AND property_value = $5",
+        )
+        .bind(node)
+        .bind(catalog)
+        .bind(namespace)
+        .bind(WRITER)
+        .bind(&writer)
+        .execute(&mut conn)
+        .await
+        .context("taking over the store")?;
+        if taken.rows_affected() == 1 {
+            conn.close().await.ok();
+            return Ok(());
+        }
+    }
+    bail!("the catalog {said} would not settle who writes its store: others are asking too")
 }
 
 /// The catalog's row for a table: the metadata file it names.

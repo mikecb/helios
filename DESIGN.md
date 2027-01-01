@@ -984,6 +984,37 @@ of its tables and never renames a column or removes one, so a name means in ever
 file what it means in the table. Outside engines read by number, as the format
 says, and are unaffected.
 
+**As built** (step 8, its second part). The tables' files are in the data
+directory or under the prefix of a bucket that `HELIOS_FILES` names, in S3 or in
+anything that speaks as it does. One client (the `object_store` crate's) is given
+both to the Iceberg library, which writes and reads metadata, manifests and data
+files through it, and to DataFusion, which reads the Parquet files of a query
+with it. Where a table's files are decides the rest, table by table:
+
+- **Nothing is synced.** A file on a disk is synced, with its directories, before
+  the catalog says it is part of the table (16). An object is kept once the
+  bucket has answered for it, so the commit follows the last answer.
+- **Nothing is stepped back.** A power cut can leave a disk behind the catalog,
+  and the log makes up for it (16). A bucket is not left behind, so a table
+  whose newest commit cannot be read there stops Helios starting, and it says
+  which: the bucket could not be reached, or the table is damaged.
+- **Tidying lists the prefix** where it walked the directory, and holds the same
+  line: nothing goes while anything the table needs is missing; only the kinds
+  of file Helios writes go; and only those the bucket says are over an hour old,
+  which leaves another engine's write, or a flush in flight, alone.
+- **Compaction reads its inputs whole**, one small file at a time, as it did.
+- **A search for one value** (8.2) asks a file's Bloom filters by reading the
+  end of the object and then each filter: two or three requests a file, many
+  files at once, and no rows. The word filters are read through the same client
+  as before. Neither keeps anything between queries, and what that costs against
+  a real bucket is not measured.
+
+The store and the server are tested with the files in a stand-in for S3, with
+the catalog in SQLite and in PostgreSQL. The tests that cut the power or block a
+directory are of a disk and are not run there; nothing yet takes the bucket away
+in the middle of a flush. The log, and everything Helios keeps that is not a
+table, is on the node's disk as before.
+
 ### 8.2 Indexes
 
 A log store is mostly asked for needles: one address, one hash, one username, across
@@ -1128,13 +1159,22 @@ each.
 
 What it is not yet:
 
-- **It holds table pointers and nothing else.** Definitions, checkpoints, cursors
-  and cases are still files in the data directory of the one node.
-- **A catalog is one store's.** The files are on a node's disk, so a second
-  Helios given the same database would find tables it cannot read and, having a
-  log, would step each back. It is refused instead, before anything is changed:
-  every table the catalog holds must be under the data directory. Sharing a
-  catalog is what the next parts of step 8 are for.
+- **It holds table pointers, who writes the store, and nothing else.**
+  Definitions, checkpoints, cursors and cases are still files in the data
+  directory of the one node.
+- **A catalog is one store's, and a store has one writer.** With the files on a
+  node's disk, a second Helios given the same database would find tables it
+  cannot read and, having a log, would step each back. It is refused instead,
+  before anything is changed: every table the catalog holds must be under the
+  data directory. With the files in object storage it could read them all, and
+  would be told by each table that its own log, numbered from one like the
+  first's, was written long ago. So the catalog names the writer (a property of
+  the namespace, `helios.writer`, holding a name made with the data directory),
+  the first to ask is written down, and any other is refused. A writer that is
+  gone for good is replaced by name (`--take-over`), by a Helios whose log is
+  empty. What this does not catch is a data directory copied whole and started
+  twice: the copy has the name too. That needs the writer to be seen to be
+  alive, which comes with more than one node taking records.
 - **Helios does not serve Iceberg's REST interface.** Another engine reads the
   tables through the SQL catalog itself, or from a metadata file, as CI does
   with PyIceberg. That reader has not been pointed at the PostgreSQL catalog.
@@ -2521,9 +2561,10 @@ Licence: MIT, as the siblings.
    and at query (9.4); access is by dataset and every query is recorded, and
    nothing yet detects on what was asked (14).
 8. **Scale out.** Split roles, PostgreSQL, S3. Load tests at 20 TB a day.
-   *In progress, in this order. Built: the catalog in PostgreSQL (8.5). To come:
-   the tables' files on object storage; nodes that only answer queries; more
-   than one node taking records; and what that is measured to carry.*
+   *In progress, in this order. Built: the catalog in PostgreSQL (8.5); the
+   tables' files in S3, with one writer to a store (8.1). To come: more than
+   one node writing a store; nodes that do part of the work, taking records or
+   answering queries; and what that is measured to carry.*
 9. **Heavier models.** Sequence, embedding and graph models, each against its
    baseline. Threat intelligence backwards. A pack for abuse of an API.
 

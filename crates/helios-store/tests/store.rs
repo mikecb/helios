@@ -16,6 +16,7 @@ use helios_store::{
     Compaction, Flushed, Kept, RECORDS, Retention, Store, Tidied, TimeBounds, build_batch, conform,
 };
 use helios_types::{Format, Record};
+use object_store::{ObjectStore, ObjectStoreExt};
 
 /// Where a test's store keeps its catalog.
 ///
@@ -25,19 +26,20 @@ use helios_types::{Format, Record};
 /// its catalog there instead: each data directory has a database of its
 /// own, named for the directory, so that opening the directory again finds
 /// the same catalog.
+///
+/// And with `HELIOS_TEST_FILES` set to a bucket they may fill, as
+/// `s3://bucket`, every test runs with its tables' files there, under a
+/// prefix named for the directory, reached as the environment says.
 async fn kept(dir: &Path) -> Kept {
-    let Some(server) = std::env::var("HELIOS_TEST_POSTGRES")
-        .ok()
-        .filter(|server| !server.is_empty())
-    else {
-        return Kept::default();
+    let name = named(dir);
+    let files = bucket().map(|bucket| format!("{bucket}/{name}"));
+    let Some(server) = set("HELIOS_TEST_POSTGRES") else {
+        return Kept {
+            files,
+            ..Kept::default()
+        };
     };
     use sqlx::Connection;
-    use std::hash::{Hash, Hasher};
-    std::fs::create_dir_all(dir).unwrap();
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    dir.canonicalize().unwrap().hash(&mut hasher);
-    let name = format!("helios_test_{:016x}", hasher.finish());
     sqlx::any::install_default_drivers();
     let mut admin = sqlx::AnyConnection::connect(&format!("{server}/postgres"))
         .await
@@ -59,7 +61,59 @@ async fn kept(dir: &Path) -> Kept {
     admin.close().await.unwrap();
     Kept {
         catalog: Some(format!("{server}/{name}")),
+        files,
+        ..Kept::default()
     }
+}
+
+fn set(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// What a data directory's catalog and files are called wherever they are
+/// kept outside it.
+fn named(dir: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    std::fs::create_dir_all(dir).unwrap();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    dir.canonicalize().unwrap().hash(&mut hasher);
+    format!("helios_test_{:016x}", hasher.finish())
+}
+
+/// The bucket these tests keep their tables' files in, where that is not
+/// the data directory.
+fn bucket() -> Option<String> {
+    set("HELIOS_TEST_FILES").map(|bucket| bucket.trim_end_matches('/').to_string())
+}
+
+/// A client of that bucket, and the bucket as objects are named in it.
+fn objects() -> (Arc<dyn ObjectStore>, String) {
+    let bucket = bucket().expect("these tests' files are in a bucket");
+    let client = object_store::aws::AmazonS3Builder::from_env()
+        .with_url(&bucket)
+        .build()
+        .unwrap();
+    (Arc::new(client), bucket)
+}
+
+/// An object, by the name a table gives it.
+fn object(location: &str) -> object_store::path::Path {
+    let (_, bucket) = objects();
+    object_store::path::Path::parse(location.strip_prefix(&format!("{bucket}/")).unwrap()).unwrap()
+}
+
+/// Runs what would be waited for, where nothing can be: on a thread of
+/// its own.
+fn waited<T: Send + 'static>(doing: impl Future<Output = T> + Send + 'static) -> T {
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(doing)
+    })
+    .join()
+    .unwrap()
 }
 
 async fn open(dir: &Path) -> anyhow::Result<Store> {
@@ -407,13 +461,26 @@ async fn rows_of_files(store: &Store, table: &str) -> Vec<serde_json::Value> {
     files.sort_by_key(|path| path.rsplit('/').next().unwrap().to_string());
     let mut rows = Vec::new();
     for file in files {
-        let file = std::fs::File::open(file.trim_start_matches("file://")).unwrap();
-        let reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
-            .unwrap()
-            .build()
-            .unwrap();
-        for batch in reader {
-            rows.extend(json_rows(&batch.unwrap()));
+        use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+        let batches: Vec<RecordBatch> = if bucket().is_some() {
+            let whole = objects().0.get(&object(&file)).await.unwrap();
+            ParquetRecordBatchReaderBuilder::try_new(whole.bytes().await.unwrap())
+                .unwrap()
+                .build()
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        } else {
+            let file = std::fs::File::open(file.trim_start_matches("file://")).unwrap();
+            ParquetRecordBatchReaderBuilder::try_new(file)
+                .unwrap()
+                .build()
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        for batch in &batches {
+            rows.extend(json_rows(batch));
         }
     }
     rows
@@ -694,6 +761,27 @@ async fn a_store_from_before_tables_of_events_keeps_its_records() {
 fn files_under(dir: &std::path::Path, suffix: &str) -> (Vec<std::path::PathBuf>, u64) {
     let mut found = Vec::new();
     let mut bytes = 0;
+    if bucket().is_some() {
+        // The tables' files are objects: those under the prefix that is
+        // this directory's, by the names the tables give them.
+        let (client, bucket) = objects();
+        let prefix = object_store::path::Path::parse(named(dir)).unwrap();
+        let suffix = suffix.to_string();
+        return waited(async move {
+            let all: Vec<_> = client.list(Some(&prefix)).try_collect().await.unwrap();
+            for one in all {
+                if one.location.as_ref().ends_with(&suffix) {
+                    bytes += one.size;
+                    found.push(std::path::PathBuf::from(format!(
+                        "{bucket}/{}",
+                        one.location
+                    )));
+                }
+            }
+            found.sort();
+            (found, bytes)
+        });
+    }
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -715,8 +803,13 @@ fn hours(n: u64) -> std::time::Duration {
     std::time::Duration::from_secs(n * 3600)
 }
 
-/// Makes a file look as if it was last written `ago` before now.
+/// Makes a file look as if it was last written `ago` before now. An
+/// object cannot be made to: a test that runs on objects too also moves
+/// the clock on, past when they were written.
 fn age(path: &std::path::Path, ago: std::time::Duration) {
+    if bucket().is_some() {
+        return;
+    }
     let file = std::fs::File::options().write(true).open(path).unwrap();
     file.set_modified(std::time::SystemTime::now() - ago)
         .unwrap();
@@ -773,7 +866,14 @@ async fn old_snapshots_are_expired_and_what_only_they_needed_is_removed() {
     // all. What is left of it is mostly the names of the hundred before it.
     let newest = metadata_after
         .iter()
-        .map(|p| std::fs::metadata(p).unwrap().len())
+        .map(|p| {
+            if bucket().is_some() {
+                let at = object(p.to_str().unwrap());
+                waited(async move { objects().0.head(&at).await.unwrap().size })
+            } else {
+                std::fs::metadata(p).unwrap().len()
+            }
+        })
         .min()
         .unwrap();
     assert!(
@@ -803,6 +903,11 @@ async fn old_snapshots_are_expired_and_what_only_they_needed_is_removed() {
 
 #[tokio::test]
 async fn a_file_nothing_refers_to_is_removed_only_if_old_and_of_a_kind_helios_writes() {
+    // Of a disk, and of nothing else: what object storage has answered
+    // for it keeps, and a file cannot be made to look old there.
+    if bucket().is_some() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let store = open(dir.path()).await.unwrap();
@@ -856,6 +961,11 @@ async fn a_file_nothing_refers_to_is_removed_only_if_old_and_of_a_kind_helios_wr
 
 #[tokio::test]
 async fn nothing_is_removed_while_a_file_the_table_needs_is_missing() {
+    // Of a disk, and of nothing else: what object storage has answered
+    // for it keeps, and a file cannot be made to look old there.
+    if bucket().is_some() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path()).await.unwrap();
     for seq in 1..=3 {
@@ -905,6 +1015,11 @@ async fn failure(opening: impl Future<Output = anyhow::Result<Store>>) -> String
 
 #[tokio::test]
 async fn a_commit_whose_metadata_never_reached_the_disk_is_stepped_back_for_the_log_to_replay() {
+    // Of a disk, and of nothing else: what object storage has answered
+    // for it keeps, and a file cannot be made to look old there.
+    if bucket().is_some() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     two_commits(dir.path()).await;
     // A power cut just after the second commit: the catalog has it, and the
@@ -953,6 +1068,11 @@ async fn a_commit_whose_metadata_never_reached_the_disk_is_stepped_back_for_the_
 
 #[tokio::test]
 async fn a_commit_whose_data_never_reached_the_disk_is_stepped_back_too() {
+    // Of a disk, and of nothing else: what object storage has answered
+    // for it keeps, and a file cannot be made to look old there.
+    if bucket().is_some() {
+        return;
+    }
     for cut_short in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let data = two_commits(dir.path()).await;
@@ -1002,6 +1122,11 @@ async fn a_commit_whose_data_never_reached_the_disk_is_stepped_back_too() {
 
 #[tokio::test]
 async fn a_lost_commit_that_only_expired_snapshots_is_stepped_back_too() {
+    // Of a disk, and of nothing else: what object storage has answered
+    // for it keeps, and a file cannot be made to look old there.
+    if bucket().is_some() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     two_commits(dir.path()).await;
     let store = open(dir.path()).await.unwrap();
@@ -1221,7 +1346,9 @@ async fn compaction_and_flushes_go_on_together_and_every_row_is_there_once() {
         .map(|r| r["raw"].as_str().unwrap())
         .collect();
     assert_eq!(live.len() as u64, FIRST + MORE);
-    assert!(manifests_of(&store, RECORDS).await <= 2);
+    // One manifest for what was merged, and one for each file that came
+    // after the last merge: fewer of those than would have been merged.
+    assert!(manifests_of(&store, RECORDS).await < policy.min_files);
 
     drop(store);
     let store = open(dir.path()).await.unwrap();
@@ -1278,18 +1405,153 @@ async fn a_catalog_that_is_another_stores_is_refused_and_left_alone() {
         .unwrap();
     }
     let said = failure(Store::open_kept(other.path(), &theirs, Some(&[]))).await;
-    assert!(
-        said.contains("holds the table records at")
-            && said.contains("A catalog is one store's")
-            && said.contains("nothing has been changed"),
-        "{said}"
-    );
+    if bucket().is_none() {
+        assert!(
+            said.contains("holds the table records at")
+                && said.contains("A catalog is one store's")
+                && said.contains("nothing has been changed"),
+            "{said}"
+        );
+    } else {
+        // Where the files are objects the second can read them all, and
+        // would write to the first one's tables as if its own log were
+        // theirs. The catalog says who writes, and it is not this one.
+        assert!(
+            said.contains("Two cannot write one store")
+                && said.contains("nothing has been changed")
+                && said.contains("--take-over"),
+            "{said}"
+        );
+    }
     // It found none of the first one's files, and with a log to make up for
     // them would have stepped each table back. Nothing was: the first opens
     // as it was.
     let store = open(dir.path()).await.unwrap();
     assert!(store.stepped_back().is_empty() && store.damaged().is_empty());
     assert_eq!(committed(&store).await.num_rows(), 1);
+    let first = store.node().to_string();
+    drop(store);
+    if bucket().is_none() {
+        return;
+    }
+
+    // The first is gone for good, and the second is told to take its
+    // place, by the name the refusal gave. Told the wrong name it is
+    // refused as before.
+    let taking = |from: &str| Kept {
+        take_over: Some(from.to_string()),
+        ..theirs.clone()
+    };
+    let said = failure(Store::open_kept(
+        other.path(),
+        &taking("somebody-else"),
+        None,
+    ))
+    .await;
+    assert!(said.contains("which is not who writes"), "{said}");
+    // Nor may it with a log of its own that holds records: the tables
+    // would take them for the first one's, written long ago.
+    let said = failure(Store::open_kept(other.path(), &taking(&first), Some(&[1]))).await;
+    assert!(said.contains("its own log holds records"), "{said}");
+    let store = Store::open_kept(other.path(), &taking(&first), Some(&[]))
+        .await
+        .unwrap();
+    assert_ne!(store.node(), first);
+    assert_eq!(committed(&store).await.num_rows(), 1);
+    // It goes on from where the first left off: the log a table says it
+    // holds is the first one's, and the second's is numbered after it.
+    assert_eq!(store.committed_wal_seq(RECORDS), Some(1));
+    append(&store, &[json("a", NOON, r#"{"n":2}"#)], Some(2));
+    store.flush().await.unwrap().unwrap();
+    drop(store);
+    // And opens again with nothing said.
+    let store = Store::open_kept(other.path(), &theirs, None).await.unwrap();
+    assert_eq!(committed(&store).await.num_rows(), 2);
+    drop(store);
+    // The first, should it come back, is the one refused: where the two
+    // ask the same catalog. A catalog in a file beside each is two
+    // catalogs from the moment it is copied, and neither hears of the
+    // other.
+    if theirs.catalog.is_some() {
+        let said = failure(open(dir.path())).await;
+        assert!(said.contains("Two cannot write one store"), "{said}");
+    }
+}
+
+#[tokio::test]
+async fn an_object_nothing_refers_to_is_removed_only_if_old_and_of_a_kind_helios_writes() {
+    // The same as of a file on a disk, for a table kept in object storage.
+    if bucket().is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path()).await.unwrap();
+    for seq in 1..=2 {
+        append(&store, &[json("a", NOON + seq * HOUR, r#"{"n":1}"#)], None);
+        store.flush().await.unwrap().unwrap();
+    }
+    let (data, _) = files_under(dir.path(), ".parquet");
+    let partition = data[0].parent().unwrap().to_str().unwrap().to_string();
+    let metadata = files_under(dir.path(), ".metadata.json").0[0]
+        .parent()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let (client, _) = objects();
+    let put = |location: String| {
+        let client = client.clone();
+        async move {
+            client
+                .put(&object(&location), "not really".into())
+                .await
+                .unwrap();
+            location
+        }
+    };
+    let there = |location: String| {
+        let client = client.clone();
+        async move { client.head(&object(&location)).await.is_ok() }
+    };
+
+    // Left by a flush that failed, a while ago and just now. Nothing can
+    // be made to look old here, so a while is two seconds.
+    let old = put(format!("{partition}/left-behind.parquet")).await;
+    // Not Helios's to judge.
+    let notes = put(format!("{partition}/notes.txt")).await;
+    let manifest = put(format!("{metadata}/left-behind.avro")).await;
+    let earlier = put(format!("{metadata}/00000-left-behind.metadata.json")).await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let new = put(format!("{partition}/just-written.parquet")).await;
+    let retention = Retention {
+        unreferenced: std::time::Duration::from_secs(2),
+        ..Retention::default()
+    };
+
+    let tidied = store
+        .tidy(&retention, std::time::SystemTime::now())
+        .await
+        .unwrap();
+    assert_eq!((tidied.snapshots, tidied.files, tidied.bytes), (0, 3, 30));
+    for gone in [&old, &manifest, &earlier] {
+        assert!(!there(gone.clone()).await, "{gone}");
+    }
+    for kept in [&new, &notes, &data[0].to_str().unwrap().to_string()] {
+        assert!(there(kept.clone()).await, "{kept}");
+    }
+    assert_eq!(committed(&store).await.num_rows(), 2);
+
+    // With an object the table needs missing, what the table says of its
+    // objects cannot be trusted to say which are not its own: nothing
+    // goes, however old.
+    client
+        .delete(&object(data[1].to_str().unwrap()))
+        .await
+        .unwrap();
+    let later = std::time::SystemTime::now() + hours(7);
+    let failed = store.tidy(&retention, later).await.unwrap_err();
+    assert!(format!("{failed:#}").contains("is missing"), "{failed:#}");
+    assert!(there(new.clone()).await);
 }
 
 #[tokio::test]
@@ -1298,6 +1560,7 @@ async fn a_catalog_that_cannot_be_used_says_which_without_what_lets_one_in() {
     // Nothing listens there.
     let kept = Kept {
         catalog: Some("postgres://helios:not-to-be-said@127.0.0.1:9/helios?sslmode=disable".into()),
+        ..Kept::default()
     };
     let said = failure(Store::open_kept(dir.path(), &kept, None)).await;
     assert!(
@@ -1307,6 +1570,7 @@ async fn a_catalog_that_cannot_be_used_says_which_without_what_lets_one_in() {
     // And a kind of database Helios keeps no catalog in.
     let kept = Kept {
         catalog: Some("mysql://helios:not-to-be-said@127.0.0.1/helios".into()),
+        ..Kept::default()
     };
     let said = failure(Store::open_kept(dir.path(), &kept, None)).await;
     assert!(

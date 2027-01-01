@@ -45,6 +45,8 @@ iceberg-catalog-sql = "0.11"
 iceberg-datafusion = "0.11"
 ipnet = "2"
 libc = "0.2"
+# The same one DataFusion reads with, here with its client for S3.
+object_store = { version = "0.13", features = ["aws"] }
 parquet = "58"
 regex = "1"
 # Rego, for graph patterns (DESIGN 9.2). Only what reads nothing and is the
@@ -65,5 +67,6 @@ tracing-subscriber = "0.3"
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "logs", "with-serde"] }
 prost = "0.14"
 tonic = { version = "0.14", default-features = false, features = ["gzip"] }
+typetag = "0.2"
 url = "2"
 uuid = { version = "1", features = ["v7"] }

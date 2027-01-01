@@ -7,14 +7,11 @@
 //! refers to the manifest.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
 use iceberg::spec::{Literal, Manifest, ManifestFile, PrimitiveLiteral};
 use iceberg::table::Table;
-
-use crate::table::local_path;
 
 /// A live data file, as far as choosing what to keep and what to merge needs.
 #[derive(Clone, Debug)]
@@ -70,10 +67,11 @@ impl Manifests {
         Ok(files)
     }
 
-    /// Forgets the manifests of the table in `table_dir` that nothing
+    /// Forgets the manifests of the table kept at `location` that nothing
     /// refers to any longer.
-    pub fn keep_only(&mut self, table_dir: &Path, referred: &HashSet<String>) {
+    pub fn keep_only(&mut self, location: &str, referred: &HashSet<String>) {
+        let under = format!("{}/", location.trim_end_matches('/'));
         self.live
-            .retain(|path, _| referred.contains(path) || !local_path(path).starts_with(table_dir));
+            .retain(|path, _| referred.contains(path) || !path.starts_with(&under));
     }
 }

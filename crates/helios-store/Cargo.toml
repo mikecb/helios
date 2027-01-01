@@ -9,18 +9,23 @@ helios-types.workspace = true
 helios-parse.workspace = true
 anyhow.workspace = true
 arrow.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+futures.workspace = true
 iceberg.workspace = true
 iceberg-catalog-sql.workspace = true
 memchr = "2"
+object_store.workspace = true
 twox-hash = { version = "2", default-features = false, features = ["xxhash3_64"] }
 parquet.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
+typetag.workspace = true
+url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 arrow = { workspace = true, features = ["json"] }
-futures.workspace = true
 tempfile.workspace = true
-bytes.workspace = true

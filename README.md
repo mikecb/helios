@@ -22,9 +22,9 @@ Records come in over HTTP and syslog, are written to a write-ahead log before th
 are acknowledged, and can be queried with SQL within a fraction of a second. A
 record whose dataset has a mapping becomes an [OCSF](https://schema.ocsf.io) event
 in a table of that dataset's own; the rest are kept as they came. About once a
-minute everything is committed to Apache Iceberg tables of Parquet files on local
-disk, with a SQLite catalog beside them or one in PostgreSQL, and the small files
-of each hour are merged once the hour has settled. A search for one value in a column a pack has
+minute everything is committed to Apache Iceberg tables of Parquet files, on local
+disk or in S3, with a SQLite catalog beside them or one in PostgreSQL, and the small
+files of each hour are merged once the hour has settled. A search for one value in a column a pack has
 named opens only the files that could hold it. Agents can read all of it and
 propose mappings, and Helios can run two of its own. Rules a person has turned
 on run on events as they arrive and write what they find to a table of signals.
@@ -541,6 +541,53 @@ itself changes little: one Helios, with its catalog somewhere that is backed up
 and looked after already. A catalog is one Helios's. Give each its own database:
 one pointed at another's finds tables whose files it does not have, and refuses to
 start, having changed nothing.
+
+### The files in S3
+
+The tables' files are in the data directory unless `HELIOS_FILES` names a bucket,
+and a prefix in it that is this store's alone:
+
+```bash
+HELIOS_FILES=s3://my-bucket/helios HELIOS_CATALOG=postgres://helios@db.example/helios helios serve
+```
+
+What lets Helios in is read from the environment as every S3 client reads it
+(`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`), or is what the
+machine was given. `AWS_ENDPOINT_URL` names anything else that speaks as S3 does,
+MinIO on a NAS for one, and `AWS_ALLOW_HTTP=true` lets that be reached without
+TLS. Helios needs to read, write, list and delete under the prefix, and asks
+once at start whether it can.
+
+With the files there and the catalog in PostgreSQL, everything queried is
+somewhere other than the node: a node that is lost takes with it only what it had
+acknowledged in the last minute and not yet committed, which is in its log. The
+log, the cases and Helios's other records are still in the data directory.
+
+A store has one writer. The first Helios to open a store is written down in the
+catalog as the one that writes it, under a name made with its data directory and
+kept there in `node`. Another pointed at the same catalog and bucket is refused,
+and told that name, since each table says how much of its writer's log it holds
+and a second log would be taken for the first. If the writer is gone for good,
+start its replacement once, with a data directory that has taken nothing, and
+`--take-over` and that name.
+
+Things to know:
+
+- **Keep a SQLite catalog with files in S3 to one copy.** It works, and suits one
+  node with a NAS behind it. But a data directory copied to a second machine is a
+  second catalog of the same files, and neither Helios hears of the other. The
+  writer's name is in the copy too. Use PostgreSQL where more than one machine
+  could ever start.
+- **A file nothing refers to is judged by the time the bucket says it was
+  written**, against this node's clock. A file is left for an hour before it is
+  removed, so only a clock wrong by most of an hour matters.
+- **Set the bucket to abort unfinished multipart uploads after a day.** A large
+  file is sent in parts, and the parts of one that was never finished are not
+  objects: Helios cannot list them, and does not remove them.
+- **A search for one value asks each file that might hold it two or three small
+  questions** over the network where it read a few kilobytes of a local file. It
+  asks thirty-two files at once. What that costs on a large table is not
+  measured.
 
 ### Guarding it
 
@@ -1807,9 +1854,9 @@ the changes after it. What to know about it:
 
 ### What it does not do yet
 
-- It runs on one node. The catalog can be kept in PostgreSQL; the tables'
-  files are on that node's disk, and so are the log, the cases and
-  everything else Helios keeps. Two Helioses cannot share a catalog.
+- It runs on one node. The catalog can be kept in PostgreSQL and the tables'
+  files in S3; the log, the cases and everything else Helios keeps are on
+  that node's disk. A store has one writer, and nothing else reads it yet.
 - A replay is of one detection, takes ten minutes at most, and is not kept
   beyond its counts. A rule on a derived dataset replays over the events
   that were derived, and not over what the derivation would make now.
@@ -1917,6 +1964,27 @@ databases in, one for each test:
 
 ```bash
 HELIOS_TEST_POSTGRES=postgres://helios@127.0.0.1:5432 cargo test --locked -p helios-store -p helios-server
+```
+
+And with the tables' files in S3, with `HELIOS_TEST_FILES` naming a bucket the
+tests may fill, reached as the `AWS_` variables say. CI uses
+[moto](https://github.com/getmoto/moto) as the bucket; the tests that cut the
+power or block a directory are of a disk, and pass without doing anything:
+
+```bash
+pip install -r interop/s3-requirements.txt
+```
+
+```bash
+moto_server -H 127.0.0.1 -p 54330
+```
+
+```bash
+curl -X PUT http://127.0.0.1:54330/helios-test
+```
+
+```bash
+AWS_ENDPOINT_URL=http://127.0.0.1:54330 AWS_ALLOW_HTTP=true AWS_REGION=us-east-1 AWS_ACCESS_KEY_ID=x AWS_SECRET_ACCESS_KEY=x HELIOS_TEST_FILES=s3://helios-test cargo test --locked -p helios-store -p helios-server
 ```
 
 The compiler is pinned in `rust-toolchain.toml`, so a checkout and CI build with the

@@ -163,6 +163,11 @@ async fn context(
         runtime = runtime.with_memory_limit(bytes, 1.0);
     }
     let ctx = SessionContext::new_with_config_rt(config, runtime.build_arc()?);
+    // Where the tables' files are objects, they are read with the client
+    // that wrote them.
+    if let Some((bucket, client)) = store.object_store() {
+        ctx.register_object_store(&bucket, client);
+    }
     ctx.register_udf(functions::json_get());
     ctx.register_udf(functions::has_word());
 
