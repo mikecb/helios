@@ -447,3 +447,200 @@ async fn a_case_is_referred_to_horae_and_what_root_did_is_published_as_usage() {
     assert!(!ok);
     assert!(err.contains("disposed of"), "{err}");
 }
+
+/// Something that takes nudges, and keeps what each said.
+async fn nudged() -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    let taken = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let keeps = taken.clone();
+    let app = axum::Router::new().route(
+        "/nudge",
+        axum::routing::post(move |axum::Json(said): axum::Json<Value>| {
+            let keeps = keeps.clone();
+            async move {
+                keeps.lock().unwrap().push(said);
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/nudge", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, taken)
+}
+
+async fn until(server: &Running, path: &str, wanted: impl Fn(&Value) -> bool) -> Value {
+    let started = std::time::Instant::now();
+    loop {
+        let found = get(server, path).await;
+        if wanted(&found) {
+            return found;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{path} never was as wanted: {found}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_case_asks_that_an_account_be_suspended_and_helios_watches_whether_it_was() {
+    let data = tempfile::tempdir().unwrap();
+    let packs = tempfile::tempdir().unwrap();
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sshd");
+    let sshd = packs.path().join("sshd");
+    copy_dir(&from, &sshd);
+    // Edges are told of when their stretch is over: a second here, and
+    // two to wait, since sshd's time has no fraction.
+    for file in ["address_to_host.yml", "user_to_host.yml"] {
+        let path = sshd.join("derivations").join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{text}within: 1s\nwait: 2s\n")).unwrap();
+    }
+    let (nudge, nudges) = nudged().await;
+    let mut config = config(data.path(), packs.path());
+    config.nudge = vec![nudge];
+    let server = start(config).await.unwrap();
+    let rule = "sshd/root_login_accepted";
+    let (ok, out, err) = helios(&server, &["replay", rule, "--from", "1d"]).await;
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = helios(&server, &["detection", "enable", rule]).await;
+    assert!(ok, "{out}{err}");
+    root_logs_in(&server).await;
+    root_logs_in(&server).await;
+    wait_for_signals(&server, 2).await;
+    let id = open_cases(&server).await[0]["case"].as_i64().unwrap();
+    let (ok, out, _) = helios(&server, &["case", "requests"]).await;
+    assert!(ok);
+    assert_eq!(out, "nothing is asked for\n");
+    assert!(nudges.lock().unwrap().is_empty());
+
+    // What Helios will not ask, it says.
+    let case = id.to_string();
+    let (ok, _, err) = helios(&server, &["case", "contain", &case, "isolate", "user:root"]).await;
+    assert!(!ok);
+    assert!(
+        err.contains("409") && err.contains("isolate is asked of host, interface, address"),
+        "{err}"
+    );
+    // A person asks that the account be suspended.
+    let asked = [
+        "case",
+        "contain",
+        &case,
+        "suspend",
+        "user:root",
+        "--note",
+        "nobody logs in as root here",
+    ];
+    let (ok, out, err) = helios(&server, &asked).await;
+    assert!(ok, "{err}");
+    assert!(
+        out.contains("request 1  suspend user:root  by ada at "),
+        "{out}"
+    );
+    assert!(out.contains("nobody logs in as root here"), "{out}");
+    assert!(
+        out.contains("it is published for whoever owns user:root to do; Helios does not do it"),
+        "{out}"
+    );
+    let (ok, _, err) = helios(&server, &asked).await;
+    assert!(!ok);
+    assert!(err.contains("asked for already, as request 1"), "{err}");
+
+    // It is published, with the case that is the reason, and whoever
+    // reads the feed is told to read it now and nothing else.
+    let published = feed(&server, "/feeds/v1/requests/snapshot").await;
+    assert_eq!(published.len(), 1, "{published:?}");
+    assert_eq!(published[0]["op"], "upsert");
+    assert_eq!(published[0]["key"], json!({"request": 1}));
+    let record = &published[0]["record"];
+    assert_eq!(record["action"], "suspend");
+    assert_eq!(record["target"]["entity"], "user:root");
+    assert_eq!(record["target"]["in_case"], true);
+    assert_eq!(record["asked_by"], "ada");
+    assert_eq!(record["case"]["case"], id);
+    assert_eq!(record["case"]["detections"], json!([rule]));
+    assert_eq!(record["case"]["severity"], "Medium");
+    let of_case = feed(&server, "/feeds/v1/detections/snapshot").await;
+    assert_eq!(
+        of_case[0]["record"]["requests"],
+        json!([{"request": 1, "action": "suspend", "target": "user:root"}])
+    );
+    let started = std::time::Instant::now();
+    while nudges.lock().unwrap().is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(10), "no nudge came");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(nudges.lock().unwrap()[0], json!({"read": "requests"}));
+
+    // Nothing has been seen of the account since, so far as the graph
+    // knows. Then it logs in again, and it worked: the request has not
+    // taken, and Helios says so.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    root_logs_in(&server).await;
+    let shown = until(&server, &format!("/v1/cases/{id}"), |case| {
+        case["requests"][0]["since"]["reading"] == "still_succeeding"
+    })
+    .await;
+    let since = &shown["requests"][0]["since"];
+    assert_eq!(since["succeeded"], 1, "{since}");
+    assert_eq!(since["refused"], 0);
+    assert!(since["last_succeeded"].is_string());
+    let (ok, out, err) = helios(&server, &["case", "show", &case]).await;
+    assert!(ok, "{err}");
+    assert!(
+        out.contains("\nasked for:\n  request 1  suspend user:root"),
+        "{out}"
+    );
+    assert!(
+        out.contains("since then it has still got somewhere: 1 times, last at "),
+        "{out}"
+    );
+    let (ok, out, err) = helios(&server, &["case", "requests"]).await;
+    assert!(ok, "{err}");
+    assert!(
+        out.starts_with(&format!("case {id}\n  request 1  suspend user:root")),
+        "{out}"
+    );
+    let listed = get(&server, "/v1/requests").await;
+    assert_eq!(
+        listed["requests"][0]["since"]["reading"],
+        "still_succeeding"
+    );
+    assert_eq!(listed["actions"].as_array().unwrap().len(), 4);
+
+    // It is taken back: the request is retired with who said so, and
+    // that too is something to read now.
+    let before = nudges.lock().unwrap().len();
+    let back = ["case", "withdraw", "1", "--note", "root is the deploy job"];
+    let (ok, out, err) = helios(&server, &back).await;
+    assert!(ok, "{err}");
+    assert!(out.contains("withdrawn by ada at "), "{out}");
+    assert!(out.contains(": root is the deploy job"), "{out}");
+    let told = feed(&server, "/feeds/v1/requests/changes?after=0").await;
+    let ops: Vec<&str> = told
+        .iter()
+        .map(|line| line["op"].as_str().unwrap())
+        .collect();
+    assert_eq!(*ops.first().unwrap(), "upsert");
+    assert_eq!(*ops.last().unwrap(), "retire");
+    let last = &told.last().unwrap()["record"];
+    assert_eq!(last["withdrawn_by"], "ada");
+    assert_eq!(last["withdrawn_because"], "root is the deploy job");
+    // What is so now says that it is over, for a reader that held it.
+    let now = feed(&server, "/feeds/v1/requests/snapshot").await;
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert_eq!(now[0]["op"], "retire");
+    let started = std::time::Instant::now();
+    while nudges.lock().unwrap().len() <= before {
+        assert!(started.elapsed() < Duration::from_secs(10), "no nudge came");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (ok, _, err) = helios(&server, &back).await;
+    assert!(!ok);
+    assert!(err.contains("withdrawn already"), "{err}");
+    let stats = get(&server, "/v1/stats").await;
+    assert_eq!(stats["nudges"]["to"], 1);
+    assert_eq!(stats["nudges"]["failed"], 0);
+    assert_eq!(stats["cases"]["open_requests"], 0);
+}

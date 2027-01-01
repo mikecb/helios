@@ -31,11 +31,14 @@ pub const DETECTIONS: &str = "detections";
 pub const REFERRALS: &str = "referrals";
 /// What each account did to each thing, and the day it last did.
 pub const USAGE: &str = "usage";
+/// What a case asks to have done about something, for whoever owns the
+/// thing to do (DESIGN 13.4).
+pub const REQUESTS: &str = "requests";
 /// The feeds there are.
-pub const FEEDS: [&str; 5] = [EVENTS, SERIES, DETECTIONS, REFERRALS, USAGE];
+pub const FEEDS: [&str; 6] = [EVENTS, SERIES, DETECTIONS, REFERRALS, USAGE, REQUESTS];
 /// The feeds whose records last until they are retired: what they say is
 /// so until something says otherwise, however long ago it was said.
-const LASTING: [&str; 3] = [DETECTIONS, REFERRALS, USAGE];
+const LASTING: [&str; 4] = [DETECTIONS, REFERRALS, USAGE, REQUESTS];
 
 /// The convention's version of a line.
 const VERSION: u32 = 1;

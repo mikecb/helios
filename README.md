@@ -835,11 +835,77 @@ the place of the oldest, which is given up. A referral ends with its case.
   nothing accounts for, several cases opening at once on entities that share
   nothing, and signals gathering on an entity for days under the line.
 
+#### Asking for something to be contained
+
+Helios changes nothing outside itself (DESIGN 13.4). What it can do about an
+account that should not be logging in is ask whoever owns the account, with
+the case as the reason:
+
+```bash
+./target/release/helios case contain 1 suspend user:deploy --note "key seen on a laptop that is not ours"
+```
+
+Four things can be asked for: `end_sessions` and `suspend`, of a `user`, a
+`key` or a `service`; `isolate`, of a `host`, an `interface` or an `address`;
+and `block`, of an `address` or a `domain`. The thing need not be one the case
+is about. The request is kept with the case and published in the `requests`
+[feed](FEEDS.md#requests), with what the case is and what found it, so that
+whoever reads it can tell whether this is something it has been told to do
+at once. The case's own line in `detections` lists what is asked for because
+of it, for a system that owns what Nomos does not (a product's own accounts).
+
+Feeds are read every few minutes, which is too slow for this. So where Helios
+is started with somewhere to say so, it says, each time a request is made,
+changes or is taken back, that the feed has something to read now:
+
+```bash
+./target/release/helios serve --nudge https://nomos.example/hooks/helios
+```
+
+That is a `POST` of `{"read": "requests"}` and nothing else: the feed is the
+record, and a nudge that is lost costs the minutes until the feed is next
+read. It is sent once and not again.
+
+Helios then watches the thing it asked about. `helios case show` and
+`helios case requests` say of each request that stands what the thing has
+done since it was asked: still getting somewhere (`still_succeeding`, with
+how often and when last), only refused (`only_refused`), or nothing seen
+(`nothing_seen`). That is Helios's own check that the request took, from the
+logs and not from being told.
+
+```bash
+./target/release/helios case withdraw 1 --note "it is the deploy job"
+```
+
+takes a request back, which retires it in the feed with who said so.
+Disposing of a case as `benign` or `expected` takes back what was asked
+because of it. Disposing of it as `true` does not: the account is still what
+it was, and the request stands until a person withdraws it. What to know:
+
+- **Nothing acts on a request yet.** Nomos has no containment actions and
+  reads neither the feed nor a nudge, so today a request is a record of what
+  a person asked and a watch on whether it happened some other way.
+- **No answer is read.** Helios does not learn that a request was done,
+  refused, or when; it sees only what the logs show afterwards. A login in
+  the minute before the action took looks the same as one after.
+- Only a person asks. No detection asks by itself and no agent can, since
+  nothing yet approves a class of request in advance, which is what would
+  make asking at machine speed safe (DESIGN 13.4).
+- What is watched is what the graph is told of, which is a stretch behind
+  (a minute, for the packs here), and only what some pack makes an edge of.
+  For an account it is what the account did; for a host or an address, also
+  what was done to it. `nothing_seen` of a thing the graph has never held
+  (`known` false) says nothing.
+- An address bound to a hardware address when it was asked about is watched,
+  and published, as that interface (`meant`), since an address is lent.
+- At most twenty requests stand for a case at once.
+
 Disposing of a case spends its signals: what happened to its entities before
 then does not count towards another alert. The same is over HTTP: `GET
 /v1/alerts`, `GET /v1/cases`, `GET /v1/cases/{id}` (with the signals on its
-entities, in order), `POST /v1/cases/{id}/dispose` and
-`POST /v1/cases/{id}/refer`. `GET /v1/cases` takes
+entities, in order), `POST /v1/cases/{id}/dispose`,
+`POST /v1/cases/{id}/refer`, `POST /v1/cases/{id}/contain`, `GET
+/v1/requests` and `POST /v1/requests/{id}/withdraw`. `GET /v1/cases` takes
 `detection=` for the cases a detection had a part in and `entity=` for those
 with an alert on an entity. Cases that are open are published in the
 `detections` [feed](FEEDS.md) and retired there when closed.
@@ -849,8 +915,8 @@ with an alert on an entity. Cases that are open are published in the
 - An alert stays open until its case is disposed of, however old its signals.
   Nothing closes a case by itself, and nothing reopens one.
 - Signals do not yet land on rings, which is what finds several people each a
-  little odd (step 7). A case has no timeline of attempts and outcomes and no
-  statement of where it could go next (step 6); it shows its signals in order.
+  little odd (step 7). A case has no one timeline of attempts and outcomes;
+  it shows its signals in order, and a walk from any of them.
 - What is spent goes by the event's time. An event that happened before a
   case was disposed of and arrives after is not counted for its entities.
 - Scores are held in memory and read again from the last seven days of
@@ -1193,12 +1259,13 @@ counted once. What to know about it:
 ### Feeds
 
 Helios publishes what the systems beside it read, in the shape they all
-publish in ([FEEDS.md](FEEDS.md); DESIGN 13.2). Five feeds so far: `events`,
+publish in ([FEEDS.md](FEEDS.md); DESIGN 13.2). Six feeds so far: `events`,
 the derived events of derivations that say `publish: true`; `series`, what
 each dataset received an hour and what each key of a published rate did;
 `detections`, the cases that are open; `referrals`, the cases Helios asks
-Horae about; and `usage`, what each account did to what and the day it last
-did, for Nomos to set beside what the account is allowed.
+Horae about; `usage`, what each account did to what and the day it last
+did, for Nomos to set beside what the account is allowed; and `requests`,
+what a case asks to have contained.
 
 ```bash
 curl -sS http://127.0.0.1:8760/feeds/v1/events/snapshot
@@ -1209,8 +1276,8 @@ A reader takes a snapshot, keeps the cursor its last line names, and asks for
 the changes after it. What to know about it:
 
 - Nothing reads them yet but a test that reads as the convention says to.
-  Horae reading them is a change to Horae, and Nomos reading `usage` a change
-  to Nomos.
+  Horae reading them is a change to Horae, and Nomos reading `usage` or
+  `requests` a change to Nomos.
 - The three other feeds of DESIGN 13.2 are not built.
 - `usage` says what an interaction's predicate says (`authenticated_to`,
   `read`), by the day. It does not say which permission was exercised in the

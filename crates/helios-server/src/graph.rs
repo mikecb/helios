@@ -399,6 +399,60 @@ impl Edges {
     }
 }
 
+/// What an entity has done and had done to it since a time: what worked
+/// and what did not, and when each last was. Helios's own check that a
+/// request to contain it took (DESIGN 13.4): something contained stops
+/// succeeding. `inbound` says whether what was done to it counts too, as
+/// it does for a host held off the network and does not for an account.
+pub fn since(edges: &Edges, entity: &str, at: i64, inbound: bool) -> Value {
+    let Ok(entity) = Entity::parse(entity) else {
+        return Value::Null;
+    };
+    let direction = match inbound {
+        true => Direction::Both,
+        false => Direction::Out,
+    };
+    let window = Window {
+        from: Some(at),
+        to: None,
+    };
+    let found = edges
+        .with(|graph| graph.neighbours(&entity, direction, window, None, None, MOST_NEIGHBOURS));
+    let (mut worked, mut refused) = (0u64, 0u64);
+    let (mut last_worked, mut last_refused) = (None::<i64>, None::<i64>);
+    let mut approximate = false;
+    for neighbour in &found.neighbours {
+        // A stretch that began before then may hold only what came before.
+        if neighbour.last <= at {
+            continue;
+        }
+        approximate |= neighbour.approximate;
+        let (count, last) = match neighbour.outcome {
+            "succeeded" => (&mut worked, &mut last_worked),
+            "failed" | "denied" => (&mut refused, &mut last_refused),
+            _ => continue,
+        };
+        *count += neighbour.count;
+        *last = (*last).max(Some(neighbour.last));
+    }
+    let reading = match (worked, refused) {
+        (1.., _) => "still_succeeding",
+        (0, 1..) => "only_refused",
+        (0, 0) => "nothing_seen",
+    };
+    json!({
+        "known": found.known,
+        "succeeded": worked,
+        "last_succeeded": last_worked.and_then(rfc3339),
+        "refused": refused,
+        "last_refused": last_refused.and_then(rfc3339),
+        // The counts may take in some of what came just before.
+        "approximate": approximate,
+        "more": found.more,
+        "reading": reading,
+    })
+}
+
 /// What a name meant at a time, or now. `Err` is what is wrong with the
 /// question.
 pub fn meant(

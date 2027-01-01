@@ -110,6 +110,8 @@ pub struct Core {
     pub nomos: Arc<crate::nomos::Nomos>,
     /// Alerts and cases, and what the signals on each entity add up to.
     pub cases: crate::cases::Cases,
+    /// Where to say that a feed has something to read now.
+    pub nudges: Arc<crate::nudge::Nudges>,
     pub stats: ServerStats,
     pub time_bounds: TimeBounds,
     pub flush_bytes: usize,
@@ -679,6 +681,8 @@ impl Core {
         match self.feeds.publish(lines, now_micros()).await {
             Ok(written) => {
                 self.stats.feed_lines.fetch_add(written, Ordering::Relaxed);
+                // A case that grew may have changed what is asked for.
+                self.nudges.of(lines);
             }
             Err(e) => {
                 self.stats.feed_failures.fetch_add(1, Ordering::Relaxed);

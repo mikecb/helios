@@ -84,6 +84,9 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/cases/{id}/next", get(case_next))
         .route("/v1/cases/{id}/dispose", post(dispose))
         .route("/v1/cases/{id}/refer", post(refer))
+        .route("/v1/cases/{id}/contain", post(contain))
+        .route("/v1/requests", get(requests))
+        .route("/v1/requests/{id}/withdraw", post(withdraw))
         .route("/feeds/v1/{feed}/snapshot", get(feed_snapshot))
         .route("/feeds/v1/{feed}/changes", get(feed_changes))
         .route("/v1/detections/{pack}/{rule}/enable", post(enable))
@@ -1286,6 +1289,7 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
     stats["bindings"] = api.core.derivations.bound();
     stats["nomos"] = api.core.nomos.status();
     stats["cases"] = api.core.cases.stats().await;
+    stats["nudges"] = api.core.nudges.stats();
     stats
 }
 
@@ -1514,7 +1518,30 @@ pub(crate) async fn case_shown(
         Err(why) => case["signals_not_read"] = why.into(),
     }
     could_reach(api, &mut case);
+    watched(api, &mut case["requests"]);
     case
+}
+
+/// Says of each request that stands what the thing has done since it was
+/// asked (DESIGN 13.4), under `since`.
+pub(crate) fn watched(api: &Api, requests: &mut serde_json::Value) {
+    for request in requests.as_array_mut().into_iter().flatten() {
+        if request["state"] != "open" {
+            continue;
+        }
+        let Some(at) = request["at"].as_str().and_then(crate::feeds::parse_time) else {
+            continue;
+        };
+        // What the name meant when it was asked is what acts.
+        let entity = request["meant"]
+            .as_str()
+            .or(request["target"].as_str())
+            .unwrap_or_default();
+        // An account is contained when it can do nothing; a machine or an
+        // address, when nothing can be done to it either.
+        let inbound = matches!(request["action"].as_str(), Some("isolate") | Some("block"));
+        request["since"] = crate::graph::since(&api.core.graph, entity, at, inbound);
+    }
 }
 
 /// `GET /v1/cases/{id}`: one case, its alerts, and the signals on its
@@ -1559,8 +1586,12 @@ async fn dispose(State(api): State<Api>, Path(id): Path<i64>, body: Bytes) -> Re
         .await;
     match disposed {
         Ok((case, lines)) => {
-            if let Err(e) = api.core.feeds.publish(&lines, now).await {
-                tracing::error!(case = id, "its closing could not be published: {e:#}");
+            match api.core.feeds.publish(&lines, now).await {
+                // What was asked for because of it may be asked no longer.
+                Ok(_) => api.core.nudges.of(&lines),
+                Err(e) => {
+                    tracing::error!(case = id, "its closing could not be published: {e:#}")
+                }
             }
             Json(case).into_response()
         }
@@ -1621,6 +1652,155 @@ async fn refer(State(api): State<Api>, Path(id): Path<i64>, body: Bytes) -> Resp
         Err(crate::cases::Refused::Failed(e)) => {
             error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"))
         }
+    }
+}
+
+/// A request to have something contained.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Contained {
+    by: String,
+    /// `end_sessions`, `suspend`, `isolate` or `block`.
+    action: String,
+    /// What, as `user:deploy`.
+    target: String,
+    #[serde(default)]
+    note: String,
+}
+
+/// What can be asked for, and of what.
+fn actions() -> serde_json::Value {
+    crate::cases::ACTIONS
+        .iter()
+        .map(|(action, of, does)| json!({ "action": action, "of": of, "does": does }))
+        .collect()
+}
+
+/// Publishes what came of a request, and says that there is something to
+/// read now. `Err` is what to answer.
+async fn told(api: &Api, lines: &[crate::feeds::Line], now: i64) -> Result<(), Response> {
+    if let Err(e) = api.core.feeds.publish(lines, now).await {
+        tracing::error!("a request could not be published: {e:#}");
+        return Err(error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the request was kept and could not be published; Helios's log says why",
+        ));
+    }
+    api.core.nudges.of(lines);
+    Ok(())
+}
+
+fn refused(what: &str, id: i64, why: crate::cases::Refused) -> Response {
+    match why {
+        crate::cases::Refused::Unknown => {
+            error(StatusCode::NOT_FOUND, &format!("there is no {what} {id}"))
+        }
+        crate::cases::Refused::Cannot(why) => error(StatusCode::CONFLICT, &why),
+        crate::cases::Refused::Failed(e) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"))
+        }
+    }
+}
+
+/// `POST /v1/cases/{id}/contain`: a person asks, with a case as the
+/// reason, that something be contained (DESIGN 13.4). Helios does not do
+/// it. The request is kept with the case and published in the `requests`
+/// feed for whoever owns the thing, with a nudge to read it now.
+async fn contain(State(api): State<Api>, Path(id): Path<i64>, body: Bytes) -> Response {
+    let Ok(said) = serde_json::from_slice::<Contained>(&body) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            r#"expected {"by": "who asks", "action": "suspend", "target": "user:deploy", "note": "why"}"#,
+        );
+    };
+    if said.by.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, "who asks must be said");
+    }
+    let now = helios_types::now_micros();
+    // What the name means now is what Nomos can know it by.
+    let meant = helios_graph::Entity::parse(&said.target)
+        .ok()
+        .and_then(|named| {
+            api.core.derivations.meant(&named, now)["resolves_to"]
+                .as_str()
+                .map(str::to_string)
+        });
+    let nomos = [meant.as_deref(), Some(said.target.as_str())]
+        .into_iter()
+        .flatten()
+        .find_map(|entity| api.core.nomos.of(entity).filter(|found| !found.is_null()));
+    let asked = crate::cases::Contain {
+        action: &said.action,
+        target: &said.target,
+        by: &said.by,
+        note: &said.note,
+        nomos,
+        meant,
+    };
+    match api.core.cases.contain(id, asked, now).await {
+        Ok((case, lines)) => match told(&api, &lines, now).await {
+            Ok(()) => Json(case_shown(&api, case, CASE_SIGNALS).await).into_response(),
+            Err(answer) => answer,
+        },
+        Err(why) => refused("case", id, why),
+    }
+}
+
+/// Why a request is taken back.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Withdrawn {
+    by: String,
+    #[serde(default)]
+    note: String,
+}
+
+/// `POST /v1/requests/{id}/withdraw`: a person takes a request back.
+/// Whoever did what it asked is told that it is asked no longer.
+async fn withdraw(State(api): State<Api>, Path(id): Path<i64>, body: Bytes) -> Response {
+    let Ok(said) = serde_json::from_slice::<Withdrawn>(&body) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            r#"expected {"by": "who says so", "note": "why"}"#,
+        );
+    };
+    if said.by.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, "who says so must be said");
+    }
+    let now = helios_types::now_micros();
+    match api.core.cases.withdraw(id, &said.by, &said.note, now).await {
+        Ok((case, lines)) => match told(&api, &lines, now).await {
+            Ok(()) => Json(case_shown(&api, case, CASE_SIGNALS).await).into_response(),
+            Err(answer) => answer,
+        },
+        Err(why) => refused("request", id, why),
+    }
+}
+
+/// `GET /v1/requests?state=open`: what has been asked for, the newest
+/// first, each that stands with what the thing has done since; and what
+/// can be asked for. `state=all` gives those withdrawn too.
+async fn requests(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+    let standing = match asked(&given, &["state"]) {
+        Ok(values) => match values[0] {
+            None | Some("open") => true,
+            Some("all") => false,
+            Some(_) => return error(StatusCode::BAD_REQUEST, "state is open or all"),
+        },
+        Err(why) => return error(StatusCode::BAD_REQUEST, &why),
+    };
+    match api
+        .core
+        .cases
+        .requests(standing, crate::cases::MOST_LISTED)
+        .await
+    {
+        Ok(found) => {
+            let mut found = serde_json::Value::from(found);
+            watched(&api, &mut found);
+            Json(json!({ "requests": found, "actions": actions() })).into_response()
+        }
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
     }
 }
 

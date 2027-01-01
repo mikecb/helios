@@ -32,7 +32,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Run Helios: receive records, store them, answer queries.
-    Serve(Serve),
+    Serve(Box<Serve>),
     /// Run one SQL query against a running Helios and print the rows as JSON Lines.
     Query(Query),
     /// Load a running Helios with made-up records and measure it.
@@ -130,6 +130,12 @@ struct Serve {
     /// Nomos's it is. Helios writes nothing there.
     #[arg(long, env = "HELIOS_NOMOS_URL")]
     nomos_url: Option<String>,
+    /// Where to say that the `requests` feed has something to read now,
+    /// when a request to contain something is made or withdrawn. The
+    /// message carries nothing of the request. May be given more than
+    /// once, with commas between in the environment.
+    #[arg(long, env = "HELIOS_NUDGE", value_delimiter = ',')]
+    nudge: Vec<String>,
     /// The token Nomos lets Helios read its `catalog`, `structure` and
     /// `inventory-changes` feeds by.
     #[arg(long, env = "HELIOS_NOMOS_TOKEN", hide_env_values = true)]
@@ -207,7 +213,7 @@ fn main() -> Result<()> {
         .build()?;
     runtime.block_on(async {
         match command {
-            Command::Serve(args) => serve(args).await,
+            Command::Serve(args) => serve(*args).await,
             Command::Query(args) => query(args).await,
             Command::Bench(args) => bench::run(args).await,
             Command::Proposal(args) => proposal::run(args).await,
@@ -249,6 +255,7 @@ async fn serve(args: Serve) -> Result<()> {
     }
     config.baselines = args.baselines.then(Default::default);
     config.pattern_data = args.pattern_data;
+    config.nudge = args.nudge.into_iter().filter(|to| !to.is_empty()).collect();
     if args.alert_at.is_nan() || args.alert_at <= 0.0 {
         anyhow::bail!("--alert-at is more than nothing");
     }

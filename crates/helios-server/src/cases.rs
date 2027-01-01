@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous};
 use sqlx::{ConnectOptions, Connection, Row, SqliteConnection};
 
-use crate::feeds::{DETECTIONS, Line, REFERRALS, time};
+use crate::feeds::{DETECTIONS, Line, REFERRALS, REQUESTS, time};
 
 const FILE: &str = "cases.sqlite";
 const DAY: i64 = 86_400_000_000;
@@ -46,6 +46,46 @@ const MOST_LINKED: usize = 5000;
 
 /// What a case can be said to have been.
 pub const DISPOSITIONS: [&str; 3] = ["true", "benign", "expected"];
+
+/// What a case can ask to have done about something, and the kinds of
+/// thing each can be asked of (DESIGN 13.4). Helios does none of them: it
+/// asks whoever owns the thing.
+pub const ACTIONS: [(&str, &[&str], &str); 4] = [
+    (
+        "end_sessions",
+        &["user", "key", "service"],
+        "end what it has open now",
+    ),
+    (
+        "suspend",
+        &["user", "key", "service"],
+        "stop it being used until someone says otherwise",
+    ),
+    (
+        "isolate",
+        &["host", "interface", "address"],
+        "hold it off the network",
+    ),
+    ("block", &["address", "domain"], "refuse it at the edge"),
+];
+/// The most requests a case has standing at once.
+const MOST_REQUESTS: i64 = 20;
+/// The most a note with a request holds.
+const MOST_NOTE_BYTES: usize = 2_000;
+
+/// A request to have something contained, as it was asked.
+pub struct Contain<'a> {
+    pub action: &'a str,
+    /// The thing, as kind:name.
+    pub target: &'a str,
+    pub by: &'a str,
+    pub note: &'a str,
+    /// What Nomos says the thing is, where it says anything.
+    pub nomos: Option<Value>,
+    /// What the name means now, where that is something else: the
+    /// interface an address is bound to.
+    pub meant: Option<String>,
+}
 
 /// What alerts are judged by.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -300,6 +340,22 @@ impl Cases {
                 closed_because TEXT,
                 published TEXT)",
             "CREATE INDEX IF NOT EXISTS referrals_of_case ON referrals (case_id)",
+            "CREATE TABLE IF NOT EXISTS requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                case_id INTEGER NOT NULL,
+                state TEXT NOT NULL,
+                action TEXT NOT NULL,
+                target TEXT NOT NULL,
+                nomos TEXT,
+                asked_at INTEGER NOT NULL,
+                asked_by TEXT NOT NULL,
+                note TEXT NOT NULL,
+                withdrawn_at INTEGER,
+                withdrawn_by TEXT,
+                withdrawn_because TEXT,
+                published TEXT,
+                meant TEXT)",
+            "CREATE INDEX IF NOT EXISTS requests_of_case ON requests (case_id)",
         ] {
             sqlx::query(statement)
                 .execute(&mut db)
@@ -493,17 +549,9 @@ impl Cases {
                 .bind(case)
                 .execute(&mut inner.db)
                 .await?;
-            if let Some((opened_at, record)) = published(&mut inner.db, case).await? {
-                lines.push(Line {
-                    feed: DETECTIONS,
-                    key: json!({ "case": case }),
-                    effective_at: opened_at,
-                    record,
-                    revision: None,
-                    retired: false,
-                });
-            }
+            lines.extend(case_line(&mut inner.db, case).await?);
             lines.extend(self.referred_again(&mut inner.db, case, now).await?);
+            lines.extend(requested_again(&mut inner.db, case).await?);
         }
         if now - inner.forgot >= HOUR {
             inner.forgot = now;
@@ -560,6 +608,12 @@ impl Cases {
                 .await?
                 .map_or(Value::Null, |(_, record)| record);
             sqlx::query("UPDATE alerts SET case_id = ? WHERE case_id = ?")
+                .bind(case)
+                .bind(other)
+                .execute(&mut inner.db)
+                .await?;
+            // What was asked for the one is asked for by the other.
+            sqlx::query("UPDATE requests SET case_id = ? WHERE case_id = ?")
                 .bind(case)
                 .bind(other)
                 .execute(&mut inner.db)
@@ -825,6 +879,192 @@ impl Cases {
         Ok((shown, lines))
     }
 
+    /// A person asks, with a case as the reason, that something be
+    /// contained (DESIGN 13.4). Helios does not do it: the request is kept
+    /// with the case and published for whoever owns the thing. Returns
+    /// the case and what there is to publish.
+    pub async fn contain(
+        &self,
+        case: i64,
+        asked: Contain<'_>,
+        now: i64,
+    ) -> Result<(Value, Vec<Line>), Refused> {
+        let Some((_, kinds, _)) = ACTIONS
+            .iter()
+            .find(|(action, _, _)| *action == asked.action)
+        else {
+            let all: Vec<&str> = ACTIONS.iter().map(|(action, _, _)| *action).collect();
+            return Err(Refused::Cannot(format!(
+                "what can be asked for is one of {}",
+                all.join(", ")
+            )));
+        };
+        let target = helios_graph::Entity::parse(asked.target).map_err(Refused::Cannot)?;
+        if !kinds.contains(&target.kind.as_str()) {
+            return Err(Refused::Cannot(format!(
+                "{} is asked of {}, and {target} is a {}",
+                asked.action,
+                kinds.join(", "),
+                target.kind.as_str()
+            )));
+        }
+        if asked.note.len() > MOST_NOTE_BYTES {
+            return Err(Refused::Cannot(format!(
+                "a note is at most {MOST_NOTE_BYTES} bytes"
+            )));
+        }
+        let target = target.to_string();
+        let mut inner = self.inner.lock().await;
+        let inner = &mut *inner;
+        let state: Option<(String, Option<i64>)> =
+            sqlx::query("SELECT state, merged_into FROM cases WHERE id = ?")
+                .bind(case)
+                .fetch_optional(&mut inner.db)
+                .await?
+                .map(|row| (row.get(0), row.get(1)));
+        match state {
+            None => return Err(Refused::Unknown),
+            Some((state, _)) if state == "open" => {}
+            Some((_, Some(into))) => {
+                return Err(Refused::Cannot(format!(
+                    "case {case} became part of case {into}, which is the one to ask with"
+                )));
+            }
+            Some(_) => {
+                return Err(Refused::Cannot(format!(
+                    "case {case} has been disposed of, and is no reason to ask for anything"
+                )));
+            }
+        }
+        let standing: Vec<(i64, String, String)> = sqlx::query(
+            "SELECT id, action, target FROM requests WHERE case_id = ? AND state = 'open'",
+        )
+        .bind(case)
+        .fetch_all(&mut inner.db)
+        .await?
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+        if let Some((request, _, _)) = standing
+            .iter()
+            .find(|(_, action, of)| action == asked.action && *of == target)
+        {
+            return Err(Refused::Cannot(format!(
+                "that is asked for already, as request {request}"
+            )));
+        }
+        if standing.len() as i64 >= MOST_REQUESTS {
+            return Err(Refused::Cannot(format!(
+                "case {case} has {MOST_REQUESTS} requests standing, which is as many as one may"
+            )));
+        }
+        let request = sqlx::query(
+            "INSERT INTO requests (case_id, state, action, target, nomos, asked_at, asked_by, \
+             note, meant) VALUES (?, 'open', ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(case)
+        .bind(asked.action)
+        .bind(&target)
+        .bind(asked.nomos.as_ref().map(Value::to_string))
+        .bind(now)
+        .bind(asked.by)
+        .bind(asked.note)
+        .bind(asked.meant.filter(|meant| *meant != target))
+        .execute(&mut inner.db)
+        .await?
+        .last_insert_rowid();
+        let mut lines: Vec<Line> = request_line(&mut inner.db, request)
+            .await
+            .map_err(Refused::Failed)?
+            .into_iter()
+            .collect();
+        // The case says what is asked for because of it.
+        lines.extend(
+            case_line(&mut inner.db, case)
+                .await
+                .map_err(Refused::Failed)?,
+        );
+        let shown = one(&mut inner.db, case)
+            .await
+            .map_err(Refused::Failed)?
+            .ok_or(Refused::Unknown)?;
+        Ok((shown, lines))
+    }
+
+    /// A person takes a request back: what was asked for is asked for no
+    /// longer, and whoever did it is told so. Returns the request's case
+    /// and what there is to publish.
+    pub async fn withdraw(
+        &self,
+        request: i64,
+        by: &str,
+        note: &str,
+        now: i64,
+    ) -> Result<(Value, Vec<Line>), Refused> {
+        if note.len() > MOST_NOTE_BYTES {
+            return Err(Refused::Cannot(format!(
+                "a note is at most {MOST_NOTE_BYTES} bytes"
+            )));
+        }
+        let mut inner = self.inner.lock().await;
+        let inner = &mut *inner;
+        let of: Option<(i64, String)> =
+            sqlx::query("SELECT case_id, state FROM requests WHERE id = ?")
+                .bind(request)
+                .fetch_optional(&mut inner.db)
+                .await?
+                .map(|row| (row.get(0), row.get(1)));
+        let case = match of {
+            None => return Err(Refused::Unknown),
+            Some((case, state)) if state == "open" => case,
+            Some(_) => {
+                return Err(Refused::Cannot(format!(
+                    "request {request} was withdrawn already"
+                )));
+            }
+        };
+        let because = match note.trim() {
+            "" => "withdrawn".to_string(),
+            note => note.to_string(),
+        };
+        let mut lines: Vec<Line> = close_request(&mut inner.db, request, by, &because, now)
+            .await
+            .map_err(Refused::Failed)?
+            .into_iter()
+            .collect();
+        // A case that is over is published no longer, and says nothing new.
+        let open: Option<String> = sqlx::query("SELECT state FROM cases WHERE id = ?")
+            .bind(case)
+            .fetch_optional(&mut inner.db)
+            .await?
+            .map(|row| row.get(0));
+        if open.as_deref() == Some("open") {
+            lines.extend(
+                case_line(&mut inner.db, case)
+                    .await
+                    .map_err(Refused::Failed)?,
+            );
+        }
+        let shown = one(&mut inner.db, case)
+            .await
+            .map_err(Refused::Failed)?
+            .ok_or(Refused::Unknown)?;
+        Ok((shown, lines))
+    }
+
+    /// The requests there are, the newest first: all, or those standing.
+    pub async fn requests(&self, standing: bool, limit: usize) -> Result<Vec<Value>> {
+        let mut inner = self.inner.lock().await;
+        let rows = sqlx::query(&format!(
+            "{REQUEST} WHERE (?1 = 0 OR state = 'open') ORDER BY id DESC LIMIT ?2"
+        ))
+        .bind(standing as i64)
+        .bind(limit.min(MOST_LISTED) as i64)
+        .fetch_all(&mut inner.db)
+        .await?;
+        Ok(rows.iter().map(request).collect())
+    }
+
     /// A person says what a case was. It and its alerts are closed, what
     /// was said is recorded against each detection that had a part, and
     /// what happened to its entities by now is spent. Returns the case
@@ -935,6 +1175,17 @@ impl Cases {
                 .await
                 .map_err(Refused::Failed)?,
         );
+        // What was asked for because of a case that was not what it looked
+        // like is asked for no longer. Of a true one it stands, until a
+        // person withdraws it: the thing is still what it was.
+        if disposition != "true" {
+            let because = format!("case_{disposition}");
+            lines.extend(
+                no_longer_requested(&mut inner.db, case, by, &because, now)
+                    .await
+                    .map_err(Refused::Failed)?,
+            );
+        }
         let shown = one(&mut inner.db, case)
             .await
             .map_err(Refused::Failed)?
@@ -1248,10 +1499,15 @@ impl Cases {
             .fetch_one(&mut inner.db)
             .await
             .map_or(0, |row| row.get(0));
+        let requested: i64 = sqlx::query("SELECT count(*) FROM requests WHERE state = 'open'")
+            .fetch_one(&mut inner.db)
+            .await
+            .map_or(0, |row| row.get(0));
         json!({
             "alert_at": self.settings.alert_at,
             "most_referrals": self.settings.most_referrals,
             "open_referrals": referred,
+            "open_requests": requested,
             "open_alerts": inner.open.len(),
             "open_cases": cases.len(),
             "alerts_opened": self.alerts_opened.load(std::sync::atomic::Ordering::Relaxed),
@@ -1274,6 +1530,202 @@ async fn detections_of(db: &mut SqliteConnection, case: i64) -> Result<BTreeSet<
         }
     }
     Ok(all)
+}
+
+/// The line that says what is so of a case, for `detections`.
+async fn case_line(db: &mut SqliteConnection, case: i64) -> Result<Option<Line>> {
+    Ok(published(db, case).await?.map(|(opened_at, record)| Line {
+        feed: DETECTIONS,
+        key: json!({ "case": case }),
+        effective_at: opened_at,
+        record,
+        revision: None,
+        retired: false,
+    }))
+}
+
+const REQUEST: &str = "SELECT id, case_id, state, action, target, nomos, asked_at, asked_by, \
+    note, withdrawn_at, withdrawn_by, withdrawn_because, meant FROM requests";
+
+/// A request, as it is shown.
+fn request(row: &sqlx::sqlite::SqliteRow) -> Value {
+    let nomos: Option<Value> = row
+        .get::<Option<String>, _>(5)
+        .and_then(|text| serde_json::from_str(&text).ok());
+    json!({
+        "request": row.get::<i64, _>(0),
+        "case": row.get::<i64, _>(1),
+        "state": row.get::<String, _>(2),
+        "action": row.get::<String, _>(3),
+        "target": row.get::<String, _>(4),
+        "meant": row.get::<Option<String>, _>(12),
+        "nomos": nomos,
+        "at": time(row.get(6)),
+        "by": row.get::<String, _>(7),
+        "note": row.get::<String, _>(8),
+        "withdrawn_at": row.get::<Option<i64>, _>(9).map(time),
+        "withdrawn_by": row.get::<Option<String>, _>(10),
+        "withdrawn_because": row.get::<Option<String>, _>(11),
+    })
+}
+
+/// What is published of a request that stands, as it now is (DESIGN
+/// 13.4): what is asked for and of what, who asked, and the case that is
+/// the reason, with what found it, so that whoever owns the thing can
+/// judge whether this is something it has been told to do at once. It is
+/// kept, to tell whether it has changed and to retire the request by.
+/// `None` where it says what it last said.
+async fn request_line(db: &mut SqliteConnection, id: i64) -> Result<Option<Line>> {
+    let Some(row) = sqlx::query(&format!("{REQUEST} WHERE id = ? AND state = 'open'"))
+        .bind(id)
+        .fetch_optional(&mut *db)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let shown = request(&row);
+    let case: i64 = row.get(1);
+    let asked_at: i64 = row.get(6);
+    let Some((_, mut of_case)) = published(&mut *db, case).await? else {
+        return Ok(None);
+    };
+    // The case's line lists its requests, and a request is not told of
+    // again for what is asked beside it.
+    if let Some(of_case) = of_case.as_object_mut() {
+        of_case.remove("requests");
+    }
+    let target = shown["target"].as_str().unwrap_or_default();
+    let in_case = of_case["entities"]
+        .as_array()
+        .is_some_and(|all| all.iter().any(|entity| entity == target));
+    let (kind, name) = target.split_once(':').unwrap_or((target, ""));
+    let record = json!({
+        "request": id,
+        "action": shown["action"],
+        "target": {
+            "entity": target,
+            "kind": kind,
+            "name": name,
+            "meant": shown["meant"],
+            "nomos": shown["nomos"],
+            // Whether the case is about the thing, or only near it.
+            "in_case": in_case,
+        },
+        "asked_at": shown["at"],
+        "asked_by": shown["by"],
+        "note": shown["note"],
+        "case": of_case,
+    });
+    let text = record.to_string();
+    let before: Option<String> = sqlx::query("SELECT published FROM requests WHERE id = ?")
+        .bind(id)
+        .fetch_one(&mut *db)
+        .await?
+        .get(0);
+    if before.as_deref() == Some(text.as_str()) {
+        return Ok(None);
+    }
+    sqlx::query("UPDATE requests SET published = ? WHERE id = ?")
+        .bind(text)
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    Ok(Some(Line {
+        feed: REQUESTS,
+        key: json!({ "request": id }),
+        effective_at: asked_at,
+        record,
+        revision: None,
+        retired: false,
+    }))
+}
+
+/// What there is to say of the requests of a case that has changed: a
+/// case that has grown may now be one its requests are done at once for.
+async fn requested_again(db: &mut SqliteConnection, case: i64) -> Result<Vec<Line>> {
+    let standing: Vec<i64> =
+        sqlx::query("SELECT id FROM requests WHERE case_id = ? AND state = 'open' ORDER BY id")
+            .bind(case)
+            .fetch_all(&mut *db)
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+    let mut lines = Vec::new();
+    for request in standing {
+        lines.extend(request_line(db, request).await?);
+    }
+    Ok(lines)
+}
+
+/// Withdraws every request of a case that stands.
+async fn no_longer_requested(
+    db: &mut SqliteConnection,
+    case: i64,
+    by: &str,
+    because: &str,
+    now: i64,
+) -> Result<Vec<Line>> {
+    let standing: Vec<i64> =
+        sqlx::query("SELECT id FROM requests WHERE case_id = ? AND state = 'open' ORDER BY id")
+            .bind(case)
+            .fetch_all(&mut *db)
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+    let mut lines = Vec::new();
+    for request in standing {
+        lines.extend(close_request(db, request, by, because, now).await?);
+    }
+    Ok(lines)
+}
+
+/// Withdraws a request, and gives the line that retires it: the record as
+/// it was last published, with who withdrew it and why.
+async fn close_request(
+    db: &mut SqliteConnection,
+    request: i64,
+    by: &str,
+    because: &str,
+    now: i64,
+) -> Result<Option<Line>> {
+    let published: Option<Option<String>> =
+        sqlx::query("SELECT published FROM requests WHERE id = ? AND state = 'open'")
+            .bind(request)
+            .fetch_optional(&mut *db)
+            .await?
+            .map(|row| row.get(0));
+    let Some(published) = published else {
+        return Ok(None);
+    };
+    sqlx::query(
+        "UPDATE requests SET state = 'withdrawn', withdrawn_at = ?, withdrawn_by = ?, \
+         withdrawn_because = ? WHERE id = ?",
+    )
+    .bind(now)
+    .bind(by)
+    .bind(because)
+    .bind(request)
+    .execute(&mut *db)
+    .await?;
+    let mut record: Value = match published {
+        Some(record) => serde_json::from_str(&record)?,
+        None => Value::Null,
+    };
+    if record.is_object() {
+        record["withdrawn_at"] = time(now).into();
+        record["withdrawn_by"] = by.into();
+        record["withdrawn_because"] = because.into();
+    }
+    Ok(Some(Line {
+        feed: REQUESTS,
+        key: json!({ "request": request }),
+        effective_at: now,
+        record,
+        revision: None,
+        retired: true,
+    }))
 }
 
 /// Ends the referral of a case that is open, where there is one.
@@ -1513,6 +1965,14 @@ async fn one(db: &mut SqliteConnection, case: i64) -> Result<Option<Value>> {
         })
     })
     .collect();
+    let requests: Vec<Value> =
+        sqlx::query(&format!("{REQUEST} WHERE case_id = ? ORDER BY id DESC"))
+            .bind(case)
+            .fetch_all(&mut *db)
+            .await?
+            .iter()
+            .map(request)
+            .collect();
     Ok(Some(json!({
         "case": case,
         "state": row.get::<String, _>(0),
@@ -1530,6 +1990,7 @@ async fn one(db: &mut SqliteConnection, case: i64) -> Result<Option<Value>> {
         "alerts": alerts,
         "assessments": assessments,
         "referrals": referrals,
+        "requests": requests,
     })))
 }
 
@@ -1572,6 +2033,23 @@ async fn published(db: &mut SqliteConnection, case: i64) -> Result<Option<(i64, 
             systems.extend(system["system"].as_str().map(str::to_string));
         }
     }
+    // What is asked for because of it (DESIGN 13.4), for a system that
+    // reads cases and owns what Nomos does not: a product's own accounts.
+    let requests: Vec<Value> = sqlx::query(
+        "SELECT id, action, target FROM requests WHERE case_id = ? AND state = 'open' ORDER BY id",
+    )
+    .bind(case)
+    .fetch_all(&mut *db)
+    .await?
+    .iter()
+    .map(|row| {
+        json!({
+            "request": row.get::<i64, _>(0),
+            "action": row.get::<String, _>(1),
+            "target": row.get::<String, _>(2),
+        })
+    })
+    .collect();
     Ok(Some((
         opened_at,
         json!({
@@ -1583,6 +2061,7 @@ async fn published(db: &mut SqliteConnection, case: i64) -> Result<Option<(i64, 
             "techniques": techniques,
             "severity_id": severity_id,
             "severity": helios_detect::signal::severity_name(severity_id),
+            "requests": requests,
         }),
     )))
 }
@@ -1671,6 +2150,203 @@ mod tests {
                 .await
                 .unwrap()
         }
+    }
+
+    fn contain<'a>(action: &'a str, target: &'a str) -> Contain<'a> {
+        Contain {
+            action,
+            target,
+            by: "kim",
+            note: "seen leaving with the key",
+            nomos: None,
+            meant: None,
+        }
+    }
+
+    fn on(feed: &str, lines: &[Line]) -> Vec<Line> {
+        lines
+            .iter()
+            .filter(|line| line.feed == feed)
+            .cloned()
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_request_is_kept_with_its_case_and_published_until_it_is_taken_back() {
+        let tried = tried().await;
+        let ann: &[&str] = &["user:ann"];
+        tried.take(&[(T, "a/critical", 5, ann)], T + 1).await;
+        // What cannot be asked, and of what.
+        for (action, target, why) in [
+            ("delete", "user:ann", "one of end_sessions, suspend"),
+            ("isolate", "user:ann", "asked of host, interface, address"),
+            ("suspend", "ann", "kind:name"),
+        ] {
+            let Err(Refused::Cannot(said)) =
+                tried.cases.contain(1, contain(action, target), T + 2).await
+            else {
+                panic!("{action} {target} was taken");
+            };
+            assert!(said.contains(why), "{said}");
+        }
+        assert!(matches!(
+            tried
+                .cases
+                .contain(7, contain("suspend", "user:ann"), T + 2)
+                .await,
+            Err(Refused::Unknown)
+        ));
+        let (case, lines) = tried
+            .cases
+            .contain(1, contain("suspend", "user:ann"), T + 2)
+            .await
+            .unwrap();
+        assert_eq!(case["requests"][0]["request"], 1);
+        assert_eq!(case["requests"][0]["state"], "open");
+        assert_eq!(case["requests"][0]["by"], "kim");
+        let asked = on(REQUESTS, &lines);
+        assert_eq!(asked.len(), 1, "{lines:?}");
+        assert_eq!(asked[0].key, json!({"request": 1}));
+        assert!(!asked[0].retired);
+        assert_eq!(asked[0].effective_at, T + 2);
+        let record = &asked[0].record;
+        assert_eq!(record["action"], "suspend");
+        assert_eq!(
+            record["target"],
+            json!({"entity": "user:ann", "kind": "user", "name": "ann", "meant": null,
+                "nomos": null, "in_case": true})
+        );
+        assert_eq!(record["asked_by"], "kim");
+        assert_eq!(record["note"], "seen leaving with the key");
+        // The reason goes with it, for whoever decides whether to do it.
+        assert_eq!(record["case"]["case"], 1);
+        assert_eq!(record["case"]["severity"], "Critical");
+        assert_eq!(record["case"]["detections"], json!(["a/critical"]));
+        assert_eq!(record["case"]["requests"], Value::Null);
+        // And the case says what is asked for because of it.
+        let of_case = on(DETECTIONS, &lines);
+        assert_eq!(of_case.len(), 1);
+        assert_eq!(
+            of_case[0].record["requests"],
+            json!([{"request": 1, "action": "suspend", "target": "user:ann"}])
+        );
+        // The same is not asked twice; something else of the same thing,
+        // or the same of something the case is not about, is.
+        let Err(Refused::Cannot(said)) = tried
+            .cases
+            .contain(1, contain("suspend", "user:ann"), T + 3)
+            .await
+        else {
+            panic!("asked twice");
+        };
+        assert!(said.contains("as request 1"), "{said}");
+        let (_, lines) = tried
+            .cases
+            .contain(1, contain("isolate", "host:Web-1"), T + 3)
+            .await
+            .unwrap();
+        let record = &on(REQUESTS, &lines)[0].record;
+        assert_eq!(record["target"]["entity"], "host:web-1");
+        assert_eq!(record["target"]["in_case"], false);
+        assert_eq!(tried.cases.stats().await["open_requests"], 2);
+        // A case that grows tells of its requests again, once: it may now
+        // be one they are done at once for.
+        let lines = tried
+            .take(&[(T + 4, "b/high", 4, &["user:ann", "host:db-1"])], T + 5)
+            .await;
+        let again = on(REQUESTS, &lines);
+        assert_eq!(again.len(), 2, "{lines:?}");
+        assert_eq!(
+            again[0].record["case"]["detections"],
+            json!(["a/critical", "b/high"])
+        );
+        let lines = tried.take(&[(T + 6, "b/high", 4, ann)], T + 7).await;
+        assert!(on(REQUESTS, &lines).is_empty(), "{lines:?}");
+        // Taken back: it is retired, with who said so, and not twice.
+        let (case, lines) = tried
+            .cases
+            .withdraw(2, "lee", "the wrong host", T + 8)
+            .await
+            .unwrap();
+        let over = on(REQUESTS, &lines);
+        assert_eq!(over.len(), 1);
+        assert!(over[0].retired);
+        assert_eq!(over[0].key, json!({"request": 2}));
+        assert_eq!(over[0].record["withdrawn_by"], "lee");
+        assert_eq!(over[0].record["withdrawn_because"], "the wrong host");
+        assert_eq!(over[0].record["target"]["entity"], "host:web-1");
+        assert_eq!(
+            on(DETECTIONS, &lines)[0].record["requests"][0]["request"],
+            1
+        );
+        let shown = case["requests"].as_array().unwrap();
+        assert_eq!(shown[0]["state"], "withdrawn");
+        assert_eq!(shown[0]["withdrawn_by"], "lee");
+        assert_eq!(shown[1]["state"], "open");
+        assert!(matches!(
+            tried.cases.withdraw(2, "lee", "", T + 9).await,
+            Err(Refused::Cannot(_))
+        ));
+        assert!(matches!(
+            tried.cases.withdraw(9, "lee", "", T + 9).await,
+            Err(Refused::Unknown)
+        ));
+        let standing = tried.cases.requests(true, 10).await.unwrap();
+        assert_eq!(standing.len(), 1);
+        assert_eq!(standing[0]["request"], 1);
+        assert_eq!(tried.cases.requests(false, 10).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn what_a_case_was_decides_whether_its_requests_stand() {
+        let tried = tried().await;
+        let ann: &[&str] = &["user:ann"];
+        let bob: &[&str] = &["user:bob"];
+        tried.take(&[(T, "a/critical", 5, ann)], T + 1).await;
+        tried.take(&[(T, "a/critical", 5, bob)], T + 1).await;
+        tried
+            .cases
+            .contain(1, contain("suspend", "user:ann"), T + 2)
+            .await
+            .unwrap();
+        tried
+            .cases
+            .contain(2, contain("end_sessions", "user:bob"), T + 2)
+            .await
+            .unwrap();
+        // It was harmless: what was asked because of it is asked no more.
+        let (case, lines) = tried
+            .cases
+            .dispose(1, "benign", "kim", "a drill", T + 3)
+            .await
+            .unwrap();
+        let over = on(REQUESTS, &lines);
+        assert_eq!(over.len(), 1, "{lines:?}");
+        assert!(over[0].retired);
+        assert_eq!(over[0].record["withdrawn_because"], "case_benign");
+        assert_eq!(case["requests"][0]["state"], "withdrawn");
+        // It was what it looked like: the request stands, though the case
+        // is closed, until somebody takes it back.
+        let (case, lines) = tried
+            .cases
+            .dispose(2, "true", "kim", "", T + 3)
+            .await
+            .unwrap();
+        assert!(on(REQUESTS, &lines).is_empty(), "{lines:?}");
+        assert_eq!(case["requests"][0]["state"], "open");
+        let (_, lines) = tried.cases.withdraw(2, "kim", "", T + 4).await.unwrap();
+        assert_eq!(on(REQUESTS, &lines).len(), 1);
+        // A closed case is published no longer, and is not told of again.
+        assert!(on(DETECTIONS, &lines).is_empty(), "{lines:?}");
+        // Nothing is asked with a case that is over.
+        let Err(Refused::Cannot(said)) = tried
+            .cases
+            .contain(2, contain("suspend", "user:bob"), T + 5)
+            .await
+        else {
+            panic!("asked with a closed case");
+        };
+        assert!(said.contains("disposed of"), "{said}");
     }
 
     #[tokio::test]
