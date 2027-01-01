@@ -1817,6 +1817,8 @@ fn indicator_json(one: &helios_detect::indicator::Indicator, now: i64) -> serde_
 /// `POST /v1/indicators?source=...`: indicators to look for from now, a
 /// line each, as JSON or a value alone. `source`, `kind` and `level` say
 /// what a line does not. What is known already is said as it now is.
+/// What is stored is then searched for those that are new or cover more
+/// than they did (`lookback`): `to_search_for` says how many.
 async fn learn_indicators(State(api): State<Api>, asked: Asked, body: Bytes) -> Response {
     use helios_detect::indicator;
     let Ok(text) = String::from_utf8(body.to_vec()) else {
@@ -1868,6 +1870,7 @@ async fn learn_indicators(State(api): State<Api>, asked: Asked, body: Bytes) -> 
             "new": learned.new,
             "changed": learned.changed,
             "same": learned.same,
+            "to_search_for": learned.to_search_for,
             "not_read": not_read,
             "refused": refused,
             "held": api.core.indicators.len(),

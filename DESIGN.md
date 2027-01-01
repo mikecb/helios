@@ -1478,8 +1478,28 @@ source lets go of is given an end and not deleted.
 - **At query.** The indicators are the table `indicators`, to be joined to any
   other. `learned_at` beside an event's `time` says whether Helios knew when the
   event happened.
-- **Backwards** is not built (step 9): nothing searches what is stored when an
-  indicator arrives. The join does it when a person asks.
+- **Backwards.** When Helios learns of an indicator, what it already has is
+  searched for it once, and each event that names it makes the same signal,
+  which says it was found later. The hard part is the events arriving while
+  that happens, which must be named once and not twice or never. So the split
+  is the event's own to say: an indicator takes effect at a moment shortly
+  after it is told (`arrives_after`, some milliseconds on one node, three
+  refreshes where deciding is shared, so that every decider has heard), and an
+  event Helios received after that moment is named as it arrives, and one
+  received at or before it is the search's, whichever comes to it and when.
+  One that is told again to cover more keeps what it covered before, and the
+  search is for the difference. The node that leads searches, for all that
+  wait at once, when everything it received before the moment has been taken
+  and, where others write the store, the time they may hold an event has
+  passed. It goes a table at a time in two passes: the columns that can hold
+  such a thing, of the events in the indicators' time, to find which events;
+  then those events whole, to make their signals. *It does not use the token
+  filters (8.2), as this section first had it: an address is matched to the
+  networks it is in and a name to the domains it is under, which an equality
+  filter cannot answer. So the cost is by the events in that time, and a
+  source that says no dates is taken to mean thirty days.* Which indicators
+  still wait is kept with them, so a stop does not lose the search; a stop
+  between writing what was found and recording it repeats those signals.
 
 Also not built: fetching a feed, or reading STIX, TAXII or MISP (something has
 to send the lines); kinds beyond the four (a URL, an e-mail address); looking in
@@ -2749,6 +2769,7 @@ Licence: MIT, as the siblings.
    log on object storage; and the REST catalog.*
 9. **Heavier models.** Sequence, embedding and graph models, each against its
    baseline. Threat intelligence backwards. A pack for abuse of an API.
+   *Built: threat intelligence backwards (9.4).*
 
 Steps 1 to 3 need nothing from the siblings and are useful alone.
 

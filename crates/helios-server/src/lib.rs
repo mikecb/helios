@@ -20,6 +20,7 @@ mod said;
 pub use helios_types::Share;
 pub mod graph;
 pub mod indicators;
+pub mod lookback;
 mod mcp;
 pub mod nomos;
 pub mod nudge;
@@ -81,6 +82,10 @@ pub struct Config {
     /// a little. The derivations wait this long for it, while other nodes
     /// write the store.
     pub follow_slack: Duration,
+    /// How far back an indicator is taken to have been bad where its
+    /// source does not say since when, which is how far back what is
+    /// stored is searched for it (DESIGN 9.4).
+    pub indicators_look_back: Duration,
     /// A directory of packs: the mappings that make events of records. Each
     /// dataset one of them maps has a table of its own. They are compiled
     /// and run in this process, so what is put here is what whoever runs
@@ -191,6 +196,7 @@ impl Config {
             roles: Roles::default(),
             share: helios_types::Share::WHOLE,
             follow_slack: Duration::from_secs(90),
+            indicators_look_back: Duration::from_micros(indicators::LOOK_BACK as u64),
             packs: None,
             trier: None,
             trial_timeout: Duration::from_secs(60),
@@ -484,6 +490,7 @@ pub async fn start(mut config: Config) -> Result<Running> {
         followed: follow::Followed::open(&config.data_dir)?,
         follow_slack: config.follow_slack.as_micros() as i64,
         others: std::sync::atomic::AtomicBool::new(false),
+        taken_through: std::sync::atomic::AtomicI64::new(0),
     });
     // Which detections find conditions is the detections' to say, as they
     // are when asked.
@@ -529,6 +536,15 @@ pub async fn start(mut config: Config) -> Result<Running> {
         core.detections.decided_elsewhere(&Default::default());
         core.indicators.given(Vec::new());
     }
+    // An indicator takes effect on what arrives a moment after it is
+    // learned of. Where others decide too, not before they have heard
+    // of it, which they do when they next ask what is on.
+    let takes_effect = match core.store.shared() && !config.share.is_whole() {
+        true => 1_000_000 + 3 * config.refresh_interval.as_micros() as i64,
+        false => indicators::TAKES_EFFECT,
+    };
+    core.indicators
+        .timing(takes_effect, config.indicators_look_back.as_micros() as i64);
     core.agree().await;
     let next_seq = core
         .recover()
@@ -613,6 +629,12 @@ pub async fn start(mut config: Config) -> Result<Running> {
         listeners.push(tokio::spawn(
             core.clone()
                 .run_scheduled_periodically(config.slow_interval, stopped.clone()),
+        ));
+    }
+    if leads {
+        listeners.push(tokio::spawn(
+            core.clone()
+                .look_back_periodically(config.query.memory_bytes, stopped.clone()),
         ));
     }
     let listener = TcpListener::bind(config.http)

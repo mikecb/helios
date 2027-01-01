@@ -129,6 +129,12 @@ struct Serve {
     /// this one.
     #[arg(long)]
     follow_slack: Option<u64>,
+    /// Days back that an indicator is taken to have been bad where its
+    /// source does not say since when. What is stored is searched that
+    /// far back for it when Helios learns of it; 0 looks back for none
+    /// but those that say.
+    #[arg(long, env = "HELIOS_INDICATORS_LOOK_BACK", default_value_t = 30)]
+    indicators_look_back: u64,
     /// A directory of packs. Each dataset one of them has a mapping for is
     /// kept as OCSF events in a table of its own. Their mappings run inside
     /// Helios, so put here only packs you have read: `helios pack test`
@@ -306,6 +312,7 @@ async fn serve(args: Serve) -> Result<()> {
     config.take_over = args.take_over;
     config.roles = args.roles;
     config.share = args.share;
+    config.indicators_look_back = Duration::from_secs(args.indicators_look_back * 86_400);
     config.follow_slack =
         Duration::from_secs(args.follow_slack.unwrap_or(args.flush_interval.max(1) + 30));
     config.packs = args.packs;

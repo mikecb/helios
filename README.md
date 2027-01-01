@@ -29,7 +29,8 @@ named opens only the files that could hold it. Agents can read all of it and
 propose mappings, and Helios can run two of its own. Rules a person has turned
 on run on events as they arrive and write what they find to a table of signals.
 An event that names an address, a domain or a hash somebody has said is bad
-makes a signal too.
+makes a signal too, and when Helios is told of one, what it already has is
+searched for it.
 A pack's derivations make events of their own from groups of those: eight failed
 logins under eight names are one event. Two [feeds](FEEDS.md) publish what
 happened and what moved for the systems beside Helios. A pack's interactions
@@ -1003,9 +1004,25 @@ on the entities the event is about, as a rule's signal does.
 ./target/release/helios query "SELECT time, severity, json_get(event, 'helios.indicators') AS named FROM signals WHERE kind = 'indicator' ORDER BY time DESC LIMIT 20"
 ```
 
-The indicators are a table, `indicators`, to join to any other. That is how to
-look for one in what arrived before Helios knew of it: `learned_at` after the
-event's `time` says it did not know then.
+When Helios learns of an indicator it also goes back for it: the events it
+already has, from the time the indicator's source held it bad, are searched
+once, and each that names it makes the same signal, which says under
+`helios.indicators` that it was `"found": "later"`. `detected_at` is when it
+was found, and `time` is the event's own. An event is named as it arrives or
+by the search and never by both: which, goes by when Helios received it, before
+or after the indicator took effect a moment after it was told. One told again
+to have been bad for longer is searched for over what it did not cover before.
+`indicators.to_search_for` in `/v1/stats` is how many still wait, and
+`found_later` how many signals the search has made.
+
+```bash
+./target/release/helios query "SELECT time, detected_at, json_get(event, 'helios.indicators') AS named FROM signals WHERE kind = 'indicator' AND json_get(event, 'helios.indicators') LIKE '%found%later%' ORDER BY detected_at DESC LIMIT 20"
+```
+
+The indicators are also a table, `indicators`, to join to any other, for what
+the search does not ask: how often a value appears at all, or what an
+indicator would name outside the time its source gave. `learned_at` after the
+event's `time` says Helios did not know then.
 
 ```bash
 ./target/release/helios query "SELECT e.time, e.\"user\".name, i.value, i.source, i.learned_at > e.time AS not_known_then FROM sshd e JOIN indicators i ON i.kind = 'address' AND i.value = e.src_endpoint.ip WHERE e.time >= i.since AND (i.until IS NULL OR e.time < i.until)"
@@ -1030,13 +1047,32 @@ and `indicators` in `/v1/stats` are the same.
 
 What to know about it:
 
-- `from` is when Helios learned of it unless the line says. An event whose own
-  time is before that is not named, even if it arrives after: give `from` where
-  the source says since when.
+- `from`, where the line does not say, is thirty days before Helios learned of
+  it (`--indicators-look-back`, in days): a feed that gives no dates is taken to
+  mean the thing was bad lately, and that is how far back what is stored is
+  searched. Give `from` where the source says since when. One told again
+  without a `from` keeps the one it has.
+- The search reads, of every event in that time, the columns that can hold such
+  a thing; it does not use the files' filters, because an address is matched to
+  the networks it is in and a name to the domains it is under. So it costs by
+  how many events that time holds, and not by how many indicators there are:
+  all that wait are searched for together. How long it takes is under "Measured
+  so far".
+- It makes signals of a hundred thousand events at most in one search, and
+  says in the log when it stopped there. An indicator that names more than that
+  in what is stored is not news of any one of them.
+- Stopped between writing what it found and recording that it searched, it
+  searches again at the next start and says those again.
+- What another node received before the indicator took effect and had not
+  committed `--follow-slack` later is not found. Nodes' clocks have to agree to
+  within a second or so for the split between arriving and stored to be exact.
+  The node that leads does the search, and which still wait is in its own data
+  directory.
+- Indicators that were held before this Helios could search are looked for in
+  everything that arrives, as they were, and are not searched for: tell it of
+  them again with an earlier `from` to have that done.
 - The join above finds an address that is an indicator itself, and not one that
   is only in a network that is: SQL has the values as text.
-- Nothing searches what is stored when an indicator arrives (DESIGN 9.4,
-  "backwards"). The join is that, asked by hand.
 - The signal carries the event with what it named; the event's own row in its
   table is not changed.
 - Helios fetches no feed and reads no STIX, TAXII or MISP. Something has to
@@ -1046,8 +1082,8 @@ What to know about it:
 - Nothing says an indicator is too common to mean anything, beyond refusing a
   network wider than /8. A feed that lists your own gateway makes a signal of
   every event through it.
-- A million are held at most, in memory. How long telling it of a large feed
-  takes has not been measured.
+- A million are held at most, in memory. Telling it of a hundred thousand took
+  0.8 s; of a million has not been measured.
 - Anyone with a token may tell it of indicators and withdraw them.
 
 ### Alerts and cases
@@ -2433,6 +2469,28 @@ builder or the flush; not yet profiled), not by the machine.
     events when the receiver has committed them, which is a minute as shipped.
     Receivers that flush every five seconds would meet it, with twelve times
     the commits and files.
+
+- **Searching what is stored for an indicator** (step 9). 2 million `sshd`
+  events from a million addresses on local disk, 128 MB in their files, on a
+  node running no derivations; then told of indicators, one run each:
+
+  | Told of | Telling took | Searched, from the telling | The search cost | Found |
+  |---|---|---|---|---|
+  | One network of 256 addresses | 2 ms | 3.5 s | 2.3 core-seconds | 481 events |
+  | 10,240 addresses | 0.06 s | 4.5 s | 3.2 core-seconds | 19,540 events |
+  | 100,000 addresses that name nothing | 0.8 s | 4.4 s | 2.2 core-seconds | none |
+
+  So it is by the events and not by the indicators: about a core-microsecond
+  an event to read the columns that can hold an address, and a further
+  core-second for the twenty thousand events it then read whole and made
+  signals of. Two to three of the seconds by the clock are the wait to be sure
+  that everything received before the indicator took effect has been taken.
+  The same on a node whose derivations were still closing their windows from
+  the load took 6.5 to 26 s by the clock, behind that work. A month of 20 TB a
+  day is not 2 million events: at this rate it is some three hundred
+  core-hours to read, and is the case for the files' filters, which the search
+  does not use. Not measured: files in S3, a table of many hours' files, a
+  wider table than `sshd`'s, a million indicators.
 
 Not measured: real logs, real S3, more than one machine, syslog at a rate, a run
 of hours (so nothing is known about many small files or a long history of

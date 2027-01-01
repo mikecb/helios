@@ -3172,6 +3172,62 @@ async fn nodes_that_share_the_deciding_make_together_what_one_would() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert_eq!(to_c.count_in("signals").await, 13);
+
+    // An indicator, told to the node that leads after the events that
+    // name it were stored by another: the fifteen from that address are
+    // found later, each once.
+    let told = to_a
+        .post("/v1/indicators?source=a-feed", "198.51.100.3\n".to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(told.status(), 200);
+    let told: Value = told.json().await.unwrap();
+    assert_eq!(told["to_search_for"], 1, "{told}");
+    const NAMED: &str = "signals WHERE kind = 'indicator'";
+    const LATER: &str = "signals WHERE kind = 'indicator' \
+                         AND json_get(event, 'helios.indicators') LIKE '%found%later%'";
+    let named = |n: i64| {
+        let (a, b, to_c) = (&a, &b, &to_c);
+        async move {
+            let mut found = 0;
+            for _ in 0..600 {
+                a.flush().await.unwrap();
+                b.flush().await.unwrap();
+                found = to_c.count_in(NAMED).await;
+                if found == n {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("expected {n} events to have named an indicator, found {found}");
+        }
+    };
+    named(15).await;
+    assert_eq!(to_c.count_in(LATER).await, 15);
+    // By then it has taken effect, and the other node that decides has
+    // heard of it: what arrives now is named as it arrives, by whichever
+    // of the two decides on it, and is not found again.
+    assert_eq!(to_b.stats().await["indicators"]["indicators"], 1);
+    let now = chrono::Utc::now().format("%b %e %H:%M:%S").to_string();
+    let again = format!(
+        "<38>{now} web-1 sshd[814]: Failed password for root from 198.51.100.3 port 4242 ssh2"
+    );
+    to_c.syslog(&c, &[&again, &again]).await;
+    to_b.syslog(&b, &[&again]).await;
+    for _ in 0..400 {
+        if to_c.count_in("sshd").await == 130 && to_b.count_in("sshd").await == 129 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    c.flush().await.unwrap();
+    named(18).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    a.flush().await.unwrap();
+    assert_eq!(to_c.count_in(NAMED).await, 18);
+    assert_eq!(to_c.count_in(LATER).await, 15);
+    assert_eq!(to_a.stats().await["indicators"]["to_search_for"], 0);
     for to in [&to_a, &to_b] {
         assert_eq!(to.stats().await["follow_failures"], 0);
     }

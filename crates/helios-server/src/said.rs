@@ -50,6 +50,11 @@ pub struct Held {
     pub learned_at: i64,
     pub level: String,
     pub note: String,
+    /// See [`Indicator::arrives_after`] and [`Indicator::before`].
+    #[serde(default)]
+    pub arrives_after: Option<i64>,
+    #[serde(default)]
+    pub before: Option<(i64, Option<i64>)>,
 }
 
 impl Held {
@@ -63,6 +68,8 @@ impl Held {
             learned_at: one.learned_at,
             level: one.level.as_str().to_string(),
             note: one.note.clone(),
+            arrives_after: one.arrives_after,
+            before: one.before,
         }
     }
 
@@ -78,6 +85,8 @@ impl Held {
             learned_at: self.learned_at,
             level: indicator::level(&self.level)?,
             note: self.note.clone(),
+            arrives_after: self.arrives_after,
+            before: self.before,
         })
     }
 }
@@ -202,6 +211,8 @@ mod tests {
             learned_at: 7,
             level: indicator::level("high").unwrap(),
             note: "seen scanning".into(),
+            arrives_after: Some(8),
+            before: Some((6, None)),
         };
         let on = On {
             parts: 3,
