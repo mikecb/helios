@@ -47,6 +47,10 @@ pub struct ServerStats {
     pub removed_files: AtomicU64,
     pub removed_bytes: AtomicU64,
     pub tidy_failures: AtomicU64,
+    /// Tables found, on asking the catalog, to have been made or moved on
+    /// by another node; and times the asking failed.
+    pub refreshed_tables: AtomicU64,
+    pub refresh_failures: AtomicU64,
     /// Hours of tables whose small files were merged, the files read and
     /// written, and their sizes.
     pub compacted_hours: AtomicU64,
@@ -639,6 +643,42 @@ impl Core {
             // Finished once begun, even if Helios is told to stop meanwhile:
             // it is short, and half of it is not a state to leave.
             let _ = self.tidy(&retention).await;
+        }
+    }
+
+    /// Asks the catalog what other nodes have written, so that it can be
+    /// queried here.
+    pub async fn refresh(&self) -> Result<usize> {
+        match self.store.refresh().await {
+            Ok(moved) => {
+                self.stats
+                    .refreshed_tables
+                    .fetch_add(moved as u64, Ordering::Relaxed);
+                Ok(moved)
+            }
+            Err(e) => {
+                self.stats.refresh_failures.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!("what other nodes have written could not be learned: {e:#}");
+                Err(e)
+            }
+        }
+    }
+
+    /// Does so now and then, until told to stop.
+    pub async fn refresh_periodically(
+        self: Arc<Self>,
+        every: Duration,
+        mut stop: watch::Receiver<bool>,
+    ) {
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick.tick().await;
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = stop.changed() => return,
+            }
+            let _ = self.refresh().await;
         }
     }
 

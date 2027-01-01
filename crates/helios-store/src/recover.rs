@@ -26,7 +26,7 @@ use iceberg::table::Table;
 use iceberg::{Catalog, TableIdent};
 use sqlx::{AnyConnection, Connection, Row};
 
-use crate::table::{local_path, wal_seq};
+use crate::table::{Of, local_path, wal_seq};
 
 /// A table that was stepped back to an earlier commit.
 #[derive(Clone, Debug)]
@@ -162,34 +162,58 @@ pub async fn is_this_store(db: &str, catalog: &str, warehouse: &str, remote: boo
     Ok(())
 }
 
-/// The property of the catalog's namespace that names the store's writer.
-const WRITER: &str = "helios.writer";
+/// The property of the catalog's namespace that names the store's keeper,
+/// and what it was called while a store had one writer and no more.
+const KEEPER: &str = "helios.keeper";
+const KEEPER_BEFORE: &str = "helios.writer";
 
-/// Has the catalog say that the Helios called `node` is the one that
-/// writes this store, or finds that it says so already.
+/// Whether the Helios called `node` is the one that keeps this store, asking
+/// the catalog, which is told so if it names nobody yet.
 ///
-/// A store has one writer. Each table's commits say how much of that
-/// writer's log they hold, and a second writer, with a log of its own
-/// numbered the same way, would be told its rows were already there. Where
-/// the files are on a disk a second Helios cannot see them, and is refused
-/// for that ([`is_this_store`]). Where they are objects it can, so the
-/// catalog is asked who writes: the first to ask is written down, and
-/// anyone else is refused.
+/// Any number of nodes write a store, each with a log of its own that the
+/// tables know by the node's name ([`crate::table::wal_seq`]). One of them
+/// keeps it: expires snapshots, removes what nothing refers to, and merges
+/// small files, which are done once and not by whoever gets there first.
+/// The keeper is also whose log a table written before nodes were named
+/// speaks of. The first node to open a store is its keeper, and the rest
+/// are told they are not.
 ///
-/// `take_over` names a writer that is gone for good, whose place this one
-/// takes. Its log must be empty (`holds_log` says if it is not): the
-/// tables say how far the log of the one before was written, and records
-/// in a log numbered from one again would be taken for written.
-pub async fn claim(
+/// A store whose files are on a disk has the one node, whatever the
+/// catalog last heard it called (`shared` is false, and it keeps).
+///
+/// `take_over` names a keeper that is gone for good, whose place this one
+/// takes. Its log must be empty (`holds_log` says if it is not): a table
+/// from before nodes were named says how far the log of the one before
+/// was written, and records in a log numbered from one again would be
+/// taken for written.
+pub async fn keeper(
     db: &str,
-    catalog: &str,
-    namespace: &str,
+    (catalog, namespace): (&str, &str),
     node: &str,
     take_over: Option<&str>,
     holds_log: bool,
-) -> Result<()> {
+    shared: bool,
+) -> Result<bool> {
     let mut conn = connect(db).await?;
     let said = crate::table::without_secrets(db);
+    const SET: &str = "UPDATE iceberg_namespace_properties SET property_value = $1 \
+         WHERE catalog_name = $2 AND namespace = $3 AND property_key = $4 \
+           AND property_value = $5";
+    // What the keeper was called before. Where both are there the new name
+    // was written since, and is what counts.
+    sqlx::query(
+        "UPDATE iceberg_namespace_properties SET property_key = $1 \
+         WHERE catalog_name = $2 AND namespace = $3 AND property_key = $4 \
+           AND NOT EXISTS (SELECT 1 FROM iceberg_namespace_properties \
+             WHERE catalog_name = $2 AND namespace = $3 AND property_key = $1)",
+    )
+    .bind(KEEPER)
+    .bind(catalog)
+    .bind(namespace)
+    .bind(KEEPER_BEFORE)
+    .execute(&mut conn)
+    .await
+    .context("reading who keeps the store")?;
     // Asked, then written if the answer allows it; and asked again where
     // another wrote between the two.
     for _ in 0..3 {
@@ -199,10 +223,10 @@ pub async fn claim(
         )
         .bind(catalog)
         .bind(namespace)
-        .bind(WRITER)
+        .bind(KEEPER)
         .fetch_optional(&mut conn)
         .await
-        .context("asking the catalog who writes the store")?;
+        .context("asking the catalog who keeps the store")?;
         let Some(row) = row else {
             let written = sqlx::query(
                 "INSERT INTO iceberg_namespace_properties \
@@ -211,62 +235,81 @@ pub async fn claim(
             )
             .bind(catalog)
             .bind(namespace)
-            .bind(WRITER)
+            .bind(KEEPER)
             .bind(node)
             .execute(&mut conn)
             .await;
             if written.is_ok() {
                 conn.close().await.ok();
-                return Ok(());
+                return Ok(true);
             }
             continue;
         };
-        let writer: String = row.try_get(0)?;
-        if writer == node {
+        let keeper: String = row.try_get(0)?;
+        if keeper == node {
             conn.close().await.ok();
-            return Ok(());
+            return Ok(true);
         }
-        if take_over != Some(writer.as_str()) {
-            let asked = match take_over {
-                Some(theirs) => {
-                    format!(" It was told to take over from {theirs}, which is not who writes.")
-                }
-                None => String::new(),
-            };
+        let taking = match take_over {
+            Some(theirs) if theirs == keeper => true,
+            Some(theirs) => bail!(
+                "this Helios was told to take over the keeping of the store from {theirs}, and \
+                 the catalog {said} says {keeper} keeps it. Nothing has been changed",
+            ),
+            // On a disk there is the one node, under whatever name.
+            None if !shared => false,
+            None => {
+                conn.close().await.ok();
+                return Ok(false);
+            }
+        };
+        if taking && holds_log {
             bail!(
-                "the catalog {said} says its store is written by the Helios {writer}, and this \
-                 one is {node}. Two cannot write one store, and nothing has been changed.{asked} \
-                 If {writer} is gone for good and this one is to take its place, start it once \
-                 with --take-over {writer}",
+                "this Helios was told to take over the keeping of the store from {keeper}, and \
+                 its own log holds records. A table from before nodes had names says how far \
+                 the log of {keeper} was written, and these would be taken for written. Nothing \
+                 has been changed. Take over with a data directory that has taken nothing",
             );
         }
-        if holds_log {
-            bail!(
-                "this Helios was told to take over the store of {writer}, and its own log \
-                 holds records. The tables say how far the log of {writer} was written, and \
-                 these would be taken for written. Nothing has been changed. Take over with a \
-                 data directory that has taken nothing",
-            );
-        }
-        let taken = sqlx::query(
-            "UPDATE iceberg_namespace_properties SET property_value = $1 \
-             WHERE catalog_name = $2 AND namespace = $3 AND property_key = $4 \
-               AND property_value = $5",
-        )
-        .bind(node)
-        .bind(catalog)
-        .bind(namespace)
-        .bind(WRITER)
-        .bind(&writer)
-        .execute(&mut conn)
-        .await
-        .context("taking over the store")?;
+        let taken = sqlx::query(SET)
+            .bind(node)
+            .bind(catalog)
+            .bind(namespace)
+            .bind(KEEPER)
+            .bind(&keeper)
+            .execute(&mut conn)
+            .await
+            .context("taking over the keeping of the store")?;
         if taken.rows_affected() == 1 {
             conn.close().await.ok();
-            return Ok(());
+            return Ok(true);
         }
     }
-    bail!("the catalog {said} would not settle who writes its store: others are asking too")
+    bail!("the catalog {said} would not settle who keeps its store: others are asking too")
+}
+
+/// Every table's metadata file as the catalog names it now, in one
+/// question: what a node asks to learn what the others have written.
+pub async fn locations(db: &str, catalog: &str, namespace: &str) -> Result<Vec<(String, String)>> {
+    let mut conn = connect(db).await?;
+    let rows = sqlx::query(
+        "SELECT table_name, metadata_location FROM iceberg_tables \
+         WHERE catalog_name = $1 AND table_namespace = $2",
+    )
+    .bind(catalog)
+    .bind(namespace)
+    .fetch_all(&mut conn)
+    .await
+    .context("asking the catalog where its tables are")?;
+    conn.close().await.ok();
+    let mut found = Vec::new();
+    for row in rows {
+        let location: Option<String> = row.try_get(1)?;
+        if let Some(location) = location {
+            found.push((row.try_get(0)?, location));
+        }
+    }
+    Ok(found)
 }
 
 /// The catalog's row for a table: the metadata file it names.
@@ -322,14 +365,28 @@ impl CatalogRow {
         .await?;
         conn.close().await.ok();
         if done.rows_affected() != 1 {
-            bail!(
-                "the catalog's row for the table {} changed meanwhile",
-                self.table
-            );
+            return Err(anyhow::Error::new(Moved(self.table.clone())));
         }
         Ok(())
     }
 }
+
+/// A table's row in the catalog was changed by another commit between
+/// being read and being written: the race for a commit, lost.
+#[derive(Debug)]
+pub struct Moved(String);
+
+impl std::fmt::Display for Moved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the catalog's row for the table {} changed meanwhile",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for Moved {}
 
 /// The number a metadata file's name begins with: `00012-<uuid>.metadata.json`.
 fn version(name: &str) -> Option<u64> {
@@ -380,6 +437,7 @@ pub async fn load(
     db: &str,
     ident: &TableIdent,
     log: Option<&[u64]>,
+    of: Of<'_>,
 ) -> Result<Loaded> {
     let name = ident.name();
     let row = CatalogRow::new(db, catalog_name, ident);
@@ -395,7 +453,7 @@ pub async fn load(
                     damaged: None,
                 });
             }
-            Some(why) => (why, Some(wal_seq(&table)), Some(table)),
+            Some(why) => (why, Some(wal_seq(&table, of)), Some(table)),
         },
         Err(e) => {
             // Only a metadata file that is not there, or is cut short, is a
@@ -447,7 +505,7 @@ pub async fn load(
         // this commit covers. They can be had again if the log has not been
         // trimmed past there, which it is only once a commit is synced; or
         // if the commit dropped covered no more of the log than this one.
-        let covers = wal_seq(&table);
+        let covers = wal_seq(&table, of);
         let next = covers.unwrap_or(0) + 1;
         let made_up =
             lost_covers == Some(covers) || held.first().is_some_and(|oldest| *oldest <= next);

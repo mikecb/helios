@@ -95,11 +95,12 @@ struct Serve {
     /// everything else Helios keeps stay there.
     #[arg(long, env = "HELIOS_FILES")]
     files: Option<String>,
-    /// Take the place of a Helios that wrote this store and is gone for
-    /// good, by the name it had. A store has one writer, and the catalog
-    /// says which; another is refused, and told this name. What the one
-    /// that is gone had acknowledged and not yet written to the tables
-    /// went with its log.
+    /// Take the place of the Helios that kept this store and is gone for
+    /// good, by the name it had (`node` in its data directory, and in
+    /// /v1/stats). Of the nodes that write a store one keeps it: expires
+    /// snapshots, removes files nothing refers to, merges small ones. The
+    /// first to open a store is its keeper. What the one that is gone had
+    /// acknowledged and not yet written to the tables went with its log.
     #[arg(long)]
     take_over: Option<String>,
     /// A directory of packs. Each dataset one of them has a mapping for is

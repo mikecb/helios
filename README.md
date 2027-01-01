@@ -563,20 +563,59 @@ somewhere other than the node: a node that is lost takes with it only what it ha
 acknowledged in the last minute and not yet committed, which is in its log. The
 log, the cases and Helios's other records are still in the data directory.
 
-A store has one writer. The first Helios to open a store is written down in the
-catalog as the one that writes it, under a name made with its data directory and
-kept there in `node`. Another pointed at the same catalog and bucket is refused,
-and told that name, since each table says how much of its writer's log it holds
-and a second log would be taken for the first. If the writer is gone for good,
-start its replacement once, with a data directory that has taken nothing, and
-`--take-over` and that name.
+### More than one node
+
+Any number of Helioses can be pointed at the same catalog and the same bucket,
+each with a data directory of its own:
+
+```bash
+HELIOS_FILES=s3://my-bucket/helios HELIOS_CATALOG=postgres://helios@db.example/helios helios serve --data-dir /var/lib/helios
+```
+
+Each takes records, writes them to its own log, and commits them to the tables
+they all share. A node has a name, made with its data directory and kept there
+in `node`, and every table says of each node how far that node's log is written
+by it. So a node that crashes makes up from its own log exactly what it had not
+committed, whatever the others committed meanwhile. Two commits to one table at
+the same moment do not conflict: the one that loses the race is made again on
+top of the one that won.
+
+What a node has taken is queried there at once. What another node has taken is
+queried there once that node has committed it, which is about once a minute,
+and this one has asked the catalog what is new, which is every five seconds.
+
+One node keeps the store: expires snapshots, removes files nothing refers to,
+and merges small files. It is the first to open the store, and `/v1/stats` says
+of each node whether it is the one (`keeps_the_store`). If the keeper is gone
+for good, start another once with `--take-over` and the keeper's name, with a
+data directory that has taken nothing. Nothing yet notices a keeper that has
+gone: the store goes on being written and nothing in it is merged or removed
+until another takes over.
+
+What this is not yet:
+
+- **Each node is a whole Helios, and decides alone.** Rules run on the records a
+  node takes itself, with the detections turned on at that node, and its
+  derivations, its graph and its cases are its own. A detection has to be
+  turned on at every node that takes the records it watches, and a derivation
+  that joins what two nodes take sees neither half. Send everything from one
+  source to one node. Scheduled detections ask the tables, so they see
+  everything: turn them on at one node.
+- **Every node needs the same packs.** A node builds its rows in the columns its
+  own packs name. One started with a newer pack adds columns to the tables; the
+  others go on writing and reading the columns they know until they are
+  started again.
+- **A merge can lose the race for its commit** to the nodes' flushes. It tries
+  four times, and says so and changes nothing if it loses them all; it is asked
+  again ten minutes later. With a commit to one table every second or so it may
+  not get in at all. How many nodes that takes is not measured.
 
 Things to know:
 
 - **Keep a SQLite catalog with files in S3 to one copy.** It works, and suits one
   node with a NAS behind it. But a data directory copied to a second machine is a
   second catalog of the same files, and neither Helios hears of the other. The
-  writer's name is in the copy too. Use PostgreSQL where more than one machine
+  node's name is in the copy too. Use PostgreSQL where more than one machine
   could ever start.
 - **A file nothing refers to is judged by the time the bucket says it was
   written**, against this node's clock. A file is left for an hour before it is
@@ -1854,9 +1893,11 @@ the changes after it. What to know about it:
 
 ### What it does not do yet
 
-- It runs on one node. The catalog can be kept in PostgreSQL and the tables'
-  files in S3; the log, the cases and everything else Helios keeps are on
-  that node's disk. A store has one writer, and nothing else reads it yet.
+- More than one node can write a store, with the catalog in PostgreSQL and the
+  tables' files in S3, but each is a whole Helios that decides alone: its
+  rules see what it takes itself, and its cases, its derivations and its log
+  are on its own disk. Nothing yet has one node decide for what all take, and
+  no node only answers queries.
 - A replay is of one detection, takes ten minutes at most, and is not kept
   beyond its counts. A rule on a derived dataset replays over the events
   that were derived, and not over what the derivation would make now.

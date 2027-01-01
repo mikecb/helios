@@ -233,6 +233,7 @@ pub async fn merge(
 
 /// What a compaction wrote: the data files, and the word filters kept
 /// beside them.
+#[derive(Clone)]
 pub struct New {
     pub files: Vec<DataFile>,
     pub beside: Vec<PathBuf>,

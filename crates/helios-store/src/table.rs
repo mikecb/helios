@@ -37,7 +37,7 @@ use parquet::file::properties::WriterProperties;
 
 use crate::files::{Objects, Remote};
 use crate::recover::{self, Damaged, SteppedBack};
-use crate::{Kept, RECORDS, WAL_SEQ_PROPERTY};
+use crate::{COMMIT_PROPERTY, Kept, LOG_PROPERTY, NODE_PROPERTY, RECORDS, WAL_SEQ_PROPERTY};
 
 const NAMESPACE: &str = "helios";
 /// The catalog's own name, under which its rows are kept.
@@ -76,6 +76,16 @@ fn records() -> Result<Schema> {
 
 fn namespace() -> NamespaceIdent {
     NamespaceIdent::new(NAMESPACE.to_string())
+}
+
+/// The namespace every table is in, as the catalog's rows have it.
+pub fn namespace_name() -> &'static str {
+    NAMESPACE
+}
+
+/// The table of that name.
+pub fn ident(name: &str) -> TableIdent {
+    TableIdent::new(namespace(), name.to_string())
 }
 
 /// Every table is split into a part for each hour of event time.
@@ -143,6 +153,8 @@ pub struct Opened {
     /// The object storage the tables' files are in, where they are not on
     /// this node's disk.
     pub remote: Option<Remote>,
+    /// Whether this node is the one that keeps the store.
+    pub keeps: bool,
     pub tables: Vec<Table>,
     pub stepped_back: Vec<SteppedBack>,
     pub damaged: Vec<Damaged>,
@@ -200,15 +212,16 @@ pub async fn open(dir: &Path, node: &str, kept: &Kept, log: Option<&[u64]>) -> R
     if !catalog.namespace_exists(&namespace).await? {
         catalog.create_namespace(&namespace, HashMap::new()).await?;
     }
-    recover::claim(
+    let keeps = recover::keeper(
         &db,
-        CATALOG,
-        NAMESPACE,
+        (CATALOG, NAMESPACE),
         node,
         kept.take_over.as_deref(),
         log.is_some_and(|held| !held.is_empty()),
+        remote.is_some(),
     )
     .await?;
+    let of = Of { node, keeps };
     let ident = TableIdent::new(namespace.clone(), RECORDS.to_string());
     if !catalog.table_exists(&ident).await? {
         // A store made before events had tables of their own kept records in
@@ -240,11 +253,12 @@ pub async fn open(dir: &Path, node: &str, kept: &Kept, log: Option<&[u64]>) -> R
         db: db.clone(),
         catalog_name: CATALOG,
         remote,
+        keeps,
     };
     for ident in opened.catalog.list_tables(&namespace).await? {
         let loading = async {
             if opened.remote.is_none() {
-                return recover::load(opened.catalog.as_ref(), CATALOG, &db, &ident, log).await;
+                return recover::load(opened.catalog.as_ref(), CATALOG, &db, &ident, log, of).await;
             }
             // What object storage has answered for, it keeps: there is no
             // commit there that did not reach the disk.
@@ -390,8 +404,34 @@ fn same(path: &str, has: &DataType, wanted: &DataType) -> Result<()> {
     Ok(())
 }
 
-/// The last log segment the table's current snapshot covers.
-pub fn wal_seq(table: &Table) -> Option<u64> {
+/// Whose log a table is asked about: a node by its name, and whether it is
+/// the one that keeps the store.
+#[derive(Clone, Copy, Debug)]
+pub struct Of<'a> {
+    pub node: &'a str,
+    pub keeps: bool,
+}
+
+/// The last segment of a node's log that the table holds all of.
+///
+/// Every node that writes a table has a log of its own, numbered from one,
+/// and the table says of each how far it has been written: a property
+/// named for the node, set by the commit that brings the rows. So two
+/// nodes' commits cannot speak for each other's logs, whichever is made
+/// on top of which.
+///
+/// A store written before there could be two said it once, for its one
+/// writer, in each snapshot. That is still read, for the node that keeps
+/// the store and until a table has a property for any node: the one writer
+/// of then is the keeper of now, and nobody else's log is meant by it.
+pub fn wal_seq(table: &Table, of: Of<'_>) -> Option<u64> {
+    let properties = table.metadata().properties();
+    if let Some(said) = properties.get(&format!("{LOG_PROPERTY}{}", of.node)) {
+        return said.parse().ok();
+    }
+    if !of.keeps || properties.keys().any(|key| key.starts_with(LOG_PROPERTY)) {
+        return None;
+    }
     table
         .metadata()
         .current_snapshot()?
@@ -400,6 +440,18 @@ pub fn wal_seq(table: &Table) -> Option<u64> {
         .get(WAL_SEQ_PROPERTY)?
         .parse()
         .ok()
+}
+
+/// Whether the table has the commit a flush called `id`, in a snapshot it
+/// still keeps.
+pub fn has_commit(table: &Table, id: &str) -> bool {
+    table.metadata().snapshots().any(|snapshot| {
+        snapshot
+            .summary()
+            .additional_properties
+            .get(COMMIT_PROPERTY)
+            .is_some_and(|has| has == id)
+    })
 }
 
 /// How a data file of `table` is written.
@@ -411,9 +463,17 @@ pub fn writer_properties(table: &Table) -> WriterProperties {
 
 /// Writes batches as Parquet data files, one or more for each hour of event
 /// time they hold. Nothing is visible to readers until [`commit`].
-pub async fn write_files(table: &Table, batches: Vec<RecordBatch>) -> Result<Vec<DataFile>> {
+///
+/// `schema` is the table's columns as the batches have them. That is the
+/// table's own unless another node has added columns since this one looked,
+/// and then it is what the table had: the numbers of its columns are the
+/// table's still, and a file without the new ones reads as null there.
+pub async fn write_files(
+    table: &Table,
+    schema: iceberg::spec::SchemaRef,
+    batches: Vec<RecordBatch>,
+) -> Result<Vec<DataFile>> {
     let metadata = table.metadata();
-    let schema = metadata.current_schema().clone();
     let rolling = RollingFileWriterBuilder::new_with_default_file_size(
         ParquetWriterBuilder::new(writer_properties(table), schema.clone()),
         table.file_io().clone(),
@@ -437,31 +497,75 @@ pub async fn write_files(table: &Table, batches: Vec<RecordBatch>) -> Result<Vec
     Ok(writer.close().await?)
 }
 
-/// Appends the files to the table in one commit that also records `wal_seq`.
+/// Appends the files to the table in one commit that also says how far
+/// `node`'s log is written by it, where this flush has a figure for that.
+///
+/// The commit is made on the table as the catalog has it at that moment,
+/// which another node may have moved on: the library looks again and makes
+/// it anew if it lost the race. `id` is put in the snapshot so that the
+/// commit can be known again ([`has_commit`]).
 pub async fn commit(
     catalog: &dyn Catalog,
     table: &Table,
     files: Vec<DataFile>,
+    node: &str,
     wal_seq: Option<u64>,
+    id: &str,
 ) -> Result<Table> {
-    let tx = Transaction::new(table);
-    let mut append = tx.fast_append().add_data_files(files);
-    if let Some(seq) = wal_seq {
-        append = append.set_snapshot_properties(HashMap::from([(
-            WAL_SEQ_PROPERTY.to_string(),
-            seq.to_string(),
-        )]));
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let tx = Transaction::new(table);
+        let append = tx
+            .fast_append()
+            .add_data_files(files.clone())
+            .set_snapshot_properties(HashMap::from([
+                (COMMIT_PROPERTY.to_string(), id.to_string()),
+                (NODE_PROPERTY.to_string(), node.to_string()),
+            ]));
+        let mut tx = append.apply(tx)?;
+        if let Some(seq) = wal_seq {
+            tx = tx
+                .update_table_properties()
+                .set(format!("{LOG_PROPERTY}{node}"), seq.to_string())
+                .apply(tx)?;
+        }
+        match tx.commit(catalog).await {
+            Ok(committed) => return Ok(committed),
+            // The library makes a commit again when the catalog's row
+            // moved under it, and not when the table moved between its
+            // looking and the catalog's: that it calls a conflict and
+            // leaves. Appending files conflicts with nothing, so it is
+            // made again here, a little later each time.
+            Err(e) if tries < COMMIT_TRIES && lost_the_race(&e) => {
+                tokio::time::sleep(std::time::Duration::from_millis(20 * tries * tries)).await;
+            }
+            Err(e) => return Err(e.into()),
+        }
     }
-    Ok(append.apply(tx)?.commit(catalog).await?)
+}
+
+/// How often a commit that loses the race to another node's is made again.
+const COMMIT_TRIES: u64 = 8;
+
+/// Whether a commit failed only because another was made first.
+pub fn lost_the_race(e: &iceberg::Error) -> bool {
+    e.kind() == iceberg::ErrorKind::CatalogCommitConflicts
+}
+
+/// The number in a metadata file's name, which each commit makes one more.
+pub fn version(table: &Table) -> u64 {
+    table
+        .metadata_location()
+        .and_then(|location| location.rsplit('/').next())
+        .and_then(|name| name.split('-').next())
+        .and_then(|number| number.parse().ok())
+        .unwrap_or(0)
 }
 
 /// The table as the catalog has it now.
 pub async fn reload(catalog: &dyn Catalog, table: &Table) -> Result<Table> {
     Ok(catalog.load_table(table.identifier()).await?)
-}
-
-pub fn snapshot_id(table: &Table) -> Option<i64> {
-    table.metadata().current_snapshot().map(|s| s.snapshot_id())
 }
 
 /// Iceberg names files as paths or as `file:` URLs. This gives the path.

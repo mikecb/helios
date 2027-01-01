@@ -2710,3 +2710,84 @@ async fn a_replay_says_what_a_detection_would_have_found_and_what_it_could_see()
     assert_eq!(client.count_in("signals").await, 0);
     server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn two_nodes_take_records_into_one_store_and_each_answers_for_both() {
+    // Of a catalog and a bucket that two nodes can share: where these tests
+    // are given neither, there is the one node.
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut first = with_packs(dir.path());
+    if first.catalog.is_none() || first.files.is_none() {
+        return;
+    }
+    // Each with a data directory, and so a log, of its own.
+    let mut second = with_packs(other.path());
+    second.catalog = first.catalog.clone();
+    second.files = first.files.clone();
+    first.refresh_interval = Duration::from_millis(50);
+    second.refresh_interval = Duration::from_millis(50);
+    let a = start(first.clone()).await.unwrap();
+    let b = start(second.clone()).await.unwrap();
+    let (to_a, to_b) = (Client::new(&a), Client::new(&b));
+    let (of_a, of_b) = (to_a.stats().await, to_b.stats().await);
+    assert_ne!(of_a["node"], of_b["node"]);
+    assert_eq!(
+        (&of_a["keeps_the_store"], &of_b["keeps_the_store"]),
+        (&true.into(), &false.into())
+    );
+
+    // What a node has taken and not yet committed is its own to answer for.
+    to_a.syslog(&a, &[ACCEPTED, CRON]).await;
+    to_b.syslog(&b, &[FAILED]).await;
+    to_b.lines("other", &[r#"{"n":1}"#, r#"{"n":2}"#]).await;
+    to_a.wait_for_counts(1, 1).await;
+    to_b.wait_for_counts(1, 2).await;
+
+    // Once committed it is everyone's, a moment later and unasked.
+    a.flush().await.unwrap();
+    b.flush().await.unwrap();
+    to_a.wait_for_counts(2, 3).await;
+    to_b.wait_for_counts(2, 3).await;
+    let users = "SELECT \"user\".name AS name FROM sshd ORDER BY time";
+    assert_eq!(to_a.query(users).await, to_b.query(users).await);
+    assert_eq!(to_a.query(users).await.len(), 2);
+
+    // Both are cut off with records acknowledged and not committed. Each
+    // has its own log to make up for it, and neither takes the other's
+    // commits for its own: nothing is lost and nothing is there twice.
+    to_a.syslog(&a, &[ACCEPTED]).await;
+    to_b.lines("other", &[r#"{"n":3}"#]).await;
+    to_a.wait_for_counts(3, 3).await;
+    to_b.wait_for_counts(2, 4).await;
+    a.abort();
+    b.abort();
+    let b = start(second).await.unwrap();
+    let a = start(first).await.unwrap();
+    let (to_a, to_b) = (Client::new(&a), Client::new(&b));
+    to_a.wait_for_counts(3, 3).await;
+    to_b.wait_for_counts(2, 4).await;
+    a.flush().await.unwrap();
+    b.flush().await.unwrap();
+    to_a.wait_for_counts(3, 4).await;
+    to_b.wait_for_counts(3, 4).await;
+    // The one that kept the store keeps it still, whichever started first.
+    assert_eq!(to_a.stats().await["keeps_the_store"], true);
+    assert_eq!(to_b.stats().await["keeps_the_store"], false);
+    assert!(to_b.stats().await["refreshed_tables"].as_u64().unwrap() > 0);
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
+    // And it is all there for either, started again on nothing but its
+    // own directory and what the two share.
+    let b = start(with_shared(other.path(), dir.path())).await.unwrap();
+    Client::new(&b).wait_for_counts(3, 4).await;
+    b.shutdown().await.unwrap();
+}
+
+/// The configuration of a node in `dir` that shares the catalog and the
+/// bucket of the node in `first`.
+fn with_shared(dir: &Path, first: &Path) -> Config {
+    let mut config = with_packs(dir);
+    config.catalog = catalog(first);
+    config.files = files(first);
+    config
+}
