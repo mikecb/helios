@@ -43,6 +43,8 @@ pub struct Committed {
     table: Table,
     schema: SchemaRef,
     skipped: Arc<Skipped>,
+    /// Where to say that a query read it, and by what name.
+    noting: Option<(Arc<crate::access::Noted>, String)>,
 }
 
 impl Committed {
@@ -51,7 +53,14 @@ impl Committed {
             table,
             schema,
             skipped,
+            noting: None,
         }
+    }
+
+    /// Says to `noted`, when a query reads it, that `known` was read.
+    pub(crate) fn noting(mut self, noted: Arc<crate::access::Noted>, known: &str) -> Self {
+        self.noting = Some((noted, known.to_string()));
+        self
     }
 
     /// The files of the table's current snapshot that could hold a row the
@@ -146,6 +155,9 @@ impl TableProvider for Committed {
         filters: &[Expr],
         limit: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
+        if let Some((noted, known)) = &self.noting {
+            noted.read(known);
+        }
         let mut files = self.files(filters).await?;
         // Where a filter says a row must hold a value in a column the table
         // keeps filters for, each file's are asked whether it could, before

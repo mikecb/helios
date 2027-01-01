@@ -2212,8 +2212,8 @@ named employees and customers, most of which will be wrong.
   classifier's score, a cluster, sizes and ratios) and not the text. What customers
   wrote does not belong in a SIEM, and the campaign shows in the features.
 
-*As built (step 7).* Of the five, the fourth. Helios knows people where it is
-told of them: `--people` names a file of JSON, each person a name, the SHA-256
+*As built (step 7).* Of the five, the first, the fourth, and the recording
+half of the second. Helios knows people where it is told of them: `--people` names a file of JSON, each person a name, the SHA-256
 of a token of their own, the entities they are in the graph (`is`), and whether
 they may assign cases. A request is then from the operator (Helios's own
 token), from a person, or refused. A case is *about people* when an alert of it
@@ -2239,16 +2239,69 @@ cases; an assigner knows of a case without reading it, so that somebody can be
 given it, and asking for cases *of an account* leaves such cases out, since
 that they are there would say whose they are; the operator token reads
 everything, because something must be able to recover from a wrong file;
-agents read as the operator; being about people is worked out from a case's
+an agent's run reads as whoever asked for it, and as the operator where Helios
+started it; being about people is worked out from a case's
 alerts and is not a stored mark, so it follows the case as alerts join it; and
-identity covers cases only, so a proposal or a detection is still decided
-under whatever name is given.
+identity covers cases and reading, so a proposal or a detection is still
+decided under whatever name is given.
 
-What it does not do is the first bullet: nothing is checked by dataset, so a
-token that is kept from a case can still query the signals and events it is
-made of. Restriction as built keeps colleagues out of cases that are not theirs
-and records who read what; it is not yet a barrier against a determined
-insider with a token, and is not described as one. Queries are not recorded.
+*Access by dataset, as built.* The file of people may say, under `datasets`,
+who reads each: a list of names, or `*` for everybody the file names. What a
+rule is named for is what it keeps: a dataset's name for its table of events, or
+its records where it has no mapping; a derived dataset's name for its own
+table, whatever its source's rule says; `signals` for the table of signals;
+`graph` for the tables of edges and bindings and for every question of the
+graph, the rings found in it and the patterns tried on it; `queries` for what
+was asked; and `*` for every dataset no rule names. Where the file says nothing
+of datasets, everybody it names reads all of them, as before. Where it says
+anything, a dataset no rule covers is read by the operator alone, so that a
+derived dataset made next month is closed until somebody opens it. `*` never
+covers `queries`.
+
+It is checked where a table is read and not on the text of a query. A table
+somebody may not read is there for them with its columns and fails any query
+that reads it, joined, in a subquery or behind a view, with `403` and its name.
+`events` is the events of the datasets the asker may read, and `records` the
+records of those. The two halves a table is kept in cannot be named by a
+query at all. The same rules stand before the tools over MCP (a tool given a
+dataset is given one its caller may read), sampling, a replay (over every
+dataset the rule is for, or none), deriving again (what it reads and what it
+makes), a proposal in full (which holds records and what a replay found), the
+graph's routes and tools, and an agent's run: a run somebody asks for reads as
+they do, and where datasets have rules a person reads only the runs they
+asked for. The feeds hold what every dataset's events came to and are for the
+systems beside Helios: where datasets have rules they are read with its own
+token.
+
+*Every query is recorded*, where Helios knows people: a row of the table
+`queries` for each SQL query, each question of the graph, and each thing
+refused, with who asked, by what way in (`http`, `mcp`, `agent`), the text, the
+datasets it read, the entities it named, how it ended and how many rows. Whom it
+was *about* is read from the text: an entity written whole, or the quoted name
+of an entity the file says somebody is. The table is Helios's own, like
+`signals`; it is not among the events, so asking does not change what is asked
+about.
+
+Decisions taken in this, each of which could have gone another way: the rules
+are in the file of people, and so are read once at start; a rule is by name
+only, with no pattern but `*`; `records` and `events` are cut to what the asker
+may read and do not refuse, so the same query gives different people different
+rows; who may read `signals` reads the events signals carry, whatever dataset
+they came from; a case shows its signals to whoever may read the case,
+whatever they may read of `signals`; the columns of a table are not kept from
+anybody; and what Helios says of itself (`sources`, `coverage`, `detections`,
+`attacks`, `indicators`, `/v1/stats`) is nobody's dataset and is read by
+anybody it knows.
+
+What it still does not do. **Nothing detects on what was asked**: `queries` is
+a table to ask, and no rule runs on it, so "reading another person's activity
+can be detected on" is a query somebody has to write. A query that reads about
+somebody without naming them is about nobody in `about`. What is asked in the
+minute before a crash is lost with the buffer, as signals are not: the table
+is written at the next flush. Sending is not by dataset: anybody with a token
+can send into any. Access is to whole datasets, not to rows or columns of one,
+and the fields marked as identifying a person are not masked for anybody.
+Nobody has tried to get round it.
 
 Later, **deterministic encryption** of the marked fields: the same value always
 encrypts to the same token, so joins, the graph, shares, first-seen and the token
@@ -2442,7 +2495,8 @@ Licence: MIT, as the siblings.
    scheduled detections over months, signals on rings, ring marks as indicators.
    Restricted cases. *Built*, with what each falls short of in the notes of
    7.2, 7.3, 9.4, 9.7 and 14: indicators from outside are matched on arrival
-   and at query (9.4); access by dataset (14) is not built.
+   and at query (9.4); access is by dataset and every query is recorded, and
+   nothing yet detects on what was asked (14).
 8. **Scale out.** Split roles, PostgreSQL, S3. Load tests at 20 TB a day.
 9. **Heavier models.** Sequence, embedding and graph models, each against its
    baseline. Threat intelligence backwards. A pack for abuse of an API.

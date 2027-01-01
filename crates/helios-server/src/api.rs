@@ -60,6 +60,7 @@ pub(crate) fn api(
 pub(crate) fn router(api: Api, config: &Config) -> Router {
     let ingest = api.ingest.clone();
     let known = api.core.people.clone();
+    let guarded = api.clone();
     let mut app = Router::new()
         .route("/v1/query", post(query))
         .route("/v1/flush", post(flush))
@@ -125,6 +126,9 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
             config.max_body_bytes,
         ))
         .merge(helios_ingest::otlp::router(ingest, config.max_body_bytes));
+    // What is asked of the graph is for whoever may read the graph, and
+    // is kept as having been asked.
+    app = app.layer(middleware::from_fn_with_state(guarded, guard));
     // Every request is somebody's: whoever holds Helios's own token, a
     // person with one of their own, or anyone at all where it asks for
     // none. What comes after reads who from the request.
@@ -148,6 +152,64 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
     ));
     // Liveness says nothing about the data, so it needs no token.
     app.route("/healthz", get(|| async { "ok\n" }))
+}
+
+/// Stands before the questions that are not SQL and read what a
+/// dataset's rule may keep from somebody (DESIGN 14): the graph, the
+/// rings found in it and the patterns tried on it, which are the graph's;
+/// and the feeds, which hold every dataset's events and are for the
+/// systems beside Helios. A question of the graph is kept as asked.
+async fn guard(State(api): State<Api>, request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let of_graph = path.starts_with("/v1/graph/")
+        || path.starts_with("/v1/rings")
+        || (path.starts_with("/v1/patterns/")
+            && (path.ends_with("/try") || path.ends_with("/run")));
+    let of_feeds = path.starts_with("/feeds/");
+    let Some(who) = request.extensions().get::<Who>().cloned() else {
+        return next.run(request).await;
+    };
+    if !of_graph && !of_feeds {
+        return next.run(request).await;
+    }
+    let started = std::time::Instant::now();
+    let asked = path
+        .trim_start_matches("/v1/")
+        .trim_start_matches('/')
+        .to_string();
+    let text = request.uri().query().unwrap_or_default().to_string();
+    let given = axum::extract::Query::<Vec<(String, String)>>::try_from_uri(request.uri())
+        .map(|given| given.0)
+        .unwrap_or_default();
+    let about = crate::queries::about(&api.core.people, given.iter().map(|(_, v)| v.as_str()));
+    let asker = Asker::by(&who, crate::queries::HTTP);
+    if of_feeds {
+        // The systems beside Helios ask these over and over, with its own
+        // token: that is not kept. A person kept from them is.
+        if matches!(who, Who::Person(_)) && api.core.people.has_rules() {
+            let ended = (crate::queries::REFUSED, None);
+            asker.note(&api, &asked, &text, (Vec::new(), about), ended, started);
+            return error(
+                StatusCode::FORBIDDEN,
+                "where datasets have rules the feeds are read with Helios's own token: \
+                 they hold what every dataset's events came to",
+            );
+        }
+        return next.run(request).await;
+    }
+    let read = vec![helios_query::GRAPH.to_string()];
+    if !who.may_read(helios_query::GRAPH) {
+        let ended = (crate::queries::REFUSED, None);
+        asker.note(&api, &asked, &text, (read, about), ended, started);
+        return error(StatusCode::FORBIDDEN, &kept_from(&who, helios_query::GRAPH));
+    }
+    let response = next.run(request).await;
+    let ended = match response.status().is_success() {
+        true => (crate::queries::ANSWERED, None),
+        false => (crate::queries::FAILED, None),
+    };
+    asker.note(&api, &asked, &text, (read, about), ended, started);
+    response
 }
 
 /// Who a request is from, by its `Authorization: Bearer <token>`, or
@@ -313,9 +375,12 @@ pub(crate) async fn was_read(api: &Api, case: &serde_json::Value, who: &str) {
 /// `GET /v1/whoami`: who Helios takes the asker to be.
 async fn whoami(State(api): State<Api>, Extension(who): Extension<Who>) -> Response {
     let person = match &who {
-        Who::Person(person) => {
-            json!({"name": person.name, "is": person.is, "assigns": person.assigns})
-        }
+        Who::Person(person) => json!({
+            "name": person.name,
+            "is": person.is,
+            "assigns": person.assigns,
+            "reads": {"datasets": person.reads.named, "every_other": person.reads.rest},
+        }),
         _ => serde_json::Value::Null,
     };
     Json(json!({
@@ -328,7 +393,11 @@ async fn whoami(State(api): State<Api>, Extension(who): Extension<Who>) -> Respo
 
 /// `GET /v1/people`: the people Helios knows, without their tokens.
 async fn people(State(api): State<Api>) -> Response {
-    Json(json!({ "people": api.core.people.list() })).into_response()
+    Json(json!({
+        "people": api.core.people.list(),
+        "datasets": api.core.people.rules(),
+    }))
+    .into_response()
 }
 
 /// Whom to assign a case to, or take it from.
@@ -760,7 +829,12 @@ async fn feed_changes(
 /// `POST /v1/query`: one SQL statement, as `{"sql": "..."}` or as the body
 /// itself. Rows come back as JSON Lines. The headers say whether the result
 /// was cut short by a limit.
-async fn query(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> Response {
+async fn query(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let is_json = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -776,7 +850,8 @@ async fn query(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> Respo
             Err(_) => return error(StatusCode::BAD_REQUEST, "the query is not UTF-8"),
         }
     };
-    match run_sql(&api, &sql, api.limits.max_rows).await {
+    let asker = Asker::by(&who, crate::queries::HTTP);
+    match run_sql(&api, &asker, &sql, api.limits.max_rows).await {
         Err(NotRun::Busy) => {
             let mut response = error(StatusCode::TOO_MANY_REQUESTS, "too many queries running");
             response
@@ -785,6 +860,7 @@ async fn query(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> Respo
             response
         }
         Err(NotRun::OutOfTime) => error(StatusCode::GATEWAY_TIMEOUT, "the query ran out of time"),
+        Err(NotRun::Refused(why)) => error(StatusCode::FORBIDDEN, &why),
         // What went wrong is nearly always the query, and the message says how.
         Err(NotRun::Failed(why)) => error(StatusCode::BAD_REQUEST, &why),
         Ok(ran) => Response::builder()
@@ -812,14 +888,104 @@ pub(crate) enum NotRun {
     /// As many queries are running as may.
     Busy,
     OutOfTime,
+    /// It reads something its asker may not, and which.
+    Refused(String),
     Failed(String),
 }
 
-/// Runs one SQL statement within the limits, giving at most `max_rows`.
-pub(crate) async fn run_sql(api: &Api, sql: &str, max_rows: usize) -> Result<Ran, NotRun> {
+/// Who asks something, and by what way in.
+pub(crate) struct Asker<'a> {
+    pub who: &'a Who,
+    /// The way in, for the record of what was asked. `None` for what
+    /// Helios asks of itself, which is not recorded.
+    pub via: Option<&'a str>,
+}
+
+impl<'a> Asker<'a> {
+    pub fn by(who: &'a Who, via: &'a str) -> Asker<'a> {
+        Asker {
+            who,
+            via: Some(via),
+        }
+    }
+
+    /// Helios itself, working out something it was asked for another way.
+    pub fn helios() -> Asker<'static> {
+        Asker {
+            who: &Who::Operator,
+            via: None,
+        }
+    }
+
+    /// Keeps that this was asked, where it is somebody's asking.
+    pub fn note(
+        &self,
+        api: &Api,
+        asked: &str,
+        text: &str,
+        (read, about): (Vec<String>, Vec<String>),
+        (outcome, rows): (&str, Option<usize>),
+        started: std::time::Instant,
+    ) {
+        let Some(via) = self.via else {
+            return;
+        };
+        crate::queries::note(
+            &api.core,
+            crate::queries::Asked {
+                who: self.who,
+                via,
+                asked,
+                text,
+                read,
+                about,
+                outcome,
+                rows,
+                took_ms: started.elapsed().as_millis(),
+            },
+        );
+    }
+}
+
+/// `403`, where somebody asks for what a dataset's rule keeps from them.
+pub(crate) fn kept_from(who: &Who, known: &str) -> String {
+    format!("{} may not read {known}", who.name())
+}
+
+/// Runs one SQL statement within the limits, giving at most `max_rows`,
+/// as its asker may read (DESIGN 14), and keeps that it was asked.
+pub(crate) async fn run_sql(
+    api: &Api,
+    asker: &Asker<'_>,
+    sql: &str,
+    max_rows: usize,
+) -> Result<Ran, NotRun> {
+    let started = std::time::Instant::now();
+    let mut read = Vec::new();
+    let ran = run_sql_as(api, asker.who, sql, max_rows, &mut read).await;
+    if asker.via.is_some() {
+        let ended = match &ran {
+            Ok(ran) => (crate::queries::ANSWERED, Some(ran.rows)),
+            Err(NotRun::Refused(_)) => (crate::queries::REFUSED, None),
+            Err(_) => (crate::queries::FAILED, None),
+        };
+        let about = crate::queries::about_sql(&api.core.people, sql);
+        asker.note(api, "query", sql, (read, about), ended, started);
+    }
+    ran
+}
+
+async fn run_sql_as(
+    api: &Api,
+    who: &Who,
+    sql: &str,
+    max_rows: usize,
+    read: &mut Vec<String>,
+) -> Result<Ran, NotRun> {
     let Ok(_permit) = api.running.clone().try_acquire_owned() else {
         return Err(NotRun::Busy);
     };
+    let access = who.reads();
     let limits = &api.limits;
     let max_rows = max_rows.min(limits.max_rows);
     let run = async {
@@ -834,8 +1000,10 @@ pub(crate) async fn run_sql(api: &Api, sql: &str, max_rows: usize) -> Result<Ran
             attacks_table(&api.core),
             indicators_table(&api.core),
         ];
-        let mut stream =
-            helios_query::query_with(&api.core.store, all, &beside, sql, &memory).await?;
+        let asked =
+            helios_query::query_as(&api.core.store, all, &beside, sql, &memory, &access).await?;
+        *read = asked.read;
+        let mut stream = asked.rows;
         let mut lines = Vec::new();
         let (mut rows, mut truncated) = (0usize, false);
         while let Some(batch) = stream.next().await {
@@ -861,7 +1029,13 @@ pub(crate) async fn run_sql(api: &Api, sql: &str, max_rows: usize) -> Result<Ran
     };
     match tokio::time::timeout(limits.timeout, run).await {
         Err(_) => Err(NotRun::OutOfTime),
-        Ok(Err(e)) => Err(NotRun::Failed(format!("{e:#}"))),
+        Ok(Err(e)) => Err(match e.downcast_ref::<helios_query::NotAllowed>() {
+            Some(kept) => {
+                *read = kept.kept.clone();
+                NotRun::Refused(kept.to_string())
+            }
+            None => NotRun::Failed(format!("{e:#}")),
+        }),
         Ok(Ok(ran)) => Ok(ran),
     }
 }
@@ -936,6 +1110,25 @@ pub(crate) fn summary(proposal: &Proposal) -> serde_json::Value {
     })
 }
 
+/// The dataset that keeps a proposal from somebody, if one does. In full
+/// a proposal holds records of the dataset it is for, and what a replay
+/// found in each dataset its rule ran over.
+pub(crate) fn proposal_kept_from(who: &Who, proposal: &Proposal) -> Option<String> {
+    let replayed = proposal
+        .detection
+        .iter()
+        .flat_map(|detection| {
+            detection.replay["datasets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        })
+        .filter_map(|one| one["dataset"].as_str());
+    let own = Some(proposal.dataset.as_str()).filter(|dataset| !dataset.is_empty());
+    who.kept_from(own.into_iter().chain(replayed))
+        .map(str::to_string)
+}
+
 /// A proposal in full: with the trial, and the pack as text.
 pub(crate) fn in_full(api: &Api, proposal: &Proposal) -> anyhow::Result<serde_json::Value> {
     let mut all = serde_json::to_value(proposal)?;
@@ -968,8 +1161,16 @@ async fn list_proposals(State(api): State<Api>) -> Response {
 }
 
 /// `GET /v1/proposals/{id}`: one, with its trial and its pack.
-async fn one_proposal(State(api): State<Api>, Path(id): Path<String>) -> Response {
+async fn one_proposal(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    Path(id): Path<String>,
+) -> Response {
     match api.proposals.get(&id) {
+        Ok(Some(found)) if proposal_kept_from(&who, &found).is_some() => {
+            let known = proposal_kept_from(&who, &found).unwrap_or_default();
+            error(StatusCode::FORBIDDEN, &kept_from(&who, &known))
+        }
         Ok(Some(found)) => match in_full(&api, &found) {
             Ok(all) => Json(all).into_response(),
             Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
@@ -1038,6 +1239,7 @@ async fn attacks(State(api): State<Api>) -> Response {
 /// (DESIGN 6.3). Nothing is written.
 async fn rederive(
     State(api): State<Api>,
+    Extension(who): Extension<Who>,
     Path((pack, name)): Path<(String, String)>,
     body: Bytes,
 ) -> Response {
@@ -1052,7 +1254,8 @@ async fn rederive(
             &format!("no pack has a derivation {id}"),
         );
     };
-    match crate::rederive::rederive(&api, &kept, asked.derivation.as_deref(), from, to).await {
+    let derivation = asked.derivation.as_deref();
+    match crate::rederive::rederive(&api, &who, &kept, derivation, from, to).await {
         Ok(report) => Json(report).into_response(),
         Err(why) => not_replayed(why),
     }
@@ -1155,6 +1358,7 @@ fn not_replayed(why: crate::replay::NotReplayed) -> Response {
     use crate::replay::NotReplayed;
     match why {
         NotReplayed::Cannot(why) => error(StatusCode::CONFLICT, &why),
+        NotReplayed::Refused(why) => error(StatusCode::FORBIDDEN, &why),
         NotReplayed::Busy => {
             let mut response = error(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -1175,6 +1379,7 @@ fn not_replayed(why: crate::replay::NotReplayed) -> Response {
 /// on only once it has been replayed as it now is.
 async fn replay_one(
     State(api): State<Api>,
+    Extension(who): Extension<Who>,
     Path((pack, rule)): Path<(String, String)>,
     body: Bytes,
 ) -> Response {
@@ -1199,7 +1404,9 @@ async fn replay_one(
         );
     };
     let report =
-        match crate::replay::replay(&api, detection.clone(), true, &rule, None, from, to).await {
+        match crate::replay::replay(&api, &who, detection.clone(), true, &rule, None, (from, to))
+            .await
+        {
             Ok(report) => report,
             Err(why) => return not_replayed(why),
         };
@@ -1497,7 +1704,11 @@ async fn tried(
 
 /// `POST /v1/replay`: the same for a rule given as text, which is in no
 /// pack. Nothing of it is kept.
-async fn replay_rule(State(api): State<Api>, body: Bytes) -> Response {
+async fn replay_rule(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    body: Bytes,
+) -> Response {
     let (asked, from, to) = match ReplayAsked::read(&body) {
         Ok(read) => read,
         Err(response) => return response,
@@ -1523,7 +1734,7 @@ async fn replay_rule(State(api): State<Api>, body: Bytes) -> Response {
         &text,
         &rule,
     ));
-    match crate::replay::replay(&api, detection, false, &rule, None, from, to).await {
+    match crate::replay::replay(&api, &who, detection, false, &rule, None, (from, to)).await {
         Ok(report) => Json(report).into_response(),
         Err(why) => not_replayed(why),
     }
@@ -1804,13 +2015,27 @@ async fn list_runs(State(api): State<Api>, Extension(who): Extension<Who>) -> Re
                     Some(case) => may_decide(&api, &who, case).await.is_ok(),
                     None => true,
                 };
-                if theirs {
+                if theirs && run_is_theirs(&api, &who, kept) {
                     shown.push(crate::agents::summary(kept));
                 }
             }
             Json(shown).into_response()
         }
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
+/// Whether a run is one somebody may read, by what it may have read
+/// (DESIGN 14). A run holds everything it was told. Where datasets have
+/// rules, a person reads the runs they asked for, which read as they do;
+/// a run anybody else asked for, or Helios started, read what they might
+/// not.
+fn run_is_theirs(api: &Api, who: &Who, kept: &crate::agents::Kept) -> bool {
+    match who {
+        Who::Person(person) if api.core.people.has_rules() => {
+            kept.asked_by.as_deref() == Some(person.name.as_str())
+        }
+        _ => true,
     }
 }
 
@@ -1829,6 +2054,9 @@ async fn one_run(
             if let Some(case) = kept.case
                 && may_decide(&api, &who, case).await.is_err()
             {
+                return error(StatusCode::NOT_FOUND, "there is no such run");
+            }
+            if !run_is_theirs(&api, &who, &kept) {
                 return error(StatusCode::NOT_FOUND, "there is no such run");
             }
             Json(kept).into_response()
@@ -1875,6 +2103,12 @@ async fn start_run(
             "the roles are onboarding, schema, detection, triage and tuning",
         );
     };
+    // A dataset is worked on for somebody who may read it themselves.
+    if let Some(dataset) = asked.dataset.as_deref()
+        && !who.may_read(dataset)
+    {
+        return error(StatusCode::FORBIDDEN, &kept_from(&who, dataset));
+    }
     // A case is read for somebody who may read it themselves.
     if let Some(case) = asked.case
         && let Err(answer) = may_decide(&api, &who, case).await
@@ -1904,7 +2138,7 @@ async fn start_run(
         case: asked.case,
         detection: asked.detection,
     };
-    match agents.start(&api, task, crate::agents::ASKED) {
+    match agents.start_for(&api, task, crate::agents::ASKED, who) {
         Ok(kept) => (StatusCode::ACCEPTED, Json(crate::agents::summary(&kept))).into_response(),
         Err(failed) => refusal(failed),
     }
@@ -2222,11 +2456,12 @@ pub(crate) async fn case_signals(
          AND ({}) ORDER BY time, detection",
         entities.join(" OR ")
     );
-    let ran = match run_sql(api, &sql, most.min(CASE_SIGNALS)).await {
+    // A case shows what it was made of to whoever may read the case.
+    let ran = match run_sql(api, &Asker::helios(), &sql, most.min(CASE_SIGNALS)).await {
         Ok(ran) => ran,
         Err(NotRun::Busy) => return Err("as many queries are running as may".to_string()),
         Err(NotRun::OutOfTime) => return Err("reading them ran out of time".to_string()),
-        Err(NotRun::Failed(why)) => return Err(why),
+        Err(NotRun::Failed(why) | NotRun::Refused(why)) => return Err(why),
     };
     let signals = ran
         .lines

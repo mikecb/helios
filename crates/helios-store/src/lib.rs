@@ -50,6 +50,7 @@ pub const RESERVED: &[&str] = &[
     SIGNALS,
     EDGES,
     BINDINGS,
+    QUERIES,
     "events",
     "coverage",
     "sources",
@@ -64,6 +65,9 @@ pub const SIGNALS: &str = "signals";
 pub const EDGES: &str = "edges";
 /// The table of bindings: what a name meant, and from when (DESIGN 5.3).
 pub const BINDINGS: &str = "bindings";
+
+/// The table of what was asked of Helios, and by whom (DESIGN 14).
+pub const QUERIES: &str = "queries";
 
 /// The table property naming the dataset a table of events holds.
 pub const DATASET_PROPERTY: &str = "helios.dataset";
@@ -329,6 +333,11 @@ impl Store {
     /// Makes the table of edges, likewise: a table that holds no dataset.
     pub async fn ensure_edges(&self, fields: &Fields) -> Result<SchemaRef> {
         self.ensure(EDGES, None, fields, HashMap::new()).await
+    }
+
+    /// Makes the table of what was asked, likewise.
+    pub async fn ensure_queries(&self, fields: &Fields) -> Result<SchemaRef> {
+        self.ensure(QUERIES, None, fields, HashMap::new()).await
     }
 
     /// Makes the table of bindings, likewise.

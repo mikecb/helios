@@ -40,8 +40,9 @@ parameters: an unknown one, one given twice, a missing `after` or a `limit`
 outside 1 to 10,000 is refused with 400. `as_of` is a date or an ISO time (UTC
 if no zone is given, and a date alone is its first instant), in recorded time:
 what Helios had published by then. Where Helios has a token, the feeds ask for
-it as everything else does; there is one token, and no reader that may read
-one feed and not another.
+it as everything else does, and no reader may read one feed and not another.
+Where Helios is told who reads which datasets, the feeds are read with its own
+token and not with a person's: they hold what every dataset's events came to.
 
 ```bash
 curl -H "Authorization: Bearer $HELIOS_TOKEN" http://127.0.0.1:8760/feeds/v1/events/snapshot

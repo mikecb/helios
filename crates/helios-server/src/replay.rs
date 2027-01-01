@@ -180,6 +180,8 @@ impl Report {
 pub enum NotReplayed {
     /// It cannot be asked as it was, and why.
     Cannot(String),
+    /// It reads a dataset whoever asks may not, and which.
+    Refused(String),
     /// As many queries are running as may.
     Busy,
     OutOfTime(String),
@@ -374,12 +376,12 @@ fn tally(
 /// finding is part of the answer.
 pub(crate) async fn replay(
     api: &Api,
+    who: &crate::people::Who,
     detection: Arc<Detection>,
     in_a_pack: bool,
     rule: &Rule,
     instead_of: Option<&InsteadOf>,
-    from: i64,
-    to: i64,
+    (from, to): (i64, i64),
 ) -> Result<Report, NotReplayed> {
     if from >= to {
         return Err(NotReplayed::Cannot(
@@ -403,6 +405,14 @@ pub(crate) async fn replay(
     for target in places {
         if !helios_detect::is_for(rule, &target.described) {
             continue;
+        }
+        // A rule is run over every dataset it is for, or over none: a
+        // replay of part of them would say less than it seems to.
+        if !who.may_read(&target.dataset) {
+            return Err(NotReplayed::Refused(crate::api::kept_from(
+                who,
+                &target.dataset,
+            )));
         }
         let mut matcher = Matcher::new(target.described.clone());
         // Where the other cannot run it finds nothing, and nothing of

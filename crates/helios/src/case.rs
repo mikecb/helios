@@ -620,6 +620,25 @@ pub async fn run(args: CaseArgs) -> Result<()> {
                 }
                 None => println!("{}", plain(text(&said["who"]))),
             }
+            // What a dataset's rule says of them (DESIGN 14).
+            if let Some(named) = said["person"]["reads"]["datasets"].as_object() {
+                let of = |may: bool| -> Vec<String> {
+                    named
+                        .iter()
+                        .filter(|(_, allowed)| **allowed == may)
+                        .map(|(known, _)| plain(known))
+                        .collect()
+                };
+                let (read, kept) = (of(true), of(false));
+                let or_none = |names: Vec<String>| match names.is_empty() {
+                    true => "none".to_string(),
+                    false => names.join(", "),
+                };
+                match said["person"]["reads"]["every_other"] == true {
+                    true => println!("reads every dataset but: {}", or_none(kept)),
+                    false => println!("reads these datasets and no other: {}", or_none(read)),
+                }
+            }
             if said["people_known"] != true {
                 println!("Helios knows no people: nothing is kept from anybody with a token");
             }

@@ -6,7 +6,14 @@
 //! datasets with no mapping. Each is what its table has committed and what is
 //! still buffered in memory, taken at one moment so that a row appears once.
 //! Queries are read-only.
+//!
+//! A query is asked by somebody, who may be kept from some datasets
+//! ([`Access`], DESIGN 14). A table they may not read is there, with its
+//! columns, and cannot be read: the query fails and says which. `events` is
+//! the events of the datasets they may read, and `records` the records of
+//! those.
 
+mod access;
 mod committed;
 mod functions;
 mod needles;
@@ -26,6 +33,7 @@ use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::prelude::{SessionConfig, SessionContext};
 use helios_store::Store;
 
+pub use access::{Access, GRAPH, NotAllowed};
 pub use reckoned::Reckoned;
 
 /// The table of every event, whatever its dataset.
@@ -53,16 +61,73 @@ pub async fn query_with(
     sql: &str,
     limits: &Limits,
 ) -> Result<SendableRecordBatchStream> {
-    let ctx = context(store, events, limits).await?;
+    Ok(
+        query_as(store, events, reckoned, sql, limits, &Access::all())
+            .await?
+            .rows,
+    )
+}
+
+/// What a query gives, and what it read to give it.
+pub struct Asked {
+    pub rows: SendableRecordBatchStream,
+    /// What it read, by the names [`Access`] goes by: each dataset, and
+    /// each table that is not a dataset's.
+    pub read: Vec<String>,
+}
+
+/// [`query_with`], asked by somebody. Where they may not read something
+/// the query reads, the error is a [`NotAllowed`].
+pub async fn query_as(
+    store: &Store,
+    events: &Fields,
+    reckoned: &[Reckoned],
+    sql: &str,
+    limits: &Limits,
+    access: &Access,
+) -> Result<Asked> {
+    let noted = Arc::new(access::Noted::default());
+    let ctx = context(store, events, limits, access, &noted).await?;
     for table in reckoned {
-        ctx.register_table(table.name.as_str(), Arc::new(table.clone()))?;
+        let name = table.name.as_str();
+        if access.may(name) {
+            let (rows, noted, named) = (table.rows.clone(), noted.clone(), name.to_string());
+            let table = Reckoned {
+                name: named.clone(),
+                schema: table.schema.clone(),
+                rows: Arc::new(move || {
+                    noted.read(&named);
+                    rows()
+                }),
+            };
+            ctx.register_table(name, Arc::new(table))?;
+        } else {
+            let kept = access::Kept::new(name, table.schema.clone(), noted.clone());
+            ctx.register_table(name, Arc::new(kept))?;
+        }
     }
     let read_only = SQLOptions::new()
         .with_allow_ddl(false)
         .with_allow_dml(false)
         .with_allow_statements(false);
-    let frame = ctx.sql_with_options(sql, read_only).await?;
-    Ok(frame.execute_stream().await?)
+    let planned = async {
+        let frame = ctx.sql_with_options(sql, read_only).await?;
+        frame.execute_stream().await
+    };
+    match planned.await {
+        Ok(rows) => Ok(Asked {
+            rows,
+            read: noted.all_read(),
+        }),
+        Err(failed) => match noted.all_kept() {
+            kept if kept.is_empty() => Err(failed.into()),
+            kept => Err(NotAllowed {
+                who: access.who.clone(),
+                kept,
+            }
+            .into()),
+        },
+    }
 }
 
 /// What one query may use.
@@ -74,7 +139,23 @@ pub struct Limits {
     pub memory_bytes: Option<usize>,
 }
 
-async fn context(store: &Store, events: &Fields, limits: &Limits) -> Result<SessionContext> {
+/// The name [`Access`] knows a table by: its dataset's, where it holds
+/// one, and otherwise its own. The graph's two tables are the graph.
+pub fn known_as<'a>(table: &'a str, dataset: Option<&'a str>) -> &'a str {
+    match (dataset, table) {
+        (Some(dataset), _) => dataset,
+        (None, helios_store::EDGES | helios_store::BINDINGS) => access::GRAPH,
+        (None, table) => table,
+    }
+}
+
+async fn context(
+    store: &Store,
+    events: &Fields,
+    limits: &Limits,
+    access: &Access,
+    noted: &Arc<access::Noted>,
+) -> Result<SessionContext> {
     let view = store.view();
     let config = SessionConfig::new().with_information_schema(true);
     let mut runtime = RuntimeEnvBuilder::new();
@@ -95,7 +176,17 @@ async fn context(store: &Store, events: &Fields, limits: &Limits) -> Result<Sess
     for table in view.tables {
         let name = table.name;
         let schema = plain(&table.schema);
-        let committed = committed::Committed::new(table.table, schema.clone(), store.skipped());
+        let known = known_as(&name, table.dataset.as_deref()).to_string();
+        // The records of many datasets are in one table: it is read by
+        // anybody, as the records of the datasets they may read.
+        let of_many = name == helios_store::RECORDS;
+        if !of_many && !access.may(&known) {
+            let kept = access::Kept::new(&known, schema, noted.clone());
+            ctx.register_table(name.as_str(), Arc::new(kept))?;
+            continue;
+        }
+        let committed = committed::Committed::new(table.table, schema.clone(), store.skipped())
+            .noting(noted.clone(), &known);
         parts.register_table(format!("{name}_committed"), Arc::new(committed))?;
         let buffered = table
             .buffered
@@ -104,10 +195,17 @@ async fn context(store: &Store, events: &Fields, limits: &Limits) -> Result<Sess
             .collect::<Result<Vec<_>>>()?;
         let buffered = MemTable::try_new(schema, vec![buffered])?;
         parts.register_table(format!("{name}_buffered"), Arc::new(buffered))?;
+        let theirs = match of_many {
+            true => access.only("dataset"),
+            false => None,
+        };
+        let theirs = theirs
+            .map(|theirs| format!(" WHERE {theirs}"))
+            .unwrap_or_default();
         ctx.sql(&format!(
             "CREATE VIEW \"{name}\" AS \
-             SELECT * FROM {PARTS}.\"{name}_committed\" UNION ALL \
-             SELECT * FROM {PARTS}.\"{name}_buffered\""
+             SELECT * FROM {PARTS}.\"{name}_committed\"{theirs} UNION ALL \
+             SELECT * FROM {PARTS}.\"{name}_buffered\"{theirs}"
         ))
         .await?;
         if let Some(dataset) = &table.dataset {
@@ -133,6 +231,12 @@ async fn context(store: &Store, events: &Fields, limits: &Limits) -> Result<Sess
             every.join(" UNION ALL ")
         ))
         .await?;
+    }
+    // The halves are not for a query to name: a view holds what it reads,
+    // and a query that went round a view would go round what the view
+    // leaves out.
+    for name in parts.table_names() {
+        parts.deregister_table(&name)?;
     }
     Ok(ctx)
 }

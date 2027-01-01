@@ -208,7 +208,8 @@ async fn a_case_about_somebody_is_read_by_those_it_is_assigned_to() {
     assert!(ok);
     assert_eq!(
         out,
-        "rhea, who is user:rhea, user:root, and may assign cases\n"
+        "rhea, who is user:rhea, user:root, and may assign cases\n\
+         reads every dataset but: queries\n"
     );
     let (_, known) = get(&server, BEN, "/v1/people").await;
     assert_eq!(known["people"].as_array().unwrap().len(), 4);

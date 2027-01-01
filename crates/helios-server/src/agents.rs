@@ -119,6 +119,10 @@ pub struct Kept {
     pub detection: Option<String>,
     /// What started it: `asked`, or what Helios found.
     pub trigger: String,
+    /// The person who asked for it, where Helios knew who. The run read
+    /// what they may read, and no more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_by: Option<String>,
     pub started_at: String,
     /// Microseconds since 1970, for reckoning with.
     pub started: i64,
@@ -559,6 +563,8 @@ pub fn task_text(task: &Task) -> String {
 /// Helios's tools, as an agent's run reaches them.
 struct Reach {
     api: Api,
+    /// Whom the run reads as: the person who asked for it, or the machine.
+    who: crate::people::Who,
 }
 
 impl helios_agents::Tools for Reach {
@@ -574,9 +580,10 @@ impl helios_agents::Tools for Reach {
     }
 
     async fn call(&self, by: &str, name: &str, input: &Value) -> Answer {
-        // Helios's own agents read as the machine does.
-        let machine = crate::people::Who::Operator;
-        match tools::call_as(&self.api, &machine, by, name, input).await {
+        // A run somebody asked for reads as they do; one Helios started
+        // reads as the machine does.
+        let via = crate::queries::AGENT;
+        match tools::call_as(&self.api, &self.who, via, by, name, input).await {
             Some(Ok(content)) => Answer {
                 content,
                 failed: false,
@@ -738,6 +745,17 @@ impl Agents {
         task: Task,
         trigger: &str,
     ) -> Result<Kept, Failed> {
+        self.start_for(api, task, trigger, crate::people::Who::Operator)
+    }
+
+    /// [`Agents::start`], for somebody: the run reads what they may.
+    pub(crate) fn start_for(
+        self: &Arc<Self>,
+        api: &Api,
+        task: Task,
+        trigger: &str,
+        who: crate::people::Who,
+    ) -> Result<Kept, Failed> {
         let Some(role) = helios_agents::role(task.role) else {
             return Err(failed(
                 "invalid_arguments",
@@ -872,6 +890,10 @@ impl Agents {
             case: task.case,
             detection: task.detection.clone(),
             trigger: trigger.to_string(),
+            asked_by: match &who {
+                crate::people::Who::Person(person) => Some(person.name.clone()),
+                _ => None,
+            },
             started_at: at(now),
             started: now,
             ended_at: None,
@@ -891,11 +913,18 @@ impl Agents {
             "an agent's run was started"
         );
         let (agents, api, begun) = (self.clone(), api.clone(), kept.clone());
-        tokio::spawn(async move { agents.carry_out(api, role, task, begun).await });
+        tokio::spawn(async move { agents.carry_out(api, role, task, begun, who).await });
         Ok(kept)
     }
 
-    async fn carry_out(self: Arc<Self>, api: Api, role: &'static Role, task: Task, mut kept: Kept) {
+    async fn carry_out(
+        self: Arc<Self>,
+        api: Api,
+        role: &'static Role,
+        task: Task,
+        mut kept: Kept,
+        who: crate::people::Who,
+    ) {
         struct Ended<'a>(&'a std::sync::atomic::AtomicUsize);
         impl Drop for Ended<'_> {
             fn drop(&mut self) {
@@ -910,7 +939,7 @@ impl Agents {
         {
             tracing::error!(id = kept.id, error = %format!("{e:#}"), "a tuning run could not be recorded against its detection");
         }
-        let reach = Reach { api };
+        let reach = Reach { api, who };
         let text = task_text(&task);
         let mut stopped = self.stopped.clone();
         let run = tokio::select! {
@@ -1169,6 +1198,7 @@ pub(crate) fn summary(kept: &Kept) -> Value {
         "case": kept.case,
         "detection": kept.detection,
         "trigger": kept.trigger,
+        "asked_by": kept.asked_by,
         "started_at": kept.started_at,
         "ended_at": kept.ended_at,
         "outcome": kept.run.as_ref().map(|run| run.outcome),

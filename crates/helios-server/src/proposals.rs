@@ -1079,19 +1079,19 @@ impl Proposals {
                     .flatten();
                 let replayed = crate::replay::replay(
                     api,
+                    &crate::people::Who::Operator,
                     detection.clone(),
                     true,
                     &rule,
                     instead_of.as_ref(),
-                    from,
-                    to,
+                    (from, to),
                 )
                 .await;
                 match replayed {
                     Err(why) => {
                         use crate::replay::NotReplayed;
                         proposal.why = match why {
-                            NotReplayed::Cannot(why) => why,
+                            NotReplayed::Cannot(why) | NotReplayed::Refused(why) => why,
                             NotReplayed::Busy => "it could not be replayed just now: as many \
                                 queries are running as may. Propose it again"
                                 .to_string(),
@@ -1673,7 +1673,7 @@ async fn recent_records(api: &Api, asked: &Asked) -> Result<Vec<Recent>, Failed>
     }
     let mut recent = Vec::new();
     for sql in queries {
-        let ran = match run_sql(api, &sql, RECENT).await {
+        let ran = match run_sql(api, &crate::api::Asker::helios(), &sql, RECENT).await {
             Ok(ran) => ran,
             Err(NotRun::Busy) => {
                 return Err(failed(
@@ -1687,7 +1687,7 @@ async fn recent_records(api: &Api, asked: &Asked) -> Result<Vec<Recent>, Failed>
                     "reading the dataset's recent records ran out of time",
                 ));
             }
-            Err(NotRun::Failed(why)) => return Err(internal(anyhow!(why))),
+            Err(NotRun::Failed(why) | NotRun::Refused(why)) => return Err(internal(anyhow!(why))),
         };
         for line in ran.lines.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
             if let Ok(one) = serde_json::from_slice::<Recent>(line) {
