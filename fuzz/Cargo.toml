@@ -179,3 +179,10 @@ path = "fuzz_targets/graph_estate.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "graph_walks"
+path = "fuzz_targets/graph_walks.rs"
+test = false
+doc = false
+bench = false

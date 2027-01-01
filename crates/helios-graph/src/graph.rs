@@ -216,7 +216,7 @@ fn rfc3339(micros: i64) -> Option<String> {
         .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
 }
 
-fn time<S: Serializer>(micros: &i64, to: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn time<S: Serializer>(micros: &i64, to: S) -> Result<S::Ok, S::Error> {
     rfc3339(*micros).serialize(to)
 }
 

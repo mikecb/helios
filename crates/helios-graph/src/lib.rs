@@ -13,6 +13,7 @@ pub mod bindings;
 pub mod estate;
 mod graph;
 mod table;
+pub mod walk;
 
 use std::fmt;
 

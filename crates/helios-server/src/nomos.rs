@@ -145,6 +145,17 @@ impl Nomos {
                 answer[format!("{end}_nomos")] = found;
             }
         }
+        // A step of a walk or a path: only where Nomos has something to
+        // say, since most ends of most steps are nothing it knows.
+        if let Some(steps) = answer["steps"].as_array_mut() {
+            for step in steps {
+                for end in ["subject", "object"] {
+                    if let Some(found) = of(&step[end]).filter(|found| !found.is_null()) {
+                        step[format!("{end}_nomos")] = found;
+                    }
+                }
+            }
+        }
         if let Some(neighbours) = answer["neighbours"].as_array_mut() {
             for neighbour in neighbours {
                 if let Some(found) = of(&neighbour["entity"]) {
