@@ -61,7 +61,16 @@ const MOST_ANSWER: usize = 200;
 const USUAL_DEPTH: usize = 3;
 /// The longest a question looks back, or forward.
 const SECOND: i64 = 1_000_000;
-const LONGEST: i64 = 30 * 24 * 3600 * SECOND;
+const DAY: i64 = 24 * 3600 * SECOND;
+const LONGEST: i64 = 30 * DAY;
+/// How far back a pattern on a schedule looks unless it says, and at
+/// most; how often it is asked unless it says, and the least and most.
+pub const USUAL_OVER: i64 = 90 * DAY;
+pub const LONGEST_OVER: i64 = 400 * DAY;
+pub const USUAL_EVERY: i64 = DAY;
+pub const LEAST_EVERY: i64 = 3600 * SECOND;
+/// The most things a pattern on a schedule is asked about at one time.
+pub const MOST_ABOUT: usize = 20_000;
 /// How long a rule may take over one edge.
 const TIME_LIMIT: Duration = Duration::from_millis(100);
 /// The most one edge is found to be, and the longest a reason is kept at.
@@ -139,6 +148,9 @@ struct Declared {
     select: Selected,
     #[serde(default)]
     needs: BTreeMap<String, Asked>,
+    about: Option<String>,
+    over: Option<String>,
+    every: Option<String>,
     severity: String,
     #[serde(default)]
     techniques: Vec<String>,
@@ -217,8 +229,13 @@ pub enum Need {
     Nomos,
 }
 
-/// `90s`, `10m`, `1h`, `7d`: microseconds.
+/// `90s`, `10m`, `1h`, `7d`: microseconds, thirty days at most.
 fn length(text: &str) -> Result<i64, String> {
+    span(text, SECOND, LONGEST, "1s to 30d")
+}
+
+/// A length of time between two others.
+fn span(text: &str, least: i64, most: i64, said: &str) -> Result<i64, String> {
     let wrong = || format!("{text:?} is not a length of time, as 90s, 10m, 1h or 7d");
     let (number, unit) = text.split_at(text.len().saturating_sub(1));
     let unit = match unit {
@@ -230,9 +247,59 @@ fn length(text: &str) -> Result<i64, String> {
     };
     let number: i64 = number.parse().map_err(|_| wrong())?;
     match number.checked_mul(unit) {
-        Some(length) if (SECOND..=LONGEST).contains(&length) => Ok(length),
-        _ => Err(format!("{text:?} is not from 1s to 30d")),
+        Some(length) if (least..=most).contains(&length) => Ok(length),
+        _ => Err(format!("{text:?} is not from {said}")),
     }
+}
+
+/// What a pattern on a schedule is asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum About {
+    /// Each ring that stands.
+    Ring,
+    /// Each entity of a kind that did anything in the time looked back
+    /// over.
+    Kind(Kind),
+}
+
+impl About {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            About::Ring => "ring",
+            About::Kind(kind) => kind.as_str(),
+        }
+    }
+}
+
+/// When a pattern is asked, where that is by the clock and not of each
+/// edge (DESIGN 9.7): about what, how far back, and how often.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Schedule {
+    pub about: About,
+    pub over: i64,
+    pub every: i64,
+}
+
+/// A ring, as a pattern on a schedule is told of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ring {
+    /// As `ring:7`.
+    pub name: String,
+    /// Each member, and when it became one, where that is known.
+    pub members: Vec<(Entity, Option<i64>)>,
+    /// The ties between its members, as the search found them.
+    pub bonds: Value,
+    pub marks: Vec<String>,
+}
+
+/// One thing a pattern on a schedule found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Said {
+    pub reason: String,
+    /// What it is about, first: a ring by its name, or an entity. Then
+    /// any others the rule named.
+    pub entities: Vec<String>,
+    pub said: Value,
 }
 
 impl Asked {
@@ -348,6 +415,8 @@ pub struct Pattern {
     pub techniques: Vec<String>,
     pub select: Select,
     pub needs: Vec<(String, Need)>,
+    /// Where it is asked by the clock, and not of each edge.
+    pub schedule: Option<Schedule>,
     /// Its whole text.
     pub source: String,
     rule: String,
@@ -433,6 +502,42 @@ impl Pattern {
                 asked.need().map_err(|e| format!("needs.{called}: {e}"))?,
             ));
         }
+        let schedule = match &declared.about {
+            None => {
+                if declared.over.is_some() || declared.every.is_some() {
+                    return Err(
+                        "over and every are for a pattern that says what it is `about`".to_string(),
+                    );
+                }
+                None
+            }
+            Some(about) => {
+                if select != Select::default() || !needs.is_empty() {
+                    return Err(
+                        "a pattern that is `about` something is asked by the clock, \
+                                and has no `select` or `needs`: they are of an edge"
+                            .to_string(),
+                    );
+                }
+                let about = match about.as_str() {
+                    "ring" => About::Ring,
+                    kind => About::Kind(Kind::named(kind).ok_or_else(|| {
+                        format!("about: {kind:?} is not ring, or a kind of entity")
+                    })?),
+                };
+                let over = match &declared.over {
+                    None => USUAL_OVER,
+                    Some(text) => span(text, DAY, LONGEST_OVER, "1d to 400d")
+                        .map_err(|e| format!("over: {e}"))?,
+                };
+                let every = match &declared.every {
+                    None => USUAL_EVERY,
+                    Some(text) => span(text, LEAST_EVERY, LONGEST, "1h to 30d")
+                        .map_err(|e| format!("every: {e}"))?,
+                };
+                Some(Schedule { about, over, every })
+            }
+        };
         let package = package(source).ok_or("it declares no package")?;
         if !package.starts_with(PACKAGE) || package.len() == PACKAGE.len() {
             return Err(format!(
@@ -456,6 +561,7 @@ impl Pattern {
             techniques: declared.techniques,
             select,
             needs,
+            schedule,
             source: source.to_string(),
             rule: format!("data.{package}.{RULE}"),
             engine: Mutex::new(engine),
@@ -490,7 +596,8 @@ impl Pattern {
             of.is_empty() || of.contains(is)
         }
         let select = &self.select;
-        any(&select.predicates, &row.predicate)
+        self.schedule.is_none()
+            && any(&select.predicates, &row.predicate)
             && any(&select.subjects, &row.subject.kind)
             && any(&select.objects, &row.object.kind)
             && any(&select.outcomes, &row.outcome)
@@ -705,9 +812,152 @@ impl Pattern {
         }
     }
 
+    /// What a pattern on a schedule is handed of a ring: the ring, each
+    /// member with what it did in the time looked back over, the ties
+    /// between them and the marks. Every time is whole seconds since 1970.
+    pub fn input_of_ring(&self, graph: &Graph, ring: &Ring, now: i64) -> Value {
+        let over = self.schedule.map_or(USUAL_OVER, |schedule| schedule.over);
+        let window = Window {
+            from: Some(now - over),
+            to: None,
+        };
+        let members: Vec<Value> = ring
+            .members
+            .iter()
+            .map(|(entity, since)| {
+                json!({
+                    "entity": entity.to_string(),
+                    "kind": entity.kind.as_str(),
+                    "name": entity.name,
+                    "since": since.map(seconds),
+                    "profile": profile(graph, entity, window),
+                })
+            })
+            .collect();
+        json!({
+            "about": "ring",
+            "now": seconds(now),
+            "over": seconds(over),
+            "ring": {
+                "name": ring.name,
+                "members": members,
+                "bonds": ring.bonds,
+                "marks": ring.marks,
+            },
+        })
+    }
+
+    /// What a pattern on a schedule is handed of an entity: what it did
+    /// in the time looked back over, what it shares that few share, and
+    /// the rings it is in.
+    pub fn input_of_entity(
+        &self,
+        graph: &Graph,
+        entity: &Entity,
+        rings: &[String],
+        now: i64,
+    ) -> Value {
+        let over = self.schedule.map_or(USUAL_OVER, |schedule| schedule.over);
+        let window = Window {
+            from: Some(now - over),
+            to: None,
+        };
+        let ask = crate::shares::Ask {
+            window,
+            bound: crate::shares::USUAL_BOUND,
+        };
+        let shares = crate::shares::shares_of(graph, entity, ask, USUAL_ANSWER);
+        let shares: Vec<Value> = shares
+            .shares
+            .iter()
+            .map(|shared| {
+                let through: Vec<Value> = shared
+                    .through
+                    .iter()
+                    .map(|through| {
+                        json!({
+                            "observable": through.observable,
+                            "carriers": through.carriers,
+                            "weight": through.weight,
+                        })
+                    })
+                    .collect();
+                json!({"with": shared.with, "weight": shared.weight, "through": through})
+            })
+            .collect();
+        json!({
+            "about": entity.kind.as_str(),
+            "now": seconds(now),
+            "over": seconds(over),
+            "entity": entity.to_string(),
+            "kind": entity.kind.as_str(),
+            "name": entity.name,
+            "profile": profile(graph, entity, window),
+            "shares": shares,
+            "rings": rings,
+        })
+    }
+
+    /// The entities a pattern on a schedule is asked about, where it is
+    /// about a kind: those of the kind that did anything in the time
+    /// looked back over, in the order of their names. With whether there
+    /// were more than are asked about at one time.
+    pub fn about_entities(&self, graph: &Graph, now: i64) -> (Vec<Entity>, bool) {
+        let Some(Schedule {
+            about: About::Kind(kind),
+            over,
+            ..
+        }) = self.schedule
+        else {
+            return (Vec::new(), false);
+        };
+        let mut all = graph.active(kind, now - over);
+        all.sort();
+        let more = all.len() > MOST_ABOUT;
+        all.truncate(MOST_ABOUT);
+        (all, more)
+    }
+
+    /// Runs the rule of a pattern on a schedule on what it was handed of
+    /// one thing, which `about` names: a ring as `ring:7`, or an entity.
+    pub fn judge_about(&self, about: &str, input: &Value) -> Result<Vec<Said>, String> {
+        let mut found = Vec::new();
+        for (reason, named, said) in self.findings(input)? {
+            let mut entities = vec![about.to_string()];
+            for entity in named.into_iter().flatten() {
+                let entity = entity.to_string();
+                if !entities.contains(&entity) {
+                    entities.push(entity);
+                }
+            }
+            found.push(Said {
+                reason,
+                entities,
+                said,
+            });
+        }
+        Ok(found)
+    }
+
     /// Runs the rule on what [`Pattern::input`] made. `Err` is a rule that
     /// failed, took too long, or said something that is no finding.
     pub fn judge(&self, row: &Row, input: &Value, unknown: Vec<String>) -> Result<Verdict, String> {
+        let found = self
+            .findings(input)?
+            .into_iter()
+            .map(|(reason, named, said)| Found {
+                reason,
+                entities: named.unwrap_or_else(|| vec![row.subject.clone(), row.object.clone()]),
+                said,
+            })
+            .collect();
+        Ok(Verdict { found, unknown })
+    }
+
+    /// What the rule found of an input: each with its reason, the
+    /// entities it names where it names any, and all it said.
+    #[allow(clippy::type_complexity)]
+    fn findings(&self, input: &Value) -> Result<Vec<(String, Option<Vec<Entity>>, Value)>, String> {
         let mut found = Vec::new();
         for said in self.run(input)?.into_iter().take(MOST_SIGNALS) {
             let reason = said
@@ -723,31 +973,49 @@ impl Pattern {
                 reason.truncate(end);
             }
             let entities = match said.get("entities") {
-                None => vec![row.subject.clone(), row.object.clone()],
-                Some(Value::Array(named)) if (1..=MOST_ENTITIES).contains(&named.len()) => named
-                    .iter()
-                    .map(|entity| {
-                        entity
-                            .as_str()
-                            .ok_or_else(|| "an entity is not text".to_string())
-                            .and_then(Entity::parse)
-                    })
-                    .collect::<Result<_, _>>()
-                    .map_err(|e| format!("a finding's `entities`: {e}"))?,
+                None => None,
+                Some(Value::Array(named)) if (1..=MOST_ENTITIES).contains(&named.len()) => Some(
+                    named
+                        .iter()
+                        .map(|entity| {
+                            entity
+                                .as_str()
+                                .ok_or_else(|| "an entity is not text".to_string())
+                                .and_then(Entity::parse)
+                        })
+                        .collect::<Result<_, _>>()
+                        .map_err(|e| format!("a finding's `entities`: {e}"))?,
+                ),
                 Some(_) => {
                     return Err(format!(
                         "a finding's `entities` is a list of one to {MOST_ENTITIES}, each kind:name"
                     ));
                 }
             };
-            found.push(Found {
-                reason,
-                entities,
-                said,
-            });
+            found.push((reason, entities, said));
         }
-        Ok(Verdict { found, unknown })
+        Ok(found)
     }
+}
+
+/// What an entity did in a time, as a pattern on a schedule reads it:
+/// [`crate::profile::Profile`], with every time in whole seconds.
+fn profile(graph: &Graph, entity: &Entity, window: Window) -> Value {
+    let found = crate::profile::profile_of(graph, entity, window);
+    json!({
+        "known": found.known,
+        "events": found.events,
+        "first": found.first.map(seconds),
+        "last": found.last.map(seconds),
+        "active_days": found.active_days,
+        "others": found.others,
+        "refused": found.refused,
+        "hours": found.hours,
+        "hours_of": found.hours_of,
+        "weekdays": found.weekdays,
+        "did": found.did,
+        "days": found.days,
+    })
 }
 
 /// An edge of a case: who did what to what, how it went, and how long
@@ -785,7 +1053,11 @@ pub struct Case {
     /// What the graph held already.
     #[serde(default)]
     pub before: Vec<Told>,
-    pub edge: Told,
+    /// The edge the pattern is asked about. A pattern on a schedule has
+    /// none: it is asked about the rings there are in `before`, or about
+    /// each entity of its kind.
+    #[serde(default)]
+    pub edge: Option<Told>,
     /// Lines of Nomos's feeds, as it publishes them, where the pattern
     /// asks about Nomos: each with its `feed`. Nomos is not read, where
     /// this is left out.
@@ -811,7 +1083,9 @@ const CASE_TIME: i64 = 1_800_000_000 * SECOND;
 fn row(told: &Told, at: usize) -> Result<Row, String> {
     let ago = match &told.ago {
         None => 0,
-        Some(text) => length(text).map_err(|e| format!("ago: {e}"))?,
+        Some(text) => {
+            span(text, SECOND, LONGEST_OVER, "1s to 400d").map_err(|e| format!("ago: {e}"))?
+        }
     };
     let time = CASE_TIME - ago;
     Ok(Row {
@@ -854,26 +1128,26 @@ impl Kept {
         for case in &self.cases {
             match self.try_case(case) {
                 Err(why) => failures.push(format!("{}: {why}", case.name)),
-                Ok(verdict) => {
-                    finds |= !verdict.found.is_empty();
-                    passes |= verdict.found.is_empty();
-                    if verdict.found.len() != case.finds {
+                Ok((reasons, unknown)) => {
+                    finds |= !reasons.is_empty();
+                    passes |= reasons.is_empty();
+                    if reasons.len() != case.finds {
                         failures.push(format!(
                             "{}: it found {} and the case says {}",
                             case.name,
-                            verdict.found.len(),
+                            reasons.len(),
                             case.finds
                         ));
                     }
                     if let Some(says) = &case.says
-                        && let Some(other) = verdict.found.iter().find(|f| !f.reason.contains(says))
+                        && let Some(other) = reasons.iter().find(|reason| !reason.contains(says))
                     {
                         failures.push(format!(
-                            "{}: the reason {:?} does not hold {says:?}",
-                            case.name, other.reason
+                            "{}: the reason {other:?} does not hold {says:?}",
+                            case.name
                         ));
                     }
-                    if verdict.unknown.is_empty() == case.unknown {
+                    if unknown.is_empty() == case.unknown {
                         failures.push(match case.unknown {
                             true => format!(
                                 "{}: the case says not every answer is whole, and each was",
@@ -882,7 +1156,7 @@ impl Kept {
                             false => format!(
                                 "{}: not every answer was whole: {}",
                                 case.name,
-                                verdict.unknown.join("; ")
+                                unknown.join("; ")
                             ),
                         });
                     }
@@ -900,12 +1174,22 @@ impl Kept {
         failures
     }
 
-    fn try_case(&self, case: &Case) -> Result<Verdict, String> {
+    /// Tries one case: the reasons of what the pattern found, and why
+    /// finding nothing would not be a pass.
+    fn try_case(&self, case: &Case) -> Result<(Vec<String>, Vec<String>), String> {
         let mut graph = Graph::default();
         for (at, told) in case.before.iter().enumerate() {
             graph.add(&row(told, at).map_err(|e| format!("before: {e}"))?);
         }
-        let edge = row(&case.edge, case.before.len()).map_err(|e| format!("edge: {e}"))?;
+        let edge = match (&case.edge, self.pattern.schedule) {
+            (Some(edge), None) => edge,
+            (None, Some(schedule)) => return self.try_scheduled(case, &graph, schedule),
+            (None, None) => return Err("the case has no `edge` to ask about".to_string()),
+            (Some(_), Some(_)) => {
+                return Err("a pattern on a schedule is asked about no edge".to_string());
+            }
+        };
+        let edge = row(edge, case.before.len()).map_err(|e| format!("edge: {e}"))?;
         if !self.pattern.selects(&edge) {
             return Err("the edge is not one the pattern selects".to_string());
         }
@@ -928,7 +1212,70 @@ impl Kept {
         let pattern = Pattern::read(&self.pattern.pack, &self.pattern.name, &self.pattern.source)?
             .with_deployment(case.deployment.as_ref().unwrap_or(&json!({})))?;
         let (input, unknown) = pattern.input(&graph, &edge, estate.as_ref());
-        pattern.judge(&edge, &input, unknown)
+        let verdict = pattern.judge(&edge, &input, unknown)?;
+        let reasons = verdict
+            .found
+            .into_iter()
+            .map(|found| found.reason)
+            .collect();
+        Ok((reasons, verdict.unknown))
+    }
+
+    /// Tries a case of a pattern on a schedule, at the time a case is
+    /// at: over the rings that are found in its edges, or over each
+    /// entity of the kind.
+    fn try_scheduled(
+        &self,
+        case: &Case,
+        graph: &Graph,
+        schedule: Schedule,
+    ) -> Result<(Vec<String>, Vec<String>), String> {
+        let pattern = Pattern::read(&self.pattern.pack, &self.pattern.name, &self.pattern.source)?
+            .with_deployment(case.deployment.as_ref().unwrap_or(&json!({})))?;
+        let window = Window {
+            from: Some(CASE_TIME - schedule.over),
+            to: None,
+        };
+        let rings: Vec<Ring> = crate::rings::find(graph, window, &|_, _| false)
+            .rings
+            .into_iter()
+            .enumerate()
+            .map(|(at, found)| {
+                Ok(Ring {
+                    name: format!("ring:{}", at + 1),
+                    members: found
+                        .members
+                        .iter()
+                        .map(|member| Entity::parse(member).map(|entity| (entity, None)))
+                        .collect::<Result<_, String>>()?,
+                    bonds: serde_json::to_value(&found.bonds).map_err(|e| e.to_string())?,
+                    marks: found.marks,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        let mut reasons = Vec::new();
+        match schedule.about {
+            About::Ring => {
+                for ring in &rings {
+                    let input = pattern.input_of_ring(graph, ring, CASE_TIME);
+                    let found = pattern.judge_about(&ring.name, &input)?;
+                    reasons.extend(found.into_iter().map(|said| said.reason));
+                }
+            }
+            About::Kind(_) => {
+                for entity in pattern.about_entities(graph, CASE_TIME).0 {
+                    let of: Vec<String> = rings
+                        .iter()
+                        .filter(|ring| ring.members.iter().any(|(member, _)| *member == entity))
+                        .map(|ring| ring.name.clone())
+                        .collect();
+                    let input = pattern.input_of_entity(graph, &entity, &of, CASE_TIME);
+                    let found = pattern.judge_about(&entity.to_string(), &input)?;
+                    reasons.extend(found.into_iter().map(|said| said.reason));
+                }
+            }
+        }
+        Ok((reasons, Vec::new()))
     }
 }
 
@@ -1027,7 +1374,7 @@ signal contains found if {
         Case {
             name: "a case".to_string(),
             before,
-            edge,
+            edge: Some(edge),
             nomos: None,
             deployment: None,
             finds,
@@ -1100,6 +1447,207 @@ signal contains found if {
             failures
                 .iter()
                 .any(|f| f.contains("no case is one it finds something in"))
+        );
+    }
+
+    const TOGETHER: &str = r#"# METADATA
+# title: The members of a ring did a great deal between them
+# custom:
+#   helios:
+#     about: ring
+#     over: 60d
+#     every: 12h
+#     severity: low
+package helios.patterns.test.busy_ring
+
+events := sum([member.profile.events | some member in input.ring.members])
+
+signal contains found if {
+	events >= 3
+	found := {
+		"reason": sprintf("%s did %v things", [input.ring.name, events]),
+		"entities": [member.entity | some member in input.ring.members],
+	}
+}
+"#;
+
+    #[test]
+    fn a_pattern_on_a_schedule_says_what_it_is_asked_about_and_how_often() {
+        let pattern = Pattern::read("test", "busy_ring", TOGETHER).unwrap();
+        assert_eq!(
+            pattern.schedule,
+            Some(Schedule {
+                about: About::Ring,
+                over: 60 * DAY,
+                every: 12 * 3600 * SECOND,
+            })
+        );
+        // It is asked of no edge.
+        let edge = row(&told("user:ana", "host:a", "succeeded", None), 0).unwrap();
+        assert!(!pattern.selects(&edge));
+
+        // What it is told of a ring: each member with what it did, and
+        // the ring's marks. What it finds is of the ring first, and then
+        // of whoever the rule names.
+        let mut graph = Graph::default();
+        let used = |user: &str, ago: &str| Told {
+            predicate: "used".to_string(),
+            ..told(user, "address:198.51.100.23", "succeeded", Some(ago))
+        };
+        let edges = [
+            used("user:ana", "1d"),
+            used("user:ana", "2d"),
+            used("user:ben", "3d"),
+        ];
+        for (at, edge) in edges.iter().enumerate() {
+            graph.add(&row(edge, at).unwrap());
+        }
+        let ring = Ring {
+            name: "ring:7".to_string(),
+            members: vec![
+                (Entity::parse("user:ana").unwrap(), Some(CASE_TIME - DAY)),
+                (Entity::parse("user:ben").unwrap(), None),
+            ],
+            bonds: json!([]),
+            marks: vec!["address:198.51.100.23".to_string()],
+        };
+        let input = pattern.input_of_ring(&graph, &ring, CASE_TIME);
+        assert_eq!(input["about"], "ring");
+        assert_eq!(input["over"], 60 * 86_400);
+        assert_eq!(input["ring"]["marks"], json!(["address:198.51.100.23"]));
+        let members = input["ring"]["members"].as_array().unwrap();
+        assert_eq!(members[0]["entity"], "user:ana");
+        assert_eq!(members[0]["since"], seconds(CASE_TIME - DAY));
+        assert_eq!(members[0]["profile"]["events"], 2);
+        assert_eq!(members[0]["profile"]["active_days"], 2);
+        assert_eq!(members[1]["since"], Value::Null);
+        assert_eq!(members[1]["profile"]["events"], 1);
+        let said = pattern.judge_about("ring:7", &input).unwrap();
+        assert_eq!(said.len(), 1);
+        assert_eq!(said[0].reason, "ring:7 did 3 things");
+        assert_eq!(said[0].entities, ["ring:7", "user:ana", "user:ben"]);
+
+        // What happened before the time it looks back over is not told.
+        let later = pattern.input_of_ring(&graph, &ring, CASE_TIME + 59 * DAY);
+        assert_eq!(later["ring"]["members"][0]["profile"]["events"], 1);
+        assert!(pattern.judge_about("ring:7", &later).unwrap().is_empty());
+
+        // One about a kind of entity is asked about those that did
+        // anything, and told what each shares and the rings it is in.
+        let text = TOGETHER
+            .replace("about: ring", "about: user")
+            .replace("#     over: 60d\n#     every: 12h\n", "");
+        let pattern = Pattern::read("test", "busy_ring", &text).unwrap();
+        assert_eq!(
+            pattern.schedule,
+            Some(Schedule {
+                about: About::Kind(Kind::User),
+                over: USUAL_OVER,
+                every: USUAL_EVERY,
+            })
+        );
+        let (about, more) = pattern.about_entities(&graph, CASE_TIME);
+        let names: Vec<String> = about.iter().map(Entity::to_string).collect();
+        assert_eq!(names, ["user:ana", "user:ben"]);
+        assert!(!more);
+        assert!(
+            pattern
+                .about_entities(&graph, CASE_TIME + 200 * DAY)
+                .0
+                .is_empty()
+        );
+        let rings = ["ring:7".to_string()];
+        let input = pattern.input_of_entity(&graph, &about[0], &rings, CASE_TIME);
+        assert_eq!(input["about"], "user");
+        assert_eq!(input["entity"], "user:ana");
+        assert_eq!(input["rings"], json!(["ring:7"]));
+        assert_eq!(input["profile"]["events"], 2);
+        assert_eq!(input["shares"][0]["with"], "user:ben");
+        assert_eq!(
+            input["shares"][0]["through"][0]["observable"],
+            "address:198.51.100.23"
+        );
+    }
+
+    #[test]
+    fn what_is_wrong_with_a_schedule_is_said() {
+        let wrong = |from: &str, to: &str, says: &str| {
+            assert!(TOGETHER.contains(from), "{from}");
+            let why = Pattern::read("test", "busy_ring", &TOGETHER.replace(from, to)).unwrap_err();
+            assert!(why.contains(says), "{why}");
+        };
+        wrong(
+            "about: ring",
+            "about: rings",
+            "is not ring, or a kind of entity",
+        );
+        wrong("over: 60d", "over: 500d", "is not from 1d to 400d");
+        wrong("over: 60d", "over: 2h", "is not from 1d to 400d");
+        wrong("every: 12h", "every: 10m", "is not from 1h to 30d");
+        wrong(
+            "#     about: ring\n",
+            "",
+            "over and every are for a pattern that says what it is `about`",
+        );
+        wrong(
+            "about: ring",
+            "about: ring\n#     select: {predicate: used}",
+            "has no `select` or `needs`",
+        );
+    }
+
+    #[test]
+    fn a_case_of_a_pattern_on_a_schedule_is_asked_about_the_rings_in_its_edges() {
+        let used = |user: &str, ago: &str| Told {
+            predicate: "used".to_string(),
+            ..told(user, "address:198.51.100.23", "succeeded", Some(ago))
+        };
+        let scheduled = |name: &str, before: Vec<Told>, finds: usize| Case {
+            name: name.to_string(),
+            before,
+            edge: None,
+            nomos: None,
+            deployment: None,
+            finds,
+            says: None,
+            unknown: false,
+        };
+        let pattern = || Pattern::read("test", "busy_ring", TOGETHER).unwrap();
+        let two = vec![
+            used("user:ana", "1d"),
+            used("user:ana", "2d"),
+            used("user:ben", "3d"),
+        ];
+        let kept = Kept {
+            pattern: pattern(),
+            cases: vec![
+                scheduled("two from one address are a ring", two.clone(), 1),
+                scheduled("one alone is no ring", vec![used("user:ana", "1d")], 0),
+            ],
+        };
+        assert_eq!(kept.test(), Vec::<String>::new());
+        // A case that says an edge is not one of a pattern on a schedule,
+        // and one without is not one of a pattern asked of edges.
+        let kept = Kept {
+            pattern: pattern(),
+            cases: vec![Case {
+                edge: Some(used("user:ana", "1d")),
+                ..scheduled("with an edge", two, 1)
+            }],
+        };
+        let failures = kept.test();
+        assert!(
+            failures[0].contains("is asked about no edge"),
+            "{failures:?}"
+        );
+        let kept = Kept {
+            pattern: Pattern::read("test", "let_in_after_refusals", REFUSED).unwrap(),
+            cases: vec![scheduled("without one", Vec::new(), 0)],
+        };
+        let failures = kept.test();
+        assert!(
+            failures[0].contains("has no `edge` to ask about"),
+            "{failures:?}"
         );
     }
 

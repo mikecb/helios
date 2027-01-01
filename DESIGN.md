@@ -1500,6 +1500,21 @@ pre-approved (13.4). To keep it:
 summaries, profiles and rings, with windows of months. They are the same kind of
 definition, replayed the same way, emitting the same signals.
 
+*As built (step 7).* A slow detection is a graph pattern (9.2) that says what
+it is `about` in place of which edges it selects: each ring that stands, or
+each entity of a kind that did anything in the time it looks back `over`
+(ninety days unless it says, four hundred at most). It is the same Rego, in
+the same pack, tried before it is turned on, and what it finds is a signal
+of kind `pattern`. Its rule is handed the ring with each member's profile,
+or the entity with its profile, what it shares and the rings it is in. It is
+asked `every` so often (a day unless it says), and a finding is a signal the
+first time and not again while it goes on being found: what stood at the
+last asking is kept. A trial asks it now, over the graph as it is; there is
+no replaying it as of an earlier day, since the profiles it reads are worked
+out from the graph as it now stands. It sees only what Helios watched as it
+happened: an event that arrives after its window is over makes no edge
+(6.2), so loading old logs gives the slow path nothing.
+
 **The slow feeds the fast.** What the slow path learns (a ring's marks, an entity's
 profile, a baseline) is state the fast path reads. A ring takes a month to find and
 a second to recognise again.

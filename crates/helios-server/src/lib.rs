@@ -106,6 +106,9 @@ pub struct Config {
     /// How often rings are looked for (DESIGN 7.3). Nothing, and they are
     /// looked for only when asked.
     pub rings_interval: Duration,
+    /// How often the patterns on a schedule are looked at for any that
+    /// are due (DESIGN 9.7). Nothing, and they are asked only when told.
+    pub slow_interval: Duration,
     /// When an hour's small files are merged.
     pub compaction: Compaction,
     /// What is kept that the tables no longer need.
@@ -166,6 +169,7 @@ impl Config {
             tidy_interval: Duration::from_secs(600),
             coverage_interval: Duration::from_secs(60),
             rings_interval: Duration::from_secs(3600),
+            slow_interval: Duration::from_secs(300),
             compaction: Compaction::default(),
             retention: Retention::default(),
             flush_bytes: 128 << 20,
@@ -410,6 +414,12 @@ pub async fn start(config: Config) -> Result<Running> {
         listeners.push(tokio::spawn(
             core.clone()
                 .find_rings_periodically(config.rings_interval, stopped.clone()),
+        ));
+    }
+    if !config.slow_interval.is_zero() {
+        listeners.push(tokio::spawn(
+            core.clone()
+                .run_scheduled_periodically(config.slow_interval, stopped.clone()),
         ));
     }
     let listener = TcpListener::bind(config.http)

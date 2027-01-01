@@ -13,8 +13,15 @@
 //! A pattern is asked of an edge when the edge is told of, over the graph
 //! as it is then. What it finds goes into the table `signals` with the
 //! edge, in one commit.
+//!
+//! A pattern **on a schedule** (DESIGN 9.7) is asked by the clock and not
+//! of an edge: about each ring that stands, or each entity of a kind,
+//! over months of what the graph holds. It is tried and turned on as any
+//! pattern is. What it finds is a signal the first time it is found and
+//! not again while it goes on being found: what stood at the last asking
+//! is kept, and only what is new is said.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -23,7 +30,7 @@ use anyhow::{Context, Result};
 use arrow::array::RecordBatch;
 use arrow::datatypes::SchemaRef;
 use helios_detect::{Detection, Level, signal};
-use helios_graph::pattern::{Kept, Pattern};
+use helios_graph::pattern::{About, Kept, Pattern, Ring, Said};
 use helios_graph::{Entity, Estate, Graph, Row};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -62,12 +69,46 @@ pub struct Tried {
     pub at: i64,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+/// What a pattern on a schedule came to when it was last asked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ran {
+    pub version: String,
+    pub at: i64,
+    /// How many rings or entities it was asked about, how many things it
+    /// found, and how many it failed on.
+    pub asked: u64,
+    pub found: u64,
+    pub failed: u64,
+    /// What it found, each as the entities it named. Found again at the
+    /// next asking, it is not said again.
+    pub standing: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Saved {
     #[serde(default)]
     decided: BTreeMap<String, Decided>,
     #[serde(default)]
     tried: BTreeMap<String, Tried>,
+    #[serde(default)]
+    ran: BTreeMap<String, Ran>,
+}
+
+/// What asking a pattern on a schedule came to.
+#[derive(Debug, Default)]
+pub struct Asking {
+    pub asked: u64,
+    pub failed: u64,
+    pub failure: Option<String>,
+    /// There were more entities than are asked about at one time.
+    pub more: bool,
+    pub said: Vec<Said>,
+}
+
+/// What names a finding from one asking to the next: the entities it is
+/// of, and not its reason, whose numbers change day by day.
+pub fn standing_as(said: &Said) -> String {
+    said.entities.join(" ")
 }
 
 /// Why a decision was not taken.
@@ -252,6 +293,22 @@ impl Patterns {
         let tried = state.saved.tried.get(id);
         let words = |of: Vec<&str>| of.join(", ");
         let select = &one.pattern.select;
+        const DAY: i64 = 86_400_000_000;
+        let schedule = one.pattern.schedule.map(|schedule| {
+            json!({
+                "about": schedule.about.as_str(),
+                "over_days": schedule.over / DAY,
+                "every_hours": schedule.every / (DAY / 24),
+                "ran": state.saved.ran.get(id).map(|ran| json!({
+                    "version": ran.version,
+                    "at": rfc3339(ran.at),
+                    "asked": ran.asked,
+                    "found": ran.found,
+                    "failed": ran.failed,
+                    "standing": ran.standing.len(),
+                })),
+            })
+        });
         json!({
             "id": id,
             "title": one.detection.title,
@@ -266,6 +323,8 @@ impl Patterns {
             "tried": tried,
             "tried_as_it_is": tried.is_some_and(|tried| tried.version == one.detection.version),
             "cases": one.cases,
+            // Asked by the clock and not of each edge, where this is said.
+            "schedule": schedule,
             "selects": {
                 "predicate": words(select.predicates.iter().map(|p| p.as_str()).collect()),
                 "subject": words(select.subjects.iter().map(|k| k.as_str()).collect()),
@@ -354,8 +413,8 @@ impl Patterns {
                  would have found in the edges that are stored, and it can be turned on after"
             )));
         }
-        let mut decided = state.saved.decided.clone();
-        decided.insert(
+        let mut next = state.saved.clone();
+        next.decided.insert(
             id.to_string(),
             Decided {
                 enabled: enable.then(|| one.detection.version.clone()),
@@ -364,10 +423,6 @@ impl Patterns {
                 at: now,
             },
         );
-        let next = Saved {
-            decided,
-            tried: state.saved.tried.clone(),
-        };
         self.save(&next).map_err(Refused::Failed)?;
         state.saved = next;
         *self.running.write().unwrap() = Arc::new(running(&state));
@@ -377,12 +432,55 @@ impl Patterns {
     /// Keeps what a trial came to.
     pub fn tried(&self, id: &str, tried: Tried) -> Result<()> {
         let mut state = self.state.lock().unwrap();
-        let mut all = state.saved.tried.clone();
-        all.insert(id.to_string(), tried);
-        let next = Saved {
-            decided: state.saved.decided.clone(),
-            tried: all,
-        };
+        let mut next = state.saved.clone();
+        next.tried.insert(id.to_string(), tried);
+        self.save(&next)?;
+        state.saved = next;
+        Ok(())
+    }
+
+    /// The patterns on a schedule that are on and due: not asked yet as
+    /// they now are, or last asked as long ago as they say.
+    pub fn due(&self, now: i64) -> Vec<Arc<One>> {
+        let state = self.state.lock().unwrap();
+        running(&state)
+            .into_iter()
+            .filter(|one| {
+                let Some(schedule) = one.pattern.schedule else {
+                    return false;
+                };
+                state.saved.ran.get(&one.detection.id).is_none_or(|ran| {
+                    ran.version != one.detection.version || ran.at + schedule.every <= now
+                })
+            })
+            .collect()
+    }
+
+    /// Whether a pattern is on, as it now is.
+    pub fn is_on(&self, one: &One) -> bool {
+        self.running()
+            .iter()
+            .any(|on| on.detection.id == one.detection.id)
+    }
+
+    /// What a pattern on a schedule found at its last asking, as it now
+    /// is: nothing, where it was another text then.
+    pub fn standing(&self, one: &One) -> BTreeSet<String> {
+        let state = self.state.lock().unwrap();
+        state
+            .saved
+            .ran
+            .get(&one.detection.id)
+            .filter(|ran| ran.version == one.detection.version)
+            .map(|ran| ran.standing.clone())
+            .unwrap_or_default()
+    }
+
+    /// Keeps what an asking came to.
+    pub fn ran(&self, id: &str, ran: Ran) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.saved.clone();
+        next.ran.insert(id.to_string(), ran);
         self.save(&next)?;
         state.saved = next;
         Ok(())
@@ -445,7 +543,129 @@ impl Patterns {
     }
 }
 
+/// What a pattern on a schedule found, as rows of the table of signals,
+/// at the time it was asked. `None` where it found nothing.
+pub fn said_signals(
+    one: &One,
+    said: &[&Said],
+    schema: &SchemaRef,
+    now: i64,
+) -> Option<RecordBatch> {
+    if said.is_empty() {
+        return None;
+    }
+    let schedule = one.pattern.schedule?;
+    let events: Vec<String> = said
+        .iter()
+        .map(|said| {
+            json!({
+                "about": said.entities.first(),
+                "asked_at": rfc3339(now),
+                "over_days": schedule.over / 86_400_000_000,
+                "found": said.said,
+            })
+            .to_string()
+        })
+        .collect();
+    let made: Vec<signal::Made<'_>> = said
+        .iter()
+        .zip(&events)
+        .map(|(said, event)| signal::Made {
+            time: now,
+            detection: &one.detection,
+            kind: signal::KIND_PATTERN,
+            dataset: helios_graph::EDGES,
+            event: event.clone(),
+            entities: said.entities.clone(),
+        })
+        .collect();
+    match helios_store::conform(&signal::fields(), &signal::made(&made, now), schema) {
+        Ok(signals) => Some(signals),
+        Err(e) => {
+            tracing::error!("what a pattern on a schedule found could not be made signals: {e:#}");
+            None
+        }
+    }
+}
+
 impl One {
+    /// Asks a pattern on a schedule about every ring given, or about every
+    /// entity of its kind that did anything in the time it looks back
+    /// over: a few at a time, so that the graph is never held for long.
+    /// `of` says which rings an entity is in. Counted against the pattern
+    /// where `counted`: a trial is not a running.
+    pub fn ask_all(
+        &self,
+        graph: &crate::graph::Edges,
+        rings: &[Ring],
+        of: &dyn Fn(&str) -> Vec<String>,
+        now: i64,
+        counted: bool,
+    ) -> Asking {
+        let mut asking = Asking::default();
+        let Some(schedule) = self.pattern.schedule else {
+            return asking;
+        };
+        let take = |about: String, input: Value, asking: &mut Asking| {
+            asking.asked += 1;
+            match self.pattern.judge_about(&about, &input) {
+                Ok(said) => asking.said.extend(said),
+                Err(why) => {
+                    asking.failed += 1;
+                    asking.failure.get_or_insert(why);
+                }
+            }
+        };
+        match schedule.about {
+            About::Ring => {
+                for rings in rings.chunks(16) {
+                    graph.with(|graph| {
+                        for ring in rings {
+                            let input = self.pattern.input_of_ring(graph, ring, now);
+                            take(ring.name.clone(), input, &mut asking);
+                        }
+                    });
+                }
+            }
+            About::Kind(_) => {
+                let (entities, more) = graph.with(|graph| self.pattern.about_entities(graph, now));
+                asking.more = more;
+                for entities in entities.chunks(64) {
+                    graph.with(|graph| {
+                        for entity in entities {
+                            let name = entity.to_string();
+                            let input =
+                                self.pattern.input_of_entity(graph, entity, &of(&name), now);
+                            take(name, input, &mut asking);
+                        }
+                    });
+                }
+            }
+        }
+        if counted {
+            self.counts
+                .judged
+                .fetch_add(asking.asked, Ordering::Relaxed);
+            self.counts
+                .found
+                .fetch_add(asking.said.len() as u64, Ordering::Relaxed);
+            self.counts
+                .failed
+                .fetch_add(asking.failed, Ordering::Relaxed);
+            if let Some(why) = &asking.failure {
+                let mut last = self.last_failure.lock().unwrap();
+                if last.as_deref() != Some(why.as_str()) {
+                    tracing::warn!(
+                        pattern = self.detection.id,
+                        "a pattern on a schedule failed: {why}"
+                    );
+                    *last = Some(why.clone());
+                }
+            }
+        }
+        asking
+    }
+
     /// Asks the pattern about one edge, and counts what came of it. The
     /// input it was given comes back too, for a trial to show.
     fn ask(
@@ -688,6 +908,121 @@ signal contains found if {
         let off = patterns.decide(id, false, "ana", "noisy", T).unwrap();
         assert_eq!(off["enabled"], false);
         assert!(patterns.running().is_empty());
+    }
+
+    const SLOW: &str = r#"# METADATA
+# title: An address was refused often
+# custom:
+#   helios:
+#     about: address
+#     over: 30d
+#     every: 1d
+#     severity: medium
+package helios.patterns.sshd.refused_often
+
+signal contains found if {
+	input.profile.refused >= 2
+	found := {"reason": sprintf("%s was refused %v times", [input.entity, input.profile.refused])}
+}
+"#;
+
+    #[test]
+    fn a_pattern_on_a_schedule_is_due_when_on_and_says_once_what_goes_on_being_so() {
+        const DAY: i64 = 24 * 60 * MINUTE;
+        let dir = tempfile::tempdir().unwrap();
+        let slow = || {
+            vec![Kept {
+                pattern: Pattern::read("sshd", "refused_often", SLOW).unwrap(),
+                cases: Vec::new(),
+            }]
+        };
+        let patterns = Patterns::open(dir.path(), None).unwrap();
+        patterns.take_up(slow()).unwrap();
+        let id = "sshd/refused_often";
+        let listed = patterns.list();
+        assert_eq!(listed[0]["schedule"]["about"], "address");
+        assert_eq!(listed[0]["schedule"]["over_days"], 30);
+        assert_eq!(listed[0]["schedule"]["every_hours"], 24);
+        assert_eq!(listed[0]["schedule"]["ran"], Value::Null);
+        // Off, it is not due.
+        assert!(patterns.due(T).is_empty());
+        let one = patterns.one(id).unwrap();
+        assert!(!patterns.is_on(&one));
+
+        let edges = crate::graph::Edges::new(Default::default());
+        let rows = [
+            row("host:a", Outcome::Failed, 0),
+            row("host:b", Outcome::Failed, 1),
+        ];
+        edges.take(&helios_graph::batch(&rows).unwrap());
+        let now = T + 10 * MINUTE;
+        // A trial counts nothing against it.
+        let asking = one.ask_all(&edges, &[], &|_| Vec::new(), now, false);
+        assert_eq!((asking.asked, asking.failed), (1, 0), "{asking:?}");
+        assert_eq!(asking.said.len(), 1);
+        assert_eq!(asking.said[0].entities, ["address:203.0.113.9"]);
+        assert_eq!(patterns.list()[0]["judged"], 0);
+        let tried = Tried {
+            version: one.detection.version.clone(),
+            from: now - 30 * DAY,
+            to: now,
+            edges: asking.asked,
+            found: 1,
+            unknown: 0,
+            failed: 0,
+            by: "ana".to_string(),
+            at: now,
+        };
+        patterns.tried(id, tried).unwrap();
+        patterns.decide(id, true, "ana", "", now).unwrap();
+        assert!(patterns.is_on(&one));
+        // On and never asked, it is due; asked, it is not for a day.
+        assert_eq!(patterns.due(now).len(), 1);
+        assert!(patterns.standing(&one).is_empty());
+        let asking = one.ask_all(&edges, &[], &|_| Vec::new(), now, true);
+        let schema: SchemaRef = Arc::new(arrow::datatypes::Schema::new(signal::fields()));
+        let said: Vec<&Said> = asking.said.iter().collect();
+        let signals = said_signals(&one, &said, &schema, now).unwrap();
+        assert_eq!(signals.num_rows(), 1);
+        assert!(said_signals(&one, &[], &schema, now).is_none());
+        let ran = Ran {
+            version: one.detection.version.clone(),
+            at: now,
+            asked: asking.asked,
+            found: 1,
+            failed: 0,
+            standing: asking.said.iter().map(standing_as).collect(),
+        };
+        patterns.ran(id, ran).unwrap();
+        assert!(patterns.due(now + DAY - 1).is_empty());
+        assert_eq!(patterns.due(now + DAY).len(), 1);
+        let stood = patterns.standing(&one);
+        assert!(stood.contains("address:203.0.113.9"), "{stood:?}");
+        let listed = patterns.list();
+        assert_eq!(listed[0]["schedule"]["ran"]["standing"], 1);
+        assert_eq!(listed[0]["judged"], 1);
+        assert_eq!(listed[0]["found"], 1);
+
+        // All of it is kept: opened again, it is on, not due, and knows
+        // what stood.
+        let patterns = Patterns::open(dir.path(), None).unwrap();
+        patterns.take_up(slow()).unwrap();
+        let one = patterns.one(id).unwrap();
+        assert!(patterns.is_on(&one));
+        assert!(patterns.due(now + 1).is_empty());
+        assert_eq!(patterns.standing(&one).len(), 1);
+
+        // As another text it is another pattern: off, and what the old
+        // one found is not what this one has said.
+        let changed = vec![Kept {
+            pattern: Pattern::read("sshd", "refused_often", &SLOW.replace(">= 2", ">= 1")).unwrap(),
+            cases: Vec::new(),
+        }];
+        patterns.take_up(changed).unwrap();
+        let one = patterns.one(id).unwrap();
+        assert!(!patterns.is_on(&one));
+        assert!(patterns.due(now + 2 * DAY).is_empty());
+        assert!(patterns.standing(&one).is_empty());
     }
 
     #[test]

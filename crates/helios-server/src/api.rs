@@ -101,6 +101,7 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/patterns", get(patterns))
         .route("/v1/patterns/{pack}/{pattern}/try", post(try_pattern))
         .route("/v1/patterns/{pack}/{pattern}/enable", post(enable_pattern))
+        .route("/v1/patterns/{pack}/{pattern}/run", post(run_pattern))
         .route(
             "/v1/patterns/{pack}/{pattern}/disable",
             post(disable_pattern),
@@ -985,6 +986,16 @@ async fn try_pattern(
     Path((pack, pattern)): Path<(String, String)>,
     body: Bytes,
 ) -> Response {
+    let id = format!("{pack}/{pattern}");
+    let Some(one) = api.core.patterns.one(&id) else {
+        return error(
+            StatusCode::NOT_FOUND,
+            &format!("no pack has a pattern {id}"),
+        );
+    };
+    if one.pattern.schedule.is_some() {
+        return try_scheduled(&api, &id, one, &body).await;
+    }
     let (asked, from, to) = match ReplayAsked::read(&body) {
         Ok(read) => read,
         Err(response) => return response,
@@ -1001,13 +1012,6 @@ async fn try_pattern(
     if from >= to {
         return error(StatusCode::BAD_REQUEST, "from is before to");
     }
-    let id = format!("{pack}/{pattern}");
-    let Some(one) = api.core.patterns.one(&id) else {
-        return error(
-            StatusCode::NOT_FOUND,
-            &format!("no pack has a pattern {id}"),
-        );
-    };
     let trial = match tried(&api, one.clone(), from, to).await {
         Ok(trial) => trial,
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
@@ -1042,6 +1046,105 @@ async fn try_pattern(
         "examples": trial.examples,
     }))
     .into_response()
+}
+
+/// Tries a pattern on a schedule: asks it now about every ring or entity
+/// it is about, and shows what it finds. No signal is made. The times a
+/// trial of edges is given are not read: it looks back as far as it says.
+async fn try_scheduled(
+    api: &Api,
+    id: &str,
+    one: Arc<crate::patterns::One>,
+    body: &Bytes,
+) -> Response {
+    #[derive(Deserialize)]
+    struct Asked {
+        #[serde(default)]
+        by: String,
+    }
+    let by = match serde_json::from_slice::<Asked>(body) {
+        Ok(asked) if !asked.by.trim().is_empty() => asked.by,
+        _ => return error(StatusCode::BAD_REQUEST, r#"expected {"by": "who asks"}"#),
+    };
+    let Some(schedule) = one.pattern.schedule else {
+        return error(StatusCode::CONFLICT, "the pattern is on no schedule");
+    };
+    let now = helios_types::now_micros();
+    let asking = match api.core.ask_about_all(one.clone(), now, false).await {
+        Ok(asking) => asking,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    };
+    let kept = api.core.patterns.tried(
+        id,
+        crate::patterns::Tried {
+            version: one.detection.version.clone(),
+            from: now - schedule.over,
+            to: now,
+            edges: asking.asked,
+            found: asking.said.len() as u64,
+            unknown: 0,
+            failed: asking.failed,
+            by,
+            at: now,
+        },
+    );
+    if let Err(e) = kept {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"));
+    }
+    let examples: Vec<serde_json::Value> = asking
+        .said
+        .iter()
+        .take(20)
+        .map(|said| json!({"about": said.entities.first(), "entities": said.entities, "found": said.said}))
+        .collect();
+    Json(json!({
+        "pattern": id,
+        "version": one.detection.version,
+        "about": schedule.about.as_str(),
+        "asked": asking.asked,
+        "found": asking.said.len(),
+        "failed": asking.failed,
+        "failure": asking.failure,
+        "more_than": asking.more.then_some(helios_graph::pattern::MOST_ABOUT),
+        "examples": examples,
+    }))
+    .into_response()
+}
+
+/// `POST /v1/patterns/{pack}/{pattern}/run`: asks a pattern on a schedule
+/// now, whenever it was last asked, as its schedule would: what it finds
+/// that it did not find the last time is signals. It must be on.
+async fn run_pattern(
+    State(api): State<Api>,
+    Path((pack, pattern)): Path<(String, String)>,
+) -> Response {
+    let id = format!("{pack}/{pattern}");
+    let Some(one) = api.core.patterns.one(&id) else {
+        return error(
+            StatusCode::NOT_FOUND,
+            &format!("no pack has a pattern {id}"),
+        );
+    };
+    if one.pattern.schedule.is_none() {
+        return error(
+            StatusCode::CONFLICT,
+            &format!("{id} is asked of each edge as it is told of, and on no schedule"),
+        );
+    }
+    if !api.core.patterns.is_on(&one) {
+        return error(
+            StatusCode::CONFLICT,
+            &format!("{id} is not on. `helios pattern try {id}` shows what it would find"),
+        );
+    }
+    match api
+        .core
+        .run_scheduled(one, helios_types::now_micros())
+        .await
+    {
+        Ok(ran) => Json(ran).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
 }
 
 /// Reads the edges told of in a time and tries a pattern on each, a few

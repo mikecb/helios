@@ -1261,6 +1261,7 @@ what one end did in the hour before, whether the two have met, what led here,
 what Nomos says of them. Helios answers those from the graph and hands the rule
 the answers. The `sshd` pack has two: an address let in to a host within an
 hour of being refused at three others, and a login made or tried to a decoy.
+It has two more that are asked by the clock, below.
 
 ```bash
 ./target/release/helios pattern list
@@ -1282,6 +1283,21 @@ signal does. The same is at `GET /v1/patterns` and
   found where something it asked could not be fully answered. The third is
   counted apart (`unknown`) and is not a pass: a pattern that asks Nomos about
   a host Nomos cannot be matched to has not learnt that the host is fine.
+A pattern **on a schedule** (DESIGN 9.7) is asked by the clock and not of an
+edge: of each ring that stands, or each entity of a kind, over as much as
+four hundred days of what the graph holds. `sshd/slow_guessing` is asked of
+every address once a day and finds one refused a few times a day on a week
+of days or more, which nothing that counts by the minute sees;
+`sshd/ring_around_the_clock` is asked of every ring and finds accounts that
+share an address and are used in eighteen hours of the day between them,
+none of them alone. They are tried and turned on as the others are: a trial
+asks now and makes no signal. Once on, one is asked when it is due (Helios
+looks every five minutes for any that are), and `helios pattern run
+<pack>/<pattern>`, or `POST /v1/patterns/{pack}/{pattern}/run`, asks it at
+once. What it finds is a signal of kind `pattern` on the ring or the entity,
+said once and not again while it goes on being found; what stood at the
+last asking is kept in `patterns.json` with what was decided.
+
 - `--pattern-data <file>` gives the patterns what the deployment says of
   itself, as JSON: `{"decoys": ["host:files-old", "user:svc-backup"]}` is what
   `sshd/decoy_login` reads. Without it that pattern finds nothing. The decoys
@@ -1473,6 +1489,12 @@ the changes after it. What to know about it:
   need a summary for each hour or day, asked first (DESIGN 8.2).
 - A proposal is for a pack of one dataset. A pack that defines several is
   changed by hand.
+- A pattern on a schedule looks back over what Helios watched as it
+  happened. An event that arrives after its minute is over makes no edge, so
+  old logs loaded today give it nothing to look back over. The two the sshd
+  pack ships have been run over months only in their cases, which are made
+  up. Each is asked of twenty thousand entities at most, and says when
+  there were more.
 - The agents have been run only against a stand-in for the Claude API. How
   good a mapping a model writes with these tools, how sound an assessment of
   a case is, and what a run costs, are not measured: DESIGN 12.5's scenarios

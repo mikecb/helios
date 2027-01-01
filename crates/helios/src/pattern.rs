@@ -53,6 +53,16 @@ enum PatternCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Ask a pattern on a schedule now, whenever it was last asked. What
+    /// it finds that it did not find the last time is signals, as when
+    /// its schedule asks it. It must be on.
+    Run {
+        /// The pattern: its pack and its file, `sshd/slow_guessing`.
+        id: String,
+        /// Print it all as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Turn a pattern on, as the text it now is. It makes signals of the
     /// edges told of from then on, and tells nobody.
     Enable(Decision),
@@ -102,15 +112,44 @@ fn line(one: &Value) -> String {
         .filter(|part| !text(&one["selects"][**part]).is_empty())
         .map(|part| format!("{part} {}", text(&one["selects"][*part])))
         .collect();
+    let schedule = &one["schedule"];
+    let things = match text(&schedule["about"]) {
+        "ring" => "rings".to_string(),
+        kind => format!("entities of kind {kind}"),
+    };
     line.push_str(&format!(
         "\n         about {}",
-        if selects.is_empty() {
+        if !schedule.is_null() {
+            format!(
+                "each {}, every {} hours, over {} days",
+                match text(&schedule["about"]) {
+                    "ring" => "ring that stands".to_string(),
+                    kind => format!("{kind} that did anything"),
+                },
+                schedule["every_hours"].as_u64().unwrap_or(0),
+                schedule["over_days"].as_u64().unwrap_or(0),
+            )
+        } else if selects.is_empty() {
             "every edge".to_string()
         } else {
             format!("edges of {}", selects.join("; "))
         }
     ));
+    if let Some(ran) = schedule["ran"].as_object() {
+        line.push_str(&format!(
+            "\n         last asked {} about {} {things}: found {}, failed on {}",
+            text(&ran["at"]),
+            ran["asked"].as_u64().unwrap_or(0),
+            ran["found"].as_u64().unwrap_or(0),
+            ran["failed"].as_u64().unwrap_or(0),
+        ));
+    }
     match &one["tried"] {
+        tried if one["tried_as_it_is"] == true && !schedule.is_null() => line.push_str(&format!(
+            "\n         tried on {} {things}: found {}",
+            tried["edges"].as_u64().unwrap_or(0),
+            tried["found"].as_u64().unwrap_or(0),
+        )),
         tried if one["tried_as_it_is"] == true => line.push_str(&format!(
             "\n         tried over {} edges: found something in {}, and {} were not to be known",
             tried["edges"].as_u64().unwrap_or(0),
@@ -125,7 +164,11 @@ fn line(one: &Value) -> String {
         one["unknown"].as_u64().unwrap_or(0),
         one["failed"].as_u64().unwrap_or(0),
     );
-    if judged > 0 {
+    if judged > 0 && !schedule.is_null() {
+        line.push_str(&format!(
+            "\n         since start: asked about {judged} {things}, {failed} failed"
+        ));
+    } else if judged > 0 {
         line.push_str(&format!(
             "\n         since start: {judged} edges judged, {unknown} not to be known, {failed} failed"
         ));
@@ -188,6 +231,24 @@ pub async fn run(args: PatternArgs) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 return Ok(());
             }
+            if let Some(about) = report["about"].as_str() {
+                println!(
+                    "{}, version {}\nasked now about each {about}: {} of them",
+                    plain(text(&report["pattern"])),
+                    text(&report["version"]),
+                    report["asked"].as_u64().unwrap_or(0),
+                );
+                said(&report);
+                for example in report["examples"].as_array().into_iter().flatten() {
+                    println!(
+                        "  {}: {}",
+                        plain(text(&example["about"])),
+                        plain(text(&example["found"]["reason"]))
+                    );
+                }
+                println!("The trial is kept. `helios pattern enable {id}` turns it on.");
+                return Ok(());
+            }
             println!(
                 "{}, version {}\nover edges from {from} to {to}",
                 plain(text(&report["pattern"])),
@@ -235,10 +296,47 @@ pub async fn run(args: PatternArgs) -> Result<()> {
             }
             println!("The trial is kept. `helios pattern enable {id}` turns it on.");
         }
+        PatternCommand::Run { id, json } => {
+            let (pack, pattern) = named(&id)?;
+            let report = client
+                .post(&format!("/v1/patterns/{pack}/{pattern}/run"), json!({}))
+                .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(());
+            }
+            println!(
+                "{}, version {}\nasked about {}",
+                plain(text(&report["pattern"])),
+                text(&report["version"]),
+                report["asked"].as_u64().unwrap_or(0),
+            );
+            said(&report);
+            println!(
+                "{} of what it found it had not found the last time, and are signals",
+                report["new"].as_u64().unwrap_or(0)
+            );
+        }
         PatternCommand::Enable(decision) => switch(&client, decision, true).await?,
         PatternCommand::Disable(decision) => switch(&client, decision, false).await?,
     }
     Ok(())
+}
+
+/// What asking a pattern on a schedule came to, in a few lines.
+fn said(report: &Value) {
+    let count = |name: &str| report[name].as_u64().unwrap_or(0);
+    println!("it found {}", count("found"));
+    if count("failed") > 0 {
+        println!(
+            "{} it failed on: {}",
+            count("failed"),
+            plain(text(&report["failure"]))
+        );
+    }
+    if let Some(most) = report["more_than"].as_u64() {
+        println!("there were more than {most}, and the rest were not asked about");
+    }
 }
 
 async fn switch(client: &Client, decision: Decision, on: bool) -> Result<()> {

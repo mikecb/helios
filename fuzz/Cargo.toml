@@ -216,6 +216,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "graph_scheduled"
+path = "fuzz_targets/graph_scheduled.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "graph_shares"
 path = "fuzz_targets/graph_shares.rs"
 test = false
