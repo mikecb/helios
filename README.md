@@ -45,7 +45,8 @@ share, how each acts and who acts like it, and finds rings of accounts tied by
 those; signals on a ring's members add up on the ring, and a pattern can be
 asked by the clock, of every account or every ring, over months. Where Helios
 is told who people are, a case about somebody is read by those it is assigned
-to and never by whoever it names.
+to and never by whoever it names, a dataset is read by those its rule names,
+and what anybody asks is kept.
 
 ```bash
 cargo build --release
@@ -1094,23 +1095,112 @@ What this is and is not:
 
 - It keeps **the case** from people: the suspicion, the score, the
   assessments, what was asked for and decided, the agent runs that read it.
-  It does not keep **the data** from them. Anybody with a token can still ask
-  `/v1/query` for the signals and events a case is made of, read the feeds,
-  ask the graph about an account, their own included, or try a pattern about
-  rings and see whom it finds. That needs access by
-  dataset (DESIGN 14), which is not built. Until it is, treat this as keeping
-  honest colleagues out of each other's cases and as a record of who looked,
-  and not as a wall against the person being looked into.
-- Helios's own token reads everything, and so do Helios's agents, which work
-  as the machine does: the triage agent reads a restricted case and sends what
-  it reads to the Claude API like any other. Its run is shown to whoever may
-  read the case.
+  It does not by itself keep **the data** from them: the signals and events a
+  case is made of, the feeds, and the graph are kept by the rules of
+  [who reads what](#who-reads-what), and where the file has none, anybody it
+  names can ask for all of them, about their own account included.
+- Helios's own token reads everything. An agent's run reads as whoever asked
+  for it, and as the machine does where Helios started it: the triage agent
+  reads a restricted case and sends what it reads to the Claude API like any
+  other. Its run is shown to whoever may read the case.
 - A case on a machine or an address alone is not restricted, unless it is on
   one somebody's `is` lists, and then it is kept only from them.
 - Only what is done to a case is recorded by token. Who accepted a proposal,
   turned a detection on or asked for a replay is still the name they gave.
 - Over MCP a person's token gives the tools the cases that person may read,
   and no others.
+
+### Who reads what
+
+Access is by dataset (DESIGN 14). The file of people may say who reads each:
+
+```json
+{"people": [
+  {"name": "ana", "token_sha256": "..."},
+  {"name": "ben", "token_sha256": "..."}
+ ],
+ "datasets": {
+  "sshd": ["ana", "ben"],
+  "okta": ["ana"],
+  "sshd.names_tried": ["ana"],
+  "signals": ["*"],
+  "graph": ["ana"],
+  "queries": ["ana"],
+  "*": ["ana"]
+ }}
+```
+
+A rule is a list of names, or `*` for everybody the file names. What it is
+named for is what it keeps:
+
+| Rule | Keeps |
+|---|---|
+| a dataset's name | its table of events, or its rows of `records` where it has no mapping |
+| a derived dataset's name | its own table. It is not read by the rule of what it was made from |
+| `signals` | the table of signals, which carry their events |
+| `graph` | the tables `edges` and `bindings`, `/v1/graph/...`, the rings, and trying a pattern |
+| `queries` | what was asked of Helios |
+| `*` | every dataset no rule names, and never `queries` |
+
+With no `datasets` in the file, everybody it names reads everything but
+`queries`, as before. With any, a dataset no rule covers is read by Helios's
+own token alone: a dataset that first arrives next month, or a derivation added
+to a pack, is closed until a rule opens it.
+
+```sh
+helios case whoami
+#  ben, who is no entity Helios was told of
+#  reads these datasets and no other: signals, sshd, vpn
+helios query "SELECT count(*) FROM edges"
+#  ben may not read graph
+```
+
+- **A table somebody may not read fails the query that reads it**, with `403`
+  and its name, whether it is read outright, joined, or in a subquery. It is
+  checked where the table is read, not on the query's text.
+- **`events` and `records` are cut and do not fail.** `events` is the events of
+  the datasets the asker may read, and `records` the records of those. The same
+  query gives two people different rows, and does not say so.
+- **The same rules stand everywhere a dataset is read**: the tools over MCP,
+  sampling, a replay (a rule is replayed over every dataset it is for, or not
+  at all), deriving again (what it reads and what it makes), a proposal in
+  full, and the graph by any way in.
+- **An agent's run reads as whoever asked for it.** Where datasets have rules,
+  a person reads the runs they asked for and no others.
+- **The feeds are the machine's.** They hold what every dataset's events came
+  to; where datasets have rules they are read with Helios's own token.
+
+Where Helios knows people, **what is asked is kept** in the table `queries`:
+each SQL query, each question of the graph, and each thing refused.
+
+```bash
+./target/release/helios query "SELECT time, \"by\", via, asked, read, about, outcome, rows FROM queries WHERE cardinality(about) > 0 ORDER BY time DESC LIMIT 20"
+```
+
+`by` is who asked, `via` the way in (`http`, `mcp`, or `agent` for a run
+somebody asked for), `asked` is `query` for SQL and otherwise the question's
+name, `text` the SQL or what it was asked with, `read` the datasets it read by
+the names their rules go by, and `about` the entities it named: one written
+whole (`user:ana`), or the quoted name of an entity the file says somebody is.
+Only a rule that names `queries` lets a person read it.
+
+What this is and is not:
+
+- **Nothing detects on it yet.** Who looked into whom is a query somebody has
+  to write; no rule runs on `queries`.
+- `about` is read from the text. `SELECT * FROM sshd` reads about everybody
+  and names nobody; `read` says it read `sshd`.
+- What was asked in the minute before a crash is lost: the table is written
+  at the next flush, and is not in the write-ahead log.
+- Who may read `signals` reads the events signals carry, from whatever
+  dataset. A case shows its signals to whoever may read the case.
+- Access is to a whole dataset: not to some rows of one, and no column is
+  masked. The columns a table has are not kept from anybody, nor is what
+  Helios says of itself (`sources`, `coverage`, `detections`, `attacks`,
+  `indicators`, `/v1/stats`).
+- Sending is not by dataset: anybody with a token can send into any.
+- The file is read once, when Helios starts.
+- Nobody has tried to get round it.
 
 ### Derived events
 
@@ -1751,13 +1841,17 @@ the changes after it. What to know about it:
   knows it as, since Helios is not yet connected to Nomos. Where it says a
   source belongs in another dataset, that is advice: Helios cannot yet move
   a source's records between datasets.
-- An agent's identity is a name Helios gives it. It acts for no principal and
-  reads as the machine does, restricted cases included.
+- An agent's identity is a name Helios gives it. A run Helios starts acts for
+  no principal and reads as the machine does, restricted cases included; one a
+  person asks for reads as they do.
 - People are a file read when Helios starts, each a name and a token: there
   are no groups, no roles beyond who may assign, no sign-in through an
-  identity provider, and no changing them without a restart. Only cases and
-  rings are kept from anybody. Queries, feeds and the graph are open to every
-  token, and no query is yet recorded as an event (DESIGN 14).
+  identity provider, and no changing them or the rules of
+  [who reads what](#who-reads-what) without a restart. Access is to whole
+  datasets, with no rule for rows or columns. What is asked is kept in a
+  table, and no rule detects on it (DESIGN 14).
+- Nothing searches what is stored when an [indicator](#indicators) arrives,
+  and Helios fetches no feed of them (DESIGN 9.4).
 - A decision on a proposal, a detection or a pattern is recorded with the
   name its maker gave and is not checked against anyone: whoever holds a
   token can accept. Of the rules about who may decide what (DESIGN 12.3),

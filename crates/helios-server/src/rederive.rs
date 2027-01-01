@@ -438,6 +438,7 @@ fn compiled(
 /// `to`. `text` is run in place of the pack's where it is given.
 pub(crate) async fn rederive(
     api: &Api,
+    who: &crate::people::Who,
     kept: &crate::derive::KeptDerivation,
     text: Option<&str>,
     from: i64,
@@ -454,6 +455,13 @@ pub(crate) async fn rederive(
         (None, Some(of_rule)) => of_rule.clone(),
         _ => Definition::read(source).map_err(NotReplayed::Cannot)?,
     };
+    // It reads what it is made from and what it made, and each is a
+    // dataset of its own.
+    let mut reads = definition.reads.all();
+    reads.push(definition.dataset.as_str());
+    if let Some(known) = who.kept_from(reads) {
+        return Err(NotReplayed::Refused(crate::api::kept_from(who, known)));
+    }
     if matches!(definition.kind, Kind::Interaction | Kind::Binding) {
         return Err(NotReplayed::Cannot(format!(
             "{name} makes rows of the table of {}, and not events; only what makes events is \

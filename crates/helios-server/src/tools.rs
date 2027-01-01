@@ -655,7 +655,7 @@ pub(crate) async fn call(
         Who::Person(person) => person.name.as_str(),
         _ => CALLER,
     };
-    call_as(api, who, by, name, arguments).await
+    call_as(api, who, crate::queries::MCP, by, name, arguments).await
 }
 
 /// Runs one tool as `by`, which is who anything it proposes is by, for
@@ -664,6 +664,7 @@ pub(crate) async fn call(
 pub(crate) async fn call_as(
     api: &Api,
     who: &Who,
+    via: &str,
     by: &str,
     name: &str,
     arguments: &Value,
@@ -708,12 +709,58 @@ pub(crate) async fn call_as(
             )));
         }
     }
-    Some(match name {
+    // A tool that is given a dataset is given one its caller may read,
+    // and one that asks the graph is for whoever may read the graph
+    // (DESIGN 14).
+    let asker = crate::api::Asker::by(who, via);
+    let of_graph = name.starts_with("graph_") || name == "rings";
+    let started = std::time::Instant::now();
+    let said = || Value::Object(arguments.clone()).to_string();
+    let about = || {
+        let given = arguments.values().filter_map(Value::as_str);
+        crate::queries::about(&api.core.people, given)
+    };
+    let dataset = arguments.get("dataset").and_then(Value::as_str);
+    let kept = match of_graph {
+        true => who.kept_from([helios_query::GRAPH]),
+        false => who.kept_from(dataset),
+    };
+    if let Some(known) = kept {
+        let read = (vec![known.to_string()], about());
+        let ended = (crate::queries::REFUSED, None);
+        asker.note(api, name, &said(), read, ended, started);
+        return Some(Err(failed(
+            "not_allowed",
+            crate::api::kept_from(who, known),
+        )));
+    }
+    let answer = run(api, who, &asker, by, name, arguments).await;
+    if of_graph {
+        let read = (vec![helios_query::GRAPH.to_string()], about());
+        let ended = match &answer {
+            Ok(_) => (crate::queries::ANSWERED, None),
+            Err(_) => (crate::queries::FAILED, None),
+        };
+        asker.note(api, name, &said(), read, ended, started);
+    }
+    Some(answer)
+}
+
+/// Runs a tool there is, for a caller who may call it as asked.
+async fn run(
+    api: &Api,
+    who: &Who,
+    asker: &crate::api::Asker<'_>,
+    by: &str,
+    name: &str,
+    arguments: &Arguments,
+) -> Result<Value, Failed> {
+    match name {
         "list_datasets" => Ok(list_datasets(api)),
         "describe_table" => describe_table(api, arguments),
-        "query" => query(api, arguments).await,
+        "query" => query(api, asker, arguments).await,
         "get_coverage" => get_coverage(api, arguments),
-        "sample_records" => sample_records(api, arguments).await,
+        "sample_records" => sample_records(api, asker, arguments).await,
         "get_stats" => Ok(stats_json(api).await),
         "get_mapping" => get_mapping(api, arguments).await,
         "propose_mapping" => propose_mapping(api, by, arguments).await,
@@ -722,7 +769,7 @@ pub(crate) async fn call_as(
         "get_detection" => get_detection(api, arguments),
         "list_attacks" => list_attacks(api, arguments),
         "get_attack" => get_attack(api, arguments),
-        "replay_rule" => replay_rule(api, arguments).await,
+        "replay_rule" => replay_rule(api, who, arguments).await,
         "propose_detection" => propose_detection(api, by, arguments).await,
         "graph_neighbours" => graph_neighbours(api, arguments),
         "graph_between" => graph_between(api, arguments),
@@ -739,9 +786,9 @@ pub(crate) async fn call_as(
         "graph_profile" => graph_acting(api, arguments, crate::graph::profile),
         "graph_resembles" => graph_acting(api, arguments, crate::graph::resembles),
         "list_proposals" => list_proposals(api, arguments),
-        "get_proposal" => get_proposal(api, arguments),
+        "get_proposal" => get_proposal(api, who, arguments),
         _ => unreachable!("every tool listed is run here"),
-    })
+    }
 }
 
 type Arguments = serde_json::Map<String, Value>;
@@ -1309,8 +1356,13 @@ fn rows(lines: &[u8]) -> Vec<Value> {
         .collect()
 }
 
-async fn select(api: &Api, sql: &str, most: u64) -> Result<(Vec<Value>, bool), Failed> {
-    match run_sql(api, sql, most as usize).await {
+async fn select(
+    api: &Api,
+    asker: &crate::api::Asker<'_>,
+    sql: &str,
+    most: u64,
+) -> Result<(Vec<Value>, bool), Failed> {
+    match run_sql(api, asker, sql, most as usize).await {
         Ok(ran) => Ok((rows(&ran.lines), ran.truncated)),
         Err(NotRun::Busy) => Err(failed(
             "busy",
@@ -1320,14 +1372,19 @@ async fn select(api: &Api, sql: &str, most: u64) -> Result<(Vec<Value>, bool), F
             "out_of_time",
             "the query ran out of time; narrow its time range",
         )),
+        Err(NotRun::Refused(why)) => Err(failed("not_allowed", why)),
         Err(NotRun::Failed(why)) => Err(failed("query_failed", why)),
     }
 }
 
-async fn query(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+async fn query(
+    api: &Api,
+    asker: &crate::api::Asker<'_>,
+    arguments: &Arguments,
+) -> Result<Value, Failed> {
     let sql = required(arguments, "sql")?;
     let most = number(arguments, "max_rows", ROWS, MOST_ROWS)?;
-    let (found, truncated) = select(api, sql, most).await?;
+    let (found, truncated) = select(api, asker, sql, most).await?;
     Ok(json!({
         "rows": found.len(),
         "truncated": truncated,
@@ -1367,7 +1424,11 @@ fn get_coverage(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
     Ok(json!({ "untrusted_sources": sources }))
 }
 
-async fn sample_records(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+async fn sample_records(
+    api: &Api,
+    asker: &crate::api::Asker<'_>,
+    arguments: &Arguments,
+) -> Result<Value, Failed> {
     let dataset = required(arguments, "dataset")?;
     let limit = number(arguments, "limit", SAMPLES, MOST_SAMPLES)?;
     // A dataset's name is of a few plain characters, so it can stand in SQL.
@@ -1394,7 +1455,7 @@ async fn sample_records(api: &Api, arguments: &Arguments) -> Result<Value, Faile
              WHERE dataset = '{dataset}' ORDER BY time DESC LIMIT {limit}"
         ),
     };
-    let (found, _) = select(api, &sql, limit).await?;
+    let (found, _) = select(api, asker, &sql, limit).await?;
     Ok(json!({
         "dataset": dataset,
         "mapped": table.is_some(),
@@ -1609,7 +1670,7 @@ pub(crate) fn instead_of(api: &Api, id: &str) -> Option<crate::replay::InsteadOf
     })
 }
 
-async fn replay_rule(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+async fn replay_rule(api: &Api, who: &Who, arguments: &Arguments) -> Result<Value, Failed> {
     let source = required(arguments, "rule")?;
     let hours = number(arguments, "hours", 24, 720)? as i64;
     if source.len() > 16 << 10 {
@@ -1647,9 +1708,11 @@ async fn replay_rule(api: &Api, arguments: &Arguments) -> Result<Value, Failed> 
         })?),
     };
     use crate::replay::NotReplayed;
-    match crate::replay::replay(api, detection, false, &rule, instead_of.as_ref(), from, to).await {
+    let instead_of = instead_of.as_ref();
+    match crate::replay::replay(api, who, detection, false, &rule, instead_of, (from, to)).await {
         Ok(report) => Ok(report.for_a_model()),
         Err(NotReplayed::Cannot(why)) => Err(failed("cannot_run", why)),
+        Err(NotReplayed::Refused(why)) => Err(failed("not_allowed", why)),
         Err(NotReplayed::Busy) => Err(failed(
             "busy",
             "as many queries are running as may; ask again",
@@ -1698,13 +1761,16 @@ fn list_proposals(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
     Ok(json!({ "proposals": found }))
 }
 
-fn get_proposal(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+fn get_proposal(api: &Api, who: &Who, arguments: &Arguments) -> Result<Value, Failed> {
     let id = required(arguments, "id")?;
     let found = api
         .proposals
         .get(id)
         .map_err(|e| failed("failed", format!("{e:#}")))?
         .ok_or_else(|| failed("not_found", format!("there is no proposal {id:?}")))?;
+    if let Some(known) = crate::api::proposal_kept_from(who, &found) {
+        return Err(failed("not_allowed", crate::api::kept_from(who, &known)));
+    }
     crate::api::in_full(api, &found).map_err(|e| failed("failed", format!("{e:#}")))
 }
 

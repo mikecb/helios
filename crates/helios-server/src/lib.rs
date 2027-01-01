@@ -23,6 +23,7 @@ pub mod patterns;
 pub mod people;
 mod process;
 pub mod proposals;
+pub mod queries;
 pub mod rederive;
 pub mod replay;
 pub mod rings;
@@ -275,6 +276,13 @@ pub async fn start(config: Config) -> Result<Running> {
         .ensure_edges(&helios_graph::fields())
         .await
         .context("the table of edges")?;
+    // What is asked is kept where there is somebody to have asked it.
+    if !people.is_empty() {
+        store
+            .ensure_queries(&queries::fields())
+            .await
+            .context("the table of what was asked")?;
+    }
     store
         .ensure_bindings(&helios_graph::bindings::fields())
         .await
