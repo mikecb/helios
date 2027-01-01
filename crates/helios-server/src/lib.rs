@@ -60,6 +60,12 @@ pub struct Config {
     /// The database the catalog is kept in, as a `postgres://` URL
     /// (DESIGN 8.5). `None`: a file of SQLite in the data directory.
     pub catalog: Option<String>,
+    /// Where the tables' files are kept, as `s3://bucket/prefix` (DESIGN
+    /// 8.1). `None`: in the data directory.
+    pub files: Option<String>,
+    /// The name of a Helios that wrote this store and is gone for good,
+    /// whose place this one takes.
+    pub take_over: Option<String>,
     /// A directory of packs: the mappings that make events of records. Each
     /// dataset one of them maps has a table of its own. They are compiled
     /// and run in this process, so what is put here is what whoever runs
@@ -161,6 +167,8 @@ impl Config {
         Self {
             data_dir: data_dir.into(),
             catalog: None,
+            files: None,
+            take_over: None,
             packs: None,
             trier: None,
             trial_timeout: Duration::from_secs(60),
@@ -248,13 +256,20 @@ pub async fn start(config: Config) -> Result<Running> {
             &config.data_dir,
             &helios_store::Kept {
                 catalog: config.catalog.clone(),
+                files: config.files.clone(),
+                take_over: config.take_over.clone(),
             },
             Some(&held),
         )
         .await
         .context("opening the store")?,
     );
-    tracing::info!(catalog = store.catalog(), "the catalog");
+    tracing::info!(
+        node = store.node(),
+        catalog = store.catalog(),
+        files = store.files().unwrap_or("the data directory"),
+        "the store"
+    );
     let stats = ServerStats::default();
     for back in store.stepped_back() {
         stats.stepped_back.fetch_add(1, Ordering::Relaxed);

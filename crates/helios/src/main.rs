@@ -86,6 +86,22 @@ struct Serve {
     /// password in it is not in the list of what is running.
     #[arg(long, env = "HELIOS_CATALOG", hide_env_values = true)]
     catalog: Option<String>,
+    /// Where the tables' files are kept: a bucket in S3, or in anything
+    /// that speaks as S3 does, and a prefix in it, as `s3://bucket/prefix`.
+    /// What lets Helios in is read from the environment, as every S3
+    /// client reads it (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
+    /// AWS_REGION, AWS_ENDPOINT_URL), or is what the machine was given.
+    /// Without this the files are in the data directory. The log and
+    /// everything else Helios keeps stay there.
+    #[arg(long, env = "HELIOS_FILES")]
+    files: Option<String>,
+    /// Take the place of a Helios that wrote this store and is gone for
+    /// good, by the name it had. A store has one writer, and the catalog
+    /// says which; another is refused, and told this name. What the one
+    /// that is gone had acknowledged and not yet written to the tables
+    /// went with its log.
+    #[arg(long)]
+    take_over: Option<String>,
     /// A directory of packs. Each dataset one of them has a mapping for is
     /// kept as OCSF events in a table of its own. Their mappings run inside
     /// Helios, so put here only packs you have read: `helios pack test`
@@ -259,6 +275,8 @@ fn main() -> Result<()> {
 async fn serve(args: Serve) -> Result<()> {
     let mut config = Config::new(args.data_dir);
     config.catalog = args.catalog;
+    config.files = args.files;
+    config.take_over = args.take_over;
     config.packs = args.packs;
     // A proposed pack is tried by this program, as a process of its own.
     config.trier = std::env::current_exe().ok();

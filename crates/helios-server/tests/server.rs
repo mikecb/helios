@@ -58,9 +58,60 @@ fn catalog(dir: &Path) -> Option<String> {
     Some(format!("{server}/{name}"))
 }
 
+/// With `HELIOS_TEST_FILES` set to a bucket these tests may fill, as
+/// `s3://bucket`, each server keeps its tables' files there, under a
+/// prefix named for its data directory, reached as the environment says.
+fn files(dir: &Path) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    let bucket = std::env::var("HELIOS_TEST_FILES")
+        .ok()
+        .filter(|bucket| !bucket.is_empty())?;
+    std::fs::create_dir_all(dir).unwrap();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    dir.canonicalize().unwrap().hash(&mut hasher);
+    Some(format!(
+        "{}/helios_test_{:016x}",
+        bucket.trim_end_matches('/'),
+        hasher.finish()
+    ))
+}
+
+/// How many objects there are under a place in that bucket.
+fn objects_under(at: &str) -> u32 {
+    use futures::TryStreamExt;
+    use object_store::ObjectStore;
+    let url = reqwest::Url::parse(at).unwrap();
+    let client = object_store::aws::AmazonS3Builder::from_env()
+        .with_url(format!("s3://{}", url.host_str().unwrap()))
+        .build()
+        .unwrap();
+    let under = object_store::path::Path::parse(url.path().trim_start_matches('/')).unwrap();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let all: Vec<_> = client.list(Some(&under)).try_collect().await.unwrap();
+                all.len() as u32
+            })
+    })
+    .join()
+    .unwrap()
+}
+
+/// Whether the tables' files are on this disk, where a test can get at
+/// them as a power cut or a full disk would.
+fn on_disk() -> bool {
+    std::env::var("HELIOS_TEST_FILES")
+        .ok()
+        .is_none_or(|bucket| bucket.is_empty())
+}
+
 fn config(dir: &Path) -> Config {
     let mut config = Config::new(dir);
     config.catalog = catalog(dir);
+    config.files = files(dir);
     config.http = "127.0.0.1:0".parse().unwrap();
     config.ingest.linger = Duration::from_millis(5);
     // Flushes happen only when a test asks for one.
@@ -859,6 +910,10 @@ async fn a_crash_with_rows_for_two_tables_loses_nothing_and_duplicates_nothing()
 
 #[tokio::test]
 async fn a_pack_waits_while_the_log_cannot_be_emptied_and_records_are_still_taken() {
+    // Of files on a disk, and of nothing else: see `on_disk`.
+    if !on_disk() {
+        return;
+    }
     // A store with no packs, a record in the log, and a table of records
     // that cannot be written to.
     let dir = tempfile::tempdir().unwrap();
@@ -915,6 +970,10 @@ async fn a_pack_waits_while_the_log_cannot_be_emptied_and_records_are_still_take
 
 #[tokio::test]
 async fn a_flush_that_fails_for_one_table_keeps_the_log_and_duplicates_nothing() {
+    // Of files on a disk, and of nothing else: see `on_disk`.
+    if !on_disk() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let server = start(with_packs(dir.path())).await.unwrap();
     let client = Client::new(&server);
@@ -1520,6 +1579,9 @@ async fn small_files_are_merged_while_helios_runs_and_nothing_queried_changes() 
     let before = (seen().await, counted().await);
     assert_eq!(before.0.len() as u32, FLUSHES);
     let files = |table: &str| {
+        if let Some(at) = files(dir.path()) {
+            return objects_under(&format!("{at}/helios/{table}/data"));
+        }
         let data = dir.path().join(format!("warehouse/helios/{table}/data"));
         let mut found = Vec::new();
         let mut dirs = vec![data];
@@ -1602,6 +1664,10 @@ fn newest_metadata(dir: &Path) -> std::path::PathBuf {
 
 #[tokio::test]
 async fn a_power_cut_between_a_commit_and_its_sync_loses_nothing_and_duplicates_nothing() {
+    // Of files on a disk, and of nothing else: see `on_disk`.
+    if !on_disk() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let kept = tempfile::tempdir().unwrap();
     let server = start(with_packs(dir.path())).await.unwrap();
@@ -2325,6 +2391,10 @@ async fn a_detection_that_is_on_makes_signals_of_events_as_they_arrive() {
 
 #[tokio::test]
 async fn a_crash_loses_no_signal_and_makes_none_twice() {
+    // Of files on a disk, and of nothing else: see `on_disk`.
+    if !on_disk() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let server = start(with_packs(dir.path())).await.unwrap();
     let client = Client::new(&server);

@@ -12,7 +12,7 @@ use arrow::datatypes::{DataType, Fields, Schema as ArrowSchema, SchemaRef};
 use iceberg::arrow::{
     RecordBatchPartitionSplitter, arrow_schema_to_schema_auto_assign_ids, schema_to_arrow_schema,
 };
-use iceberg::io::LocalFsStorageFactory;
+use iceberg::io::{LocalFsStorageFactory, StorageFactory};
 use iceberg::spec::{
     DataFile, DataFileFormat, NestedField, PrimitiveType, Schema, Transform, Type,
     UnboundPartitionSpec,
@@ -35,8 +35,9 @@ use iceberg_catalog_sql::{
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
 
+use crate::files::{Objects, Remote};
 use crate::recover::{self, Damaged, SteppedBack};
-use crate::{RECORDS, WAL_SEQ_PROPERTY};
+use crate::{Kept, RECORDS, WAL_SEQ_PROPERTY};
 
 const NAMESPACE: &str = "helios";
 /// The catalog's own name, under which its rows are kept.
@@ -139,18 +140,38 @@ pub struct Opened {
     /// The catalog's database, and the name its rows are kept under.
     pub db: String,
     pub catalog_name: &'static str,
+    /// The object storage the tables' files are in, where they are not on
+    /// this node's disk.
+    pub remote: Option<Remote>,
     pub tables: Vec<Table>,
     pub stepped_back: Vec<SteppedBack>,
     pub damaged: Vec<Damaged>,
 }
 
 /// Opens the catalog and loads every table in it, making the table of records
-/// on first use. The catalog is the database `catalog` names, or SQLite in
-/// `dir`.
-pub async fn open(dir: &Path, catalog: Option<&str>, log: Option<&[u64]>) -> Result<Opened> {
-    let warehouse = dir.join("warehouse");
-    std::fs::create_dir_all(&warehouse)?;
-    let db = match catalog {
+/// on first use. The catalog is the database `kept` names, or SQLite in
+/// `dir`; the files are in the object storage it names, or under `dir`.
+pub async fn open(dir: &Path, node: &str, kept: &Kept, log: Option<&[u64]>) -> Result<Opened> {
+    let remote = match &kept.files {
+        Some(at) => {
+            let remote = Remote::open(at)?;
+            remote.reachable().await?;
+            Some(remote)
+        }
+        None => None,
+    };
+    let (warehouse, storage): (String, Arc<dyn StorageFactory>) = match &remote {
+        Some(remote) => (remote.at.clone(), Arc::new(Objects::new(remote.clone()))),
+        None => {
+            let warehouse = dir.join("warehouse");
+            std::fs::create_dir_all(&warehouse)?;
+            (
+                warehouse.display().to_string(),
+                Arc::new(LocalFsStorageFactory),
+            )
+        }
+    };
+    let db = match kept.catalog.as_deref() {
         Some(url) => {
             known(url)?;
             // Asked once before the catalog is: it keeps trying for half a
@@ -162,26 +183,32 @@ pub async fn open(dir: &Path, catalog: Option<&str>, log: Option<&[u64]>) -> Res
     };
     let props = HashMap::from([
         (SQL_CATALOG_PROP_URI.to_string(), db.clone()),
-        (
-            SQL_CATALOG_PROP_WAREHOUSE.to_string(),
-            warehouse.display().to_string(),
-        ),
+        (SQL_CATALOG_PROP_WAREHOUSE.to_string(), warehouse.clone()),
         (
             SQL_CATALOG_PROP_BIND_STYLE.to_string(),
             SqlBindStyle::DollarNumeric.to_string(),
         ),
     ]);
     let catalog = SqlCatalogBuilder::default()
-        .with_storage_factory(Arc::new(LocalFsStorageFactory))
+        .with_storage_factory(storage)
         .load(CATALOG, props)
         .await
         .with_context(|| format!("opening the catalog {}", without_secrets(&db)))?;
-    recover::is_this_store(&db, CATALOG, &warehouse).await?;
+    recover::is_this_store(&db, CATALOG, &warehouse, remote.is_some()).await?;
 
     let namespace = namespace();
     if !catalog.namespace_exists(&namespace).await? {
         catalog.create_namespace(&namespace, HashMap::new()).await?;
     }
+    recover::claim(
+        &db,
+        CATALOG,
+        NAMESPACE,
+        node,
+        kept.take_over.as_deref(),
+        log.is_some_and(|held| !held.is_empty()),
+    )
+    .await?;
     let ident = TableIdent::new(namespace.clone(), RECORDS.to_string());
     if !catalog.table_exists(&ident).await? {
         // A store made before events had tables of their own kept records in
@@ -212,9 +239,22 @@ pub async fn open(dir: &Path, catalog: Option<&str>, log: Option<&[u64]>) -> Res
         catalog: Arc::new(catalog),
         db: db.clone(),
         catalog_name: CATALOG,
+        remote,
     };
     for ident in opened.catalog.list_tables(&namespace).await? {
-        let loaded = recover::load(opened.catalog.as_ref(), CATALOG, &db, &ident, log)
+        let loading = async {
+            if opened.remote.is_none() {
+                return recover::load(opened.catalog.as_ref(), CATALOG, &db, &ident, log).await;
+            }
+            // What object storage has answered for, it keeps: there is no
+            // commit there that did not reach the disk.
+            Ok(recover::Loaded {
+                table: opened.catalog.load_table(&ident).await?,
+                stepped_back: None,
+                damaged: None,
+            })
+        };
+        let loaded = loading
             .await
             .with_context(|| format!("loading the table {}", ident.name()))?;
         opened.tables.push(loaded.table);

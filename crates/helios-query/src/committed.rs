@@ -30,7 +30,9 @@ use datafusion::logical_expr::{Expr, TableProviderFilterPushDown, TableType};
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::empty::EmptyExec;
 use futures::{StreamExt, TryStreamExt};
-use helios_store::index::{Needle, Skipped, indexed, may_hold};
+use helios_store::index::{
+    Needle, Skipped, in_object_storage, indexed, io_of, may_hold, may_hold_object,
+};
 use iceberg::scan::FileScanTask;
 use iceberg::table::Table;
 use iceberg_datafusion::physical_plan::convert_filters_to_predicate;
@@ -166,7 +168,31 @@ impl TableProvider for Committed {
         let mut needles = needles(filters);
         needles.retain(|needle| indexed.contains(&needle.column));
         if !needles.is_empty() && !files.is_empty() {
-            files = could_hold(files, needles, self.skipped.clone()).await?;
+            files = if in_object_storage(&self.table) {
+                // Each is a few requests and no work: many are asked at once.
+                let io = io_of(&self.table);
+                let asked = futures::stream::iter(files)
+                    .map(|file| {
+                        let (io, needles, skipped) = (io.clone(), &needles, &self.skipped);
+                        async move {
+                            may_hold_object(
+                                &io,
+                                file.data_file_path(),
+                                file.file_size_in_bytes(),
+                                needles,
+                                skipped,
+                            )
+                            .await
+                            .then_some(file)
+                        }
+                    })
+                    .buffered(32)
+                    .collect::<Vec<_>>()
+                    .await;
+                asked.into_iter().flatten().collect()
+            } else {
+                could_hold(files, needles, self.skipped.clone()).await?
+            };
         }
         // And where one says its record must hold a word, the file's filter
         // of words is.

@@ -16,6 +16,7 @@
 
 mod batch;
 mod compact;
+mod files;
 pub mod index;
 mod manifests;
 mod recover;
@@ -86,6 +87,41 @@ pub struct Kept {
     /// The catalog's database, as a `postgres://` URL. Nothing, and it is
     /// a file of SQLite in the data directory.
     pub catalog: Option<String>,
+    /// Where the tables' files are, as `s3://bucket/prefix`. Nothing, and
+    /// they are in the data directory.
+    pub files: Option<String>,
+    /// The name of a Helios that wrote this store and is gone for good,
+    /// whose place this one takes. A store has one writer, which the
+    /// catalog names; see [`Store::node`].
+    pub take_over: Option<String>,
+}
+
+/// The name of the Helios whose data directory this is, made on first use.
+///
+/// The log in this directory is numbered from one, and the tables say how
+/// much of it they hold. The name is what ties the two: a Helios with
+/// another directory, and so another log, is another Helios.
+fn node_of(dir: &Path) -> Result<String> {
+    let path = dir.join("node");
+    match std::fs::read_to_string(&path) {
+        Ok(name) if !name.trim().is_empty() => return Ok(name.trim().to_string()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+    let name = uuid::Uuid::now_v7().to_string();
+    // Whole or not at all, and on the disk before the catalog is told.
+    let new = dir.join("node.new");
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&new)?;
+        file.write_all(name.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&new, &path)?;
+        std::fs::File::open(dir)?.sync_all()
+    };
+    write().with_context(|| format!("writing {}", path.display()))?;
+    Ok(name)
 }
 
 pub struct Store {
@@ -94,6 +130,11 @@ pub struct Store {
     /// commits Helios writes itself.
     db: String,
     catalog_name: &'static str,
+    /// What this Helios is called, in the catalog and to whoever runs it.
+    node: String,
+    /// The object storage the tables' files are in, where they are not on
+    /// this node's disk.
+    remote: Option<files::Remote>,
     /// One piece of upkeep at a time: tidying or compaction.
     maintaining: tokio::sync::Mutex<()>,
     state: RwLock<State>,
@@ -125,7 +166,9 @@ struct Held {
     /// The table as of the last commit this process made or loaded.
     table: Table,
     schema: SchemaRef,
-    dir: PathBuf,
+    /// The table's directory, where it has one: its files are synced there
+    /// after each commit. Object storage has nothing to sync.
+    dir: Option<PathBuf>,
     /// Batches appended since the last flush began.
     active: Buffer,
     /// Batches a flush is writing now, or failed to write and will retry.
@@ -136,7 +179,8 @@ impl Held {
     fn new(table: Table) -> Result<Self> {
         Ok(Self {
             schema: table::arrow_schema(&table)?,
-            dir: table::local_path(table.metadata().location()),
+            dir: (!files::is_remote(table.metadata().location()))
+                .then(|| table::local_path(table.metadata().location())),
             table,
             active: Buffer::default(),
             frozen: Buffer::default(),
@@ -241,6 +285,7 @@ impl Store {
     async fn open_with(dir: &Path, kept: &Kept, log: Option<&[u64]>) -> Result<Self> {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let dir = dir.canonicalize()?;
+        let node = node_of(&dir)?;
         let table::Opened {
             catalog,
             db,
@@ -248,7 +293,8 @@ impl Store {
             tables: loaded,
             stepped_back,
             damaged,
-        } = table::open(&dir, kept.catalog.as_deref(), log).await?;
+            remote,
+        } = table::open(&dir, &node, kept, log).await?;
         let mut tables = BTreeMap::new();
         for table in loaded {
             tables.insert(table.identifier().name().to_string(), Held::new(table)?);
@@ -257,6 +303,8 @@ impl Store {
             catalog,
             db,
             catalog_name,
+            node,
+            remote,
             maintaining: tokio::sync::Mutex::new(()),
             skipped: Arc::default(),
             state: RwLock::new(State {
@@ -273,6 +321,26 @@ impl Store {
     /// The catalog's database, said without what lets one into it.
     pub fn catalog(&self) -> String {
         table::without_secrets(&self.db)
+    }
+
+    /// What this Helios is called: a name made when its data directory
+    /// was, and kept there. The catalog names the one Helios that writes
+    /// a store by it.
+    pub fn node(&self) -> &str {
+        &self.node
+    }
+
+    /// Where the tables' files are, where that is not this node's disk.
+    pub fn files(&self) -> Option<&str> {
+        self.remote.as_ref().map(|remote| remote.at.as_str())
+    }
+
+    /// The object storage the tables' files are in, for whoever reads them:
+    /// the bucket, and a client of it.
+    pub fn object_store(&self) -> Option<(url::Url, Arc<dyn object_store::ObjectStore>)> {
+        self.remote
+            .as_ref()
+            .map(|remote| (remote.bucket.clone(), remote.client.clone()))
     }
 
     /// The count of files searches have asked the filters of, and of those
@@ -617,6 +685,10 @@ impl Store {
         // the page cache. Sync them before anyone is told the log can go. If
         // that fails the rows are no longer buffered to be written again, so
         // the files are kept on a list and the next flush syncs them first.
+        let Some(dir) = dir else {
+            // In object storage a write that was answered is kept.
+            return Ok((rows, count, bytes));
+        };
         let (sync_dir, sync_files) = (dir.clone(), data_paths.clone());
         let synced =
             tokio::task::spawn_blocking(move || table::sync_commit(&sync_dir, &sync_files)).await?;
@@ -702,25 +774,38 @@ impl Store {
         let (referred, earlier) = {
             let mut manifests = self.manifests.lock().await;
             let (referred, manifest_paths) = tidy::referred(&table, &mut manifests).await?;
-            manifests.keep_only(&dir, &manifest_paths);
-            let earlier: HashSet<PathBuf> = table
+            manifests.keep_only(table.metadata().location(), &manifest_paths);
+            let earlier: HashSet<String> = table
                 .metadata()
                 .metadata_log()
                 .iter()
-                .map(|log| table::local_path(&log.metadata_file))
+                .map(|log| log.metadata_file.clone())
                 .collect();
             (referred, earlier)
         };
         let before = now
             .checked_sub(retention.unreferenced)
             .unwrap_or(UNIX_EPOCH);
-        let (files, bytes) = tokio::task::spawn_blocking(move || {
-            // The metadata that says what is kept must be on the disk before
-            // what it no longer names is taken off it.
-            table::sync_commit(&dir, &[]).context("syncing the table's metadata")?;
-            tidy::remove_unreferred(&dir, &referred, &earlier, before)
-        })
-        .await??;
+        let (files, bytes) = match (dir, &self.remote) {
+            (Some(dir), _) => {
+                let local = |names: HashSet<String>| -> HashSet<PathBuf> {
+                    names.iter().map(|name| table::local_path(name)).collect()
+                };
+                let (referred, earlier) = (local(referred), local(earlier));
+                tokio::task::spawn_blocking(move || {
+                    // The metadata that says what is kept must be on the disk
+                    // before what it no longer names is taken off it.
+                    table::sync_commit(&dir, &[]).context("syncing the table's metadata")?;
+                    tidy::remove_unreferred(&dir, &referred, &earlier, before)
+                })
+                .await??
+            }
+            (None, Some(remote)) => {
+                let at = table.metadata().location();
+                tidy::remove_unreferred_objects(remote, at, &referred, &earlier, before).await?
+            }
+            (None, None) => bail!("the table is in object storage and the store has no client"),
+        };
         tidied.files = files;
         tidied.bytes = bytes;
         Ok(tidied)
@@ -819,7 +904,7 @@ impl Store {
                     files: outputs,
                     beside,
                 };
-                compact::replace(&row, &current, &dir, &inputs, new, &mut manifests)
+                compact::replace(&row, &current, dir.as_deref(), &inputs, new, &mut manifests)
                     .await
                     .with_context(|| format!("replacing the files of hour {hour}"))
             };
@@ -843,7 +928,7 @@ struct Work {
     name: String,
     table: Table,
     schema: SchemaRef,
-    dir: PathBuf,
+    dir: Option<PathBuf>,
     batches: Vec<RecordBatch>,
 }
 
@@ -880,7 +965,10 @@ mod tests {
 
         // As if the sync after that commit had failed: one of its files is
         // still to be synced, and cannot be.
-        let table_dir = store.state.read().unwrap().tables[RECORDS].dir.clone();
+        let table_dir = store.state.read().unwrap().tables[RECORDS]
+            .dir
+            .clone()
+            .expect("a store in a directory has its tables there");
         let file = table_dir.join("data").join("not-there-yet.parquet");
         store
             .state

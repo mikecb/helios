@@ -36,6 +36,7 @@ tracing.workspace = true
 [dev-dependencies]
 anthropic = { workspace = true, features = ["test-util"] }
 flate2.workspace = true
+object_store.workspace = true
 opentelemetry-proto.workspace = true
 prost.workspace = true
 tempfile.workspace = true
