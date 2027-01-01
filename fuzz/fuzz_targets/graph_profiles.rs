@@ -13,8 +13,8 @@ use helios_graph::profile::{How, all, profile_of, resembles_of};
 use helios_graph::{Entity, Graph, Kind, Outcome, Predicate, Row, Window};
 use libfuzzer_sys::fuzz_target;
 
-const MINUTE: i64 = 60_000_000;
-const HOUR: i64 = 60 * MINUTE;
+const SECOND: i64 = 1_000_000;
+const HOUR: i64 = 3600 * SECOND;
 const DAY: i64 = 24 * HOUR;
 const BEGAN: i64 = 20_000 * DAY;
 const ACCOUNTS: u8 = 14;
@@ -69,14 +69,18 @@ fuzz_target!(|input: Input| {
     let mut add = |graph: &mut Graph, at: usize, did: &Did| {
         let subject = account(did.account);
         let (day, hour) = ((did.day % 30) as i64, (did.hour % 24) as i64);
-        let time = BEGAN + day * DAY + hour * HOUR + (at as i64 % 60) * MINUTE;
+        // A second of its own for each, within its hour. Two rows of one
+        // edge at one time are one stretch told of twice, which the graph
+        // counts once: so that no two here are that, none share a time.
+        assert!(at < 3600);
+        let time = BEGAN + day * DAY + hour * HOUR + at as i64 * SECOND;
         let outcome = Outcome::ALL[did.how as usize % Outcome::ALL.len()];
         let predicate = Predicate::ALL[did.what as usize % 3];
         let object = Entity::new(Kind::Host, &format!("h{}", did.what % 4)).unwrap();
         let count = did.count as u64 % 9 + 1;
         assert!(graph.add(&Row {
             time,
-            within: MINUTE,
+            within: SECOND,
             subject: subject.clone(),
             predicate,
             object: object.clone(),
