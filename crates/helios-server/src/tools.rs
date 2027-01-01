@@ -342,7 +342,8 @@ pub fn tools() -> Vec<Tool> {
                     "outcome": {"type": "string",
                         "enum": ["succeeded", "failed", "denied", "unknown"]},
                     "predicate": {"type": "string", "enum": ["authenticated_to",
-                        "connected_to", "spawned", "assumed", "read", "wrote", "resolved"]},
+                        "connected_to", "spawned", "assumed", "read", "wrote", "resolved",
+                        "used"]},
                     "from": {"type": "string", "description": "A date or an ISO time"},
                     "to": {"type": "string", "description": "A date or an ISO time; before it"},
                     "limit": {"type": "integer", "description": "At most 1000; 100 unless given"},
@@ -400,7 +401,7 @@ pub fn tools() -> Vec<Tool> {
                         commas between. `succeeded,unknown` leaves out what was refused"},
                     "predicate": {"type": "string", "description": "Only these things \
                         done, with commas between: authenticated_to, connected_to, \
-                        spawned, assumed, read, wrote, resolved"},
+                        spawned, assumed, read, wrote, resolved, used"},
                     "depth": {"type": "integer", "description": "How many steps, at most 8; \
                         4 unless given"},
                     "limit": {"type": "integer", "description": "At most 1000; 100 unless given"},
@@ -538,6 +539,22 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "graph_shares",
+            description: "What an entity shares that entities rarely share, and with                 whom. An entity carries the things it `used` and it worked: the address                 an account came from, a key it presented. Two that carry the same thing                 share it, unless more than `bound` carry it (an office's address joins                 everyone behind it and means nothing). Each of `shares` is another                 entity, the things the two share (`through`, with how many carry each                 and since when both did), and a `weight`: a thing only the two carry                 weighs 1, one that five carry 0.25. `carries` is how many things the                 entity used in the time asked about and `too_common` how many of those                 join nobody. A share accuses nobody: a household shares an address and                 one person has two accounts. It is something to weigh with the rest.",
+            input: object(
+                json!({
+                    "entity": {"type": "string", "description": "As kind:name"},
+                    "from": {"type": "string",
+                        "description": "Ninety days before `to`, where left out"},
+                    "to": {"type": "string"},
+                    "bound": {"type": "integer",
+                        "description": "The most that may carry a thing for it to join                         any of them: 5 unless given, 50 at most"},
+                    "limit": {"type": "integer"},
+                }),
+                &["entity"],
+            ),
+        },
+        Tool {
             name: "assess_case",
             description: "Leaves an assessment with an open case, for the person who will \
                 dispose of it: what happened, what is usual for the entities in it, what \
@@ -652,6 +669,7 @@ pub(crate) async fn call_as(
         "assess_case" => assess_case(api, by, arguments).await,
         "refer_case" => refer_case(api, by, arguments).await,
         "graph_reach" => graph_reach(api, arguments).await,
+        "graph_shares" => graph_shares(api, arguments),
         "list_proposals" => list_proposals(api, arguments),
         "get_proposal" => get_proposal(api, arguments),
         _ => unreachable!("every tool listed is run here"),
@@ -1002,6 +1020,19 @@ async fn graph_reach(api: &Api, arguments: &Arguments) -> Result<Value, Failed> 
         found["case"] = case.into();
     }
     Ok(found)
+}
+
+fn graph_shares(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+    use helios_graph::shares::MOST_BOUND;
+    let asked = crate::graph::Sharing {
+        entity: text(arguments, "entity")?,
+        from: text(arguments, "from")?,
+        to: text(arguments, "to")?,
+        bound: maybe_number(arguments, "bound", MOST_BOUND as u64)?,
+        limit: maybe_number(arguments, "limit", crate::graph::MOST_NEIGHBOURS as u64)?,
+    };
+    crate::graph::shares(&api.core.graph, &asked, helios_types::now_micros())
+        .map_err(|why| failed("invalid_arguments", why))
 }
 
 fn graph_meant(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {

@@ -30,6 +30,44 @@ const HOUR: i64 = 3_600_000_000;
 /// question about what is within reach does not say.
 const REACH_BACK: i64 = 90 * 24 * HOUR;
 
+/// How far back what was used counts as carried, where a question about
+/// what is shared does not say.
+const SHARE_BACK: i64 = 90 * 24 * HOUR;
+
+/// A question about what an entity shares, as it was asked.
+#[derive(Default)]
+pub struct Sharing<'a> {
+    pub entity: Option<&'a str>,
+    pub from: Option<&'a str>,
+    pub to: Option<&'a str>,
+    pub bound: Option<usize>,
+    pub limit: Option<usize>,
+}
+
+/// What an entity shares that entities rarely share, and with whom
+/// (DESIGN 7.1, 7.4): from the things it used, such as the address it
+/// came from, those that few others used too.
+pub fn shares(edges: &Edges, asked: &Sharing<'_>, now: i64) -> Result<Value, String> {
+    use helios_graph::shares::{Ask, MOST_BOUND, USUAL_BOUND, shares_of};
+    let entity = Entity::parse(asked.entity.ok_or("entity: which, as user:deploy")?)?;
+    let mut window = window(asked.from, asked.to)?;
+    if window.from.is_none() {
+        window.from = Some(window.to.unwrap_or(now) - SHARE_BACK);
+    }
+    let bound = match asked.bound {
+        None => USUAL_BOUND,
+        Some(bound) if (2..=MOST_BOUND).contains(&bound) => bound,
+        Some(_) => return Err(format!("bound is from 2 to {MOST_BOUND}")),
+    };
+    let limit = match asked.limit {
+        None => USUAL_NEIGHBOURS,
+        Some(limit) if (1..=MOST_NEIGHBOURS).contains(&limit) => limit,
+        Some(_) => return Err(format!("limit is from 1 to {MOST_NEIGHBOURS}")),
+    };
+    let found = edges.with(|graph| shares_of(graph, &entity, Ask { window, bound }, limit));
+    serde_json::to_value(found).map_err(|e| e.to_string())
+}
+
 /// A question about what is within reach, as it was asked.
 #[derive(Default)]
 pub struct Reaching<'a> {

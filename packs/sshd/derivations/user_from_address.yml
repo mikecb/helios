@@ -1,0 +1,27 @@
+title: An account was logged in to from an address over SSH, or tried
+description: >
+  Every login sshd reports is also an edge from the account named to the
+  address it came from: the account acted by means of that address. It
+  is what lets Helios say that two accounts come from one place that few
+  others do (DESIGN 7.1). Where DHCP has said which machine held the
+  address, the edge is to that machine and not to the address, which is
+  lent. Only a login that worked makes anything shared: an address that
+  tries a name and is refused has not been used by that account.
+kind: interaction
+reads: sshd
+where:
+  login:
+    class_uid: 3002
+    activity_id: 1
+  condition: login
+subject:
+  kind: user
+  is: user.name
+predicate: used
+object:
+  kind: address
+  is: src_endpoint.ip
+outcome:
+  of: status_id
+  succeeded: [1]
+  failed: [2]

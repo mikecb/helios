@@ -637,3 +637,94 @@ async fn a_login_from_somewhere_new_to_a_host_few_log_in_to_is_a_signal() {
     assert_eq!(found_by_the_baselines(&server).await.len(), 1);
     server.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accounts_that_come_from_one_address_few_do_share_it() {
+    let data = tempfile::tempdir().unwrap();
+    let packs = tempfile::tempdir().unwrap();
+    packs_with_sshd(packs.path());
+    let path = packs.path().join("sshd/derivations/user_from_address.yml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("predicate: used"));
+    std::fs::write(&path, format!("{text}within: 1s\nwait: 2s\n")).unwrap();
+    let server = start(config(data.path(), packs.path())).await.unwrap();
+
+    for line in [
+        "Accepted publickey for deploy from 10.0.0.5 port 51000 ssh2",
+        "Accepted password for ann from 10.0.0.5 port 51001 ssh2",
+        // Refused: root has not used the address.
+        "Failed password for root from 10.0.0.5 port 51002 ssh2",
+        "Accepted password for bob from 10.0.0.9 port 51003 ssh2",
+    ] {
+        send(&server, line).await;
+    }
+    let started = std::time::Instant::now();
+    let shares = loop {
+        let (status, found) = get(&server, "/v1/graph/shares?entity=user:deploy").await;
+        assert_eq!(status, 200);
+        if found["shares"]
+            .as_array()
+            .is_some_and(|all| !all.is_empty())
+        {
+            break found;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "nothing was shared: {found}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(shares["known"], true);
+    assert_eq!(shares["carries"], 1);
+    assert_eq!(shares["too_common"], 0);
+    assert_eq!(shares["bound"], 5);
+    assert_eq!(shares["shares"].as_array().unwrap().len(), 1, "{shares}");
+    let with = &shares["shares"][0];
+    assert_eq!(with["with"], "user:ann");
+    assert_eq!(with["weight"], 1.0);
+    assert_eq!(with["through"][0]["observable"], "address:10.0.0.5");
+    assert_eq!(with["through"][0]["carriers"], 2);
+    assert!(shares["from"].is_string());
+    // It is the same from the other end, and the two others share nothing.
+    let (_, ann) = get(&server, "/v1/graph/shares?entity=user:ann").await;
+    assert_eq!(ann["shares"][0]["with"], "user:deploy");
+    for alone in ["user:root", "user:bob"] {
+        let (_, found) = get(&server, &format!("/v1/graph/shares?entity={alone}")).await;
+        assert_eq!(found["known"], true, "{found}");
+        assert_eq!(found["shares"].as_array().unwrap().len(), 0, "{found}");
+    }
+    let (_, root) = get(&server, "/v1/graph/shares?entity=user:root").await;
+    assert_eq!(root["carries"], 0);
+    // What is wrong with a question is said.
+    let (status, wrong) = get(&server, "/v1/graph/shares?entity=user:ann&bound=1").await;
+    assert_eq!(status, 400);
+    assert_eq!(wrong["error"], "bound is from 2 to 50");
+    let (status, _) = get(&server, "/v1/graph/shares").await;
+    assert_eq!(status, 400);
+
+    // How an account came is not what it did to anything: it is in the
+    // graph, and not in what Nomos is told accounts used.
+    let flushed = reqwest::Client::new()
+        .post(format!("http://{}/v1/flush", server.http))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(flushed.status(), 200);
+    let response = reqwest::get(format!("http://{}/feeds/v1/usage/snapshot", server.http))
+        .await
+        .unwrap();
+    let published = response.text().await.unwrap();
+    let lines: Vec<Value> = published
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|line: &Value| line["trailer"] != true)
+        .collect();
+    assert!(!lines.is_empty(), "{published}");
+    assert!(
+        lines
+            .iter()
+            .all(|line| line["record"]["did"] == "authenticated_to"),
+        "{published}"
+    );
+    server.shutdown().await.unwrap();
+}

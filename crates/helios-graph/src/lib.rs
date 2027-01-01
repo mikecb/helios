@@ -14,6 +14,7 @@ pub mod estate;
 mod graph;
 pub mod pattern;
 pub mod reach;
+pub mod shares;
 mod table;
 pub mod walk;
 
@@ -101,10 +102,14 @@ pub enum Predicate {
     Read,
     Wrote,
     Resolved,
+    /// The subject acted by means of the object: the address an account
+    /// came from, the key it presented, the device it was on. What two
+    /// entities both used, and few others do, they share (DESIGN 7.1).
+    Used,
 }
 
 impl Predicate {
-    pub const ALL: [Predicate; 7] = [
+    pub const ALL: [Predicate; 8] = [
         Predicate::AuthenticatedTo,
         Predicate::ConnectedTo,
         Predicate::Spawned,
@@ -112,6 +117,7 @@ impl Predicate {
         Predicate::Read,
         Predicate::Wrote,
         Predicate::Resolved,
+        Predicate::Used,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -123,6 +129,7 @@ impl Predicate {
             Predicate::Read => "read",
             Predicate::Wrote => "wrote",
             Predicate::Resolved => "resolved",
+            Predicate::Used => "used",
         }
     }
 

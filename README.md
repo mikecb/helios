@@ -252,6 +252,7 @@ the same token as the rest:
 | `propose_detection` | Proposes a rule with its cases, and gives what trying and replaying it found |
 | `graph_neighbours`, `graph_between`, `graph_meant` | What an entity did and had done to it, whether one did something to another before, and what a name meant at a time |
 | `graph_walk`, `graph_path` | What followed from an entity or how something came about, each step later than the last, and whether one entity could have reached another that way |
+| `graph_shares` | What an entity shares that few share, such as an address only two accounts come from, and with whom |
 | `graph_reach` | Where a case or any entities could go next: what they could get to by what they have done before, by who is left on a host, and by what Nomos says rests on or is connected to a thing, and how near that is to a critical system |
 | `list_cases`, `get_case` | The cases there are and what a person said each was; one case with its alerts, what has been said of it, and the signals on its entities with the events they fired on |
 | `assess_case` | Leaves with an open case what a reader made of it: what happened, what is usual, and what it proposes the case was. The case stays open |
@@ -998,8 +999,9 @@ What to know about it:
 A pack's interactions say of an event who did what to what, and how it went
 ([packs/README.md](packs/README.md#interactions); DESIGN 7). Each is an edge
 between two entities, counted by the minute and kept as a row of the table
-`edges`. The `sshd` pack has two: the address a login came from, and the
-account it named, each to the host, with whether it worked.
+`edges`. The `sshd` pack has three: the address a login came from, and the
+account it named, each to the host, with whether it worked; and the account
+to the address it came from, which it `used`.
 
 A pack's bindings say what a name meant, and from when
 ([packs/README.md](packs/README.md#bindings); DESIGN 5.3). The `dhcp` pack has
@@ -1030,7 +1032,8 @@ that comes to once every name on the way is followed, and what else it has
 meant in the last three days. Both of the others give, with each entity, the
 names it went by in the events (`written_as`). An entity is written
 `kind:name`. Agents ask the same questions over MCP (`graph_neighbours`,
-`graph_between`, `graph_meant`, `graph_walk`, `graph_path`, `graph_reach`).
+`graph_between`, `graph_meant`, `graph_walk`, `graph_path`, `graph_reach`,
+`graph_shares`).
 
 `walk` follows edges from an entity, and only ever in the order they happened
 (DESIGN 7.4). Forward (the default) it gives what followed: each entity that
@@ -1095,6 +1098,42 @@ What to know about it:
   `nomos` is false, or `more` or `deeper` true, that is not there being none.
 - Only an interface is an item of Nomos's to Helios, by its hardware address,
   so a host a log names does not yet lead into Nomos's structure.
+
+`shares` asks what an entity has in common with others that few have
+(DESIGN 7.1). An entity carries what it `used` and it worked: the address an
+account came from, a key it presented. Two that carry the same thing share
+it:
+
+```bash
+curl -sS 'http://127.0.0.1:8760/v1/graph/shares?entity=user:deploy'
+```
+
+```json
+{"entity": "user:deploy", "known": true, "carries": 3, "too_common": 1, "bound": 5,
+ "shares": [{"with": "user:ann", "weight": 1.0,
+             "through": [{"observable": "address:10.0.4.17", "carriers": 2, "weight": 1.0,
+                          "both_since": "2026-12-29T09:14:02.000000Z",
+                          "both_until": "2026-12-30T17:40:11.000000Z"}]}],
+ "more": false, "from": "2026-10-01T00:00:00.000000Z", "to": null}
+```
+
+- **Only the rare counts.** A thing more than five carry joins nobody
+  (`bound`, up to fifty): the office's outbound address is carried by
+  everyone behind it and says nothing. `too_common` is how many of the
+  entity's things that left out. A thing only two carry weighs 1, and one
+  that five carry 0.25.
+- **A share accuses nobody.** One person has two accounts and a household one
+  address. It is something for a reader or a detection to weigh, and it is
+  what rings will be found from (step 7).
+- Only use that worked counts. An address that tried three names and was
+  refused each time has not made three accounts share it.
+- It looks back ninety days unless `from` says, over the edges in memory, and
+  through the thousand things the entity used last.
+- Where DHCP said which machine held an address, what is carried is that
+  machine's interface and not the address, which is lent to the next.
+- An address the whole Internet is behind (a carrier's gateway, a VPN's exit)
+  can be carried by just two of your accounts and look rare. Helios knows how
+  many of *its* entities carry a thing, and nothing of the world's.
 
 A pack's patterns say what to make of an edge and the graph around it
 ([packs/README.md](packs/README.md#patterns); DESIGN 9.2). Each is a file of

@@ -226,14 +226,14 @@ pub(crate) fn maybe_time<S: Serializer>(micros: &Option<i64>, to: S) -> Result<S
 
 /// What an edge came to in a window.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Seen {
-    count: u64,
-    first: i64,
-    last: i64,
-    approximate: bool,
+pub(crate) struct Seen {
+    pub(crate) count: u64,
+    pub(crate) first: i64,
+    pub(crate) last: i64,
+    pub(crate) approximate: bool,
 }
 
-fn seen(stretches: &[Stretch], window: Window) -> Option<Seen> {
+pub(crate) fn seen(stretches: &[Stretch], window: Window) -> Option<Seen> {
     let mut seen: Option<Seen> = None;
     for stretch in stretches {
         if window.to.is_some_and(|to| stretch.first >= to)

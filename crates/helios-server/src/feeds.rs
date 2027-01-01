@@ -248,7 +248,8 @@ pub struct Used {
 /// What a batch of edges says accounts did (DESIGN 13.2, Nomos 6.8): for
 /// each edge whose subject is an account, that it did this to that on the
 /// day the edge was last seen. A refusal is not use, and is kept apart.
-/// An address is not said: Nomos holds none.
+/// An address is not said: Nomos holds none. Nor is what an account acted
+/// by means of (`used`): that is how it came, and not what it did.
 pub fn used(edges: &RecordBatch) -> Result<Vec<Used>> {
     use arrow::array::{Array, StringArray, TimestampMicrosecondArray};
     fn column<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> Result<&'a T> {
@@ -266,7 +267,10 @@ pub fn used(edges: &RecordBatch) -> Result<Vec<Used>> {
     let last: &TimestampMicrosecondArray = column(edges, "last_time")?;
     let mut all = std::collections::BTreeSet::new();
     for row in 0..edges.num_rows() {
-        if !PRINCIPALS.contains(&kinds.value(row)) || object_kinds.value(row) == "address" {
+        if !PRINCIPALS.contains(&kinds.value(row))
+            || object_kinds.value(row) == "address"
+            || predicates.value(row) == "used"
+        {
             continue;
         }
         all.insert(Used {

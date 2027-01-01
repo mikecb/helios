@@ -1,0 +1,27 @@
+[
+  {
+    "title": "Each account and the address it came from, each way it went",
+    "records": [
+      { "record": "<38>Dec 29 00:10:00 web-1 sshd[1000]: Accepted publickey for deploy from 10.0.0.5 port 51000 ssh2" },
+      { "record": "<38>Dec 29 00:10:20 build-1 sshd[1001]: Accepted publickey for deploy from 10.0.0.5 port 51001 ssh2" },
+      { "record": "<38>Dec 29 00:10:30 web-1 sshd[1002]: Accepted password for ann from 10.0.0.5 port 51002 ssh2" },
+      { "record": "<38>Dec 29 00:10:40 web-1 sshd[1003]: Failed password for root from 203.0.113.1 port 5000 ssh2" },
+      { "record": "<38>Dec 29 00:10:50 web-1 sshd[1004]: Failed password for root from 203.0.113.1 port 5001 ssh2" }
+    ],
+    "emits": [
+      { "subject_kind": "user", "subject": "deploy", "predicate": "used", "object_kind": "address", "object": "10.0.0.5", "outcome": "succeeded", "count": 2 },
+      { "subject": "ann", "object": "10.0.0.5", "outcome": "succeeded", "count": 1 },
+      { "subject": "root", "object": "203.0.113.1", "outcome": "failed", "count": 2 }
+    ]
+  },
+  {
+    "title": "A disconnect is not a login",
+    "records": [
+      { "record": "<38>Dec 29 00:10:00 web-1 sshd[1000]: Accepted publickey for deploy from 10.0.0.5 port 51000 ssh2" },
+      { "record": "<38>Dec 29 00:10:30 web-1 sshd[1000]: Disconnected from user deploy 10.0.0.5 port 51000" }
+    ],
+    "emits": [
+      { "subject": "deploy", "object": "10.0.0.5", "outcome": "succeeded", "count": 1 }
+    ]
+  }
+]

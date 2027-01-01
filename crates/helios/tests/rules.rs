@@ -34,7 +34,7 @@ fn pack_test_runs_a_pack_s_rules_over_their_cases() {
         ),
         "{out}"
     );
-    assert!(out.contains("  derivations: 8\n"), "{out}");
+    assert!(out.contains("  derivations: 9\n"), "{out}");
     // One of them on what a derivation makes of several records.
     assert!(
         out.contains(
@@ -69,7 +69,7 @@ fn pack_test_runs_a_pack_s_rules_over_their_cases() {
         "{out}"
     );
     assert!(
-        out.ends_with("15 samples, 5 rules, 8 derivations and 3 planted attacks passed\n"),
+        out.ends_with("15 samples, 5 rules, 9 derivations and 3 planted attacks passed\n"),
         "{out}"
     );
 }

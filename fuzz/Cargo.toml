@@ -200,3 +200,10 @@ path = "fuzz_targets/graph_reach.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "graph_shares"
+path = "fuzz_targets/graph_shares.rs"
+test = false
+doc = false
+bench = false
