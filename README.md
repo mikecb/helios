@@ -252,6 +252,7 @@ the same token as the rest:
 | `propose_detection` | Proposes a rule with its cases, and gives what trying and replaying it found |
 | `graph_neighbours`, `graph_between`, `graph_meant` | What an entity did and had done to it, whether one did something to another before, and what a name meant at a time |
 | `graph_walk`, `graph_path` | What followed from an entity or how something came about, each step later than the last, and whether one entity could have reached another that way |
+| `graph_reach` | Where a case or any entities could go next: what they could get to by what they have done before, by who is left on a host, and by what Nomos says rests on or is connected to a thing, and how near that is to a critical system |
 | `list_cases`, `get_case` | The cases there are and what a person said each was; one case with its alerts, what has been said of it, and the signals on its entities with the events they fired on |
 | `assess_case` | Leaves with an open case what a reader made of it: what happened, what is usual, and what it proposes the case was. The case stays open |
 | `refer_case` | Asks that Horae be asked about an open case Helios cannot explain, with one question. The case is published in the `referrals` feed and is otherwise as it was |
@@ -779,6 +780,15 @@ alerts: what happened, what is usual for these entities, and what it proposes
 the case was. That is a reader's account and closes nothing (see
 [Helios's own agents](#helioss-own-agents)).
 
+`helios case next 1` says where the case could go next: from its entities,
+what they could get to and how, and the systems that puts within reach, the
+most critical first ([reach](#the-graph), above; `GET /v1/cases/{id}/next`).
+An open case carries the short of it wherever it is shown (`could_reach`): how
+many steps it is from a system Nomos holds to be critical (`critical_in`),
+which `helios case list` prints under the case. That is for deciding which
+case to read first. It is `null` where none is within three steps, and where
+Nomos is not read nothing is known of it.
+
 A person says what a case was: `true` (what it looked like), `benign` (real,
 and harmless) or `expected` (known to happen).
 
@@ -954,7 +964,7 @@ that comes to once every name on the way is followed, and what else it has
 meant in the last three days. Both of the others give, with each entity, the
 names it went by in the events (`written_as`). An entity is written
 `kind:name`. Agents ask the same questions over MCP (`graph_neighbours`,
-`graph_between`, `graph_meant`, `graph_walk`, `graph_path`).
+`graph_between`, `graph_meant`, `graph_walk`, `graph_path`, `graph_reach`).
 
 `walk` follows edges from an entity, and only ever in the order they happened
 (DESIGN 7.4). Forward (the default) it gives what followed: each entity that
@@ -984,6 +994,41 @@ than the one before, and which chain arrives first.
   is rare for what is recent and usual for what is old.
 - A walk reads half a million edges at most. Past that a walk says `more`, and a
   path says it is not `whole`: no path found is then not no path.
+
+`reach` asks something else: not what happened, but what could
+(DESIGN 7.1, 7.5). From one entity or several, with commas between them, it
+gives what they could get to and how many steps away each is:
+
+```bash
+curl -sS 'http://127.0.0.1:8760/v1/graph/reach?entity=host:web-1,user:deploy&depth=4'
+```
+
+Three things make a step possible, and each thing reached says which (`how`)
+and from what (`from`):
+
+- `did`: the one before did this to it, and it worked, so it can again. The
+  account that logs in to the database host can log in to it tomorrow.
+- `left_there`: it is an account, a key or a service that logs in to the one
+  before, and whoever holds a host can take what logs in to it.
+- `rests_on`, `connects_to`: Nomos says it rests on the one before (it runs
+  on it, is part of it, depends on it), or that the one before connects to
+  it. `is` joins an entity to the item of Nomos's it is, at no steps.
+
+`systems` is the systems of Nomos's that puts within reach, the most critical
+first and each at its nearest, and `nearest_critical` the nearest of `tier_1`.
+What to know about it:
+
+- It is what is possible by what Helios has seen and what Nomos describes. It
+  does not say a step will be taken, nor that a control would not stop it, and
+  it knows of no way in that has never been used and Nomos does not state.
+- What was done counts for ninety days, or since `from`. `depth` is three
+  steps unless given and six at most; `deeper` says there is further to go.
+  Fifty ways are followed from any one thing and a hundred things given
+  (`limit`), and `more` says there were others.
+- `nearest_critical` is `null` where no critical system is that near. Where
+  `nomos` is false, or `more` or `deeper` true, that is not there being none.
+- Only an interface is an item of Nomos's to Helios, by its hardware address,
+  so a host a log names does not yet lead into Nomos's structure.
 
 A pack's patterns say what to make of an edge and the graph around it
 ([packs/README.md](packs/README.md#patterns); DESIGN 9.2). Each is a file of

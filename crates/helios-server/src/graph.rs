@@ -26,6 +26,56 @@ pub const USUAL_NEIGHBOURS: usize = 100;
 pub const MOST_NEIGHBOURS: usize = 1_000;
 
 const HOUR: i64 = 3_600_000_000;
+/// How far back what was done counts as what can be done again, where a
+/// question about what is within reach does not say.
+const REACH_BACK: i64 = 90 * 24 * HOUR;
+
+/// A question about what is within reach, as it was asked.
+#[derive(Default)]
+pub struct Reaching<'a> {
+    /// What was done since then counts. Ninety days, where left out.
+    pub from: Option<&'a str>,
+    pub depth: Option<usize>,
+    pub limit: Option<usize>,
+}
+
+/// What entities could get to next (DESIGN 7.1): by what they have done
+/// before, by who is left on a host, and by what Nomos says rests on a
+/// thing or is connected to it.
+pub fn reach(
+    edges: &Edges,
+    nomos: &crate::nomos::Nomos,
+    entities: &[Entity],
+    asked: &Reaching<'_>,
+    now: i64,
+) -> Result<helios_graph::reach::Reach, String> {
+    use helios_graph::reach::{Ask, MOST_DEPTH, MOST_REACHED, USUAL_DEPTH, USUAL_REACHED};
+    let since = match asked.from {
+        None => now - REACH_BACK,
+        Some(text) => crate::feeds::parse_time(text).ok_or("from is a date or a time")?,
+    };
+    let within = |name: &str, given: Option<usize>, usual: usize, most: usize| match given {
+        None => Ok(usual),
+        Some(given) if (1..=most).contains(&given) => Ok(given),
+        Some(_) => Err(format!("{name} is from 1 to {most}")),
+    };
+    let ask = Ask {
+        since: Some(since),
+        depth: within("depth", asked.depth, USUAL_DEPTH, MOST_DEPTH)?,
+        limit: within("limit", asked.limit, USUAL_REACHED, MOST_REACHED)?,
+    };
+    Ok(nomos.with_estate(|estate| {
+        edges.with(|graph| helios_graph::reach::reach(graph, estate, entities, ask))
+    }))
+}
+
+/// The entities a question names, with commas between them.
+pub fn entities(named: &str) -> Result<Vec<Entity>, String> {
+    named
+        .split(',')
+        .map(|name| Entity::parse(name.trim()))
+        .collect()
+}
 
 #[derive(Default)]
 pub struct Edges {

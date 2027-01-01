@@ -334,6 +334,48 @@ async fn what_logged_in_is_the_item_nomos_says_it_is() {
     assert_eq!(two["subject_nomos"]["item"], "itm_4KQ2");
     assert_eq!(two["object_nomos"], Value::Null);
 
+    // Where the interface could go next: it is the hub, which connects to
+    // the switch, and it logged in to the host. (The account that logs in
+    // to the host is a step beyond it, once its own edge is told of, which
+    // this does not wait for.)
+    let reach = get(
+        &server,
+        "/v1/graph/reach?entity=interface:aa:bb:cc:00:11:22",
+    )
+    .await;
+    assert_eq!(reach["nomos"], true, "{reach}");
+    assert_eq!(reach["began"], json!(["interface:aa:bb:cc:00:11:22"]));
+    let reached: Vec<(&str, u64, &str)> = reach["reached"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["thing"].as_str().unwrap(),
+                r["steps"].as_u64().unwrap(),
+                r["how"].as_str().unwrap(),
+            )
+        })
+        .filter(|(thing, _, _)| !thing.starts_with("user:"))
+        .collect();
+    assert_eq!(
+        reached,
+        [
+            ("item:itm_4KQ2", 0, "is"),
+            ("host:web-1", 1, "did"),
+            ("item:itm_09XD", 1, "connects_to"),
+        ],
+        "{reach}"
+    );
+    assert_eq!(reach["reached"][0]["label"], "Basement hub");
+    assert_eq!(reach["systems"][0]["name"], "Home network");
+    assert_eq!(reach["systems"][0]["steps"], 0);
+    assert_eq!(reach["systems"][1]["system"], "sys_1PJ9");
+    assert_eq!(reach["systems"][1]["steps"], 1);
+    // Nothing Nomos holds to be critical is that near.
+    assert_eq!(reach["nearest_critical"], Value::Null);
+    assert_eq!(reach["deeper"], false);
+
     // The system is renamed, made more critical, and renamed twice more:
     // more than a page of changes.
     {
@@ -371,6 +413,23 @@ async fn what_logged_in_is_the_item_nomos_says_it_is() {
         .find(|n| !n["nomos"].is_null())
         .unwrap()["nomos"];
     assert_eq!(by["systems"][0]["criticality"], "tier_1");
+    // And so the interface is now in a critical system.
+    let reach = get(
+        &server,
+        "/v1/graph/reach?entity=interface:aa:bb:cc:00:11:22&depth=1",
+    )
+    .await;
+    assert_eq!(reach["nearest_critical"]["name"], "House", "{reach}");
+    assert_eq!(reach["nearest_critical"]["steps"], 0);
+    assert_eq!(reach["nearest_critical"]["through"], "item:itm_4KQ2");
+    let wrong = reqwest::get(format!(
+        "http://{}/v1/graph/reach?entity=interface:aa:bb:cc:00:11:22&depth=9",
+        server.http
+    ))
+    .await
+    .unwrap();
+    assert_eq!(wrong.status(), 400);
+    assert!(wrong.text().await.unwrap().contains("depth is from 1 to 6"));
 
     // The link ends, and the answer saying so is cut off before its end:
     // it is not taken, the link is still held, and the reading says why.

@@ -76,10 +76,12 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/graph/between", get(graph_between))
         .route("/v1/graph/walk", get(graph_walk))
         .route("/v1/graph/path", get(graph_path))
+        .route("/v1/graph/reach", get(graph_reach))
         .route("/v1/graph/meant", get(graph_meant))
         .route("/v1/alerts", get(alerts))
         .route("/v1/cases", get(cases))
         .route("/v1/cases/{id}", get(one_case))
+        .route("/v1/cases/{id}/next", get(case_next))
         .route("/v1/cases/{id}/dispose", post(dispose))
         .route("/v1/cases/{id}/refer", post(refer))
         .route("/feeds/v1/{feed}/snapshot", get(feed_snapshot))
@@ -252,6 +254,26 @@ async fn graph_walk(State(api): State<Api>, axum::extract::Query(given): Asked) 
     });
     match answered {
         Ok(found) => Json(api.core.nomos.annotated(found)).into_response(),
+        Err(why) => error(StatusCode::BAD_REQUEST, &why),
+    }
+}
+
+/// `GET /v1/graph/reach?entity=host:web-1,user:deploy`: what the entities
+/// could get to next, and how far the nearest critical system is
+/// (DESIGN 7.1). What is possible, and not what happened: `walk` is that.
+async fn graph_reach(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+    let answered = asked(&given, &["entity", "from", "depth", "limit"]).and_then(|values| {
+        let entities = crate::graph::entities(values[0].ok_or("entity: which, as host:web-1")?)?;
+        let asked = crate::graph::Reaching {
+            from: values[1],
+            depth: a_number("depth", values[2])?,
+            limit: a_number("limit", values[3])?,
+        };
+        let now = helios_types::now_micros();
+        crate::graph::reach(&api.core.graph, &api.core.nomos, &entities, &asked, now)
+    });
+    match answered {
+        Ok(found) => Json(found).into_response(),
         Err(why) => error(StatusCode::BAD_REQUEST, &why),
     }
 }
@@ -1332,8 +1354,90 @@ async fn cases(State(api): State<Api>, axum::extract::Query(given): Asked) -> Re
         entity: more[1],
     };
     match api.core.cases.list(&which, limit).await {
-        Ok(found) => Json(json!({ "cases": found })).into_response(),
+        Ok(mut found) => {
+            for case in &mut found {
+                could_reach(&api, case);
+            }
+            Json(json!({ "cases": found })).into_response()
+        }
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    }
+}
+
+/// The entities of a case, as the graph names them.
+pub(crate) fn case_entities(case: &serde_json::Value) -> Vec<helios_graph::Entity> {
+    case["entities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter_map(|entity| helios_graph::Entity::parse(entity).ok())
+        .collect()
+}
+
+/// Says of an open case how near it is to what matters most: how many
+/// steps from its entities the nearest system of Nomos's most critical
+/// tier is, by what is usual to follow (DESIGN 7.1, 9.5). `critical_in`
+/// is `null` where none is that near, which is not known to be so where
+/// Nomos is not read or there was more than was followed.
+pub(crate) fn could_reach(api: &Api, case: &mut serde_json::Value) {
+    if case["state"] != "open" {
+        return;
+    }
+    let entities = case_entities(case);
+    let asked = crate::graph::Reaching::default();
+    let now = helios_types::now_micros();
+    let Ok(reach) = crate::graph::reach(&api.core.graph, &api.core.nomos, &entities, &asked, now)
+    else {
+        return;
+    };
+    let critical = reach.nearest_critical.as_ref();
+    case["could_reach"] = json!({
+        "nomos": reach.nomos,
+        "things": reach.reached.len(),
+        "systems": reach.systems.len(),
+        "critical_in": critical.map(|near| near.steps),
+        "critical": critical.map(|near| json!({
+            "system": near.system,
+            "name": near.name,
+            "through": near.through,
+        })),
+        "depth": reach.depth,
+        "more": reach.more || reach.deeper,
+    });
+}
+
+/// `GET /v1/cases/{id}/next`: where a case could go next. From its
+/// entities, what they could get to and how, and the systems that puts
+/// within reach, the most critical first (DESIGN 7.1, 7.5).
+async fn case_next(
+    State(api): State<Api>,
+    Path(id): Path<i64>,
+    axum::extract::Query(given): Asked,
+) -> Response {
+    let case = match api.core.cases.one(id).await {
+        Ok(Some(case)) => case,
+        Ok(None) => return error(StatusCode::NOT_FOUND, &format!("there is no case {id}")),
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}")),
+    };
+    let answered = asked(&given, &["from", "depth", "limit"]).and_then(|values| {
+        let asked = crate::graph::Reaching {
+            from: values[0],
+            depth: a_number("depth", values[1])?,
+            limit: a_number("limit", values[2])?,
+        };
+        let now = helios_types::now_micros();
+        let entities = case_entities(&case);
+        crate::graph::reach(&api.core.graph, &api.core.nomos, &entities, &asked, now)
+    });
+    match answered {
+        Ok(found) => {
+            let mut found = serde_json::to_value(found).unwrap_or_default();
+            found["case"] = id.into();
+            found["state"] = case["state"].clone();
+            Json(found).into_response()
+        }
+        Err(why) => error(StatusCode::BAD_REQUEST, &why),
     }
 }
 
@@ -1409,6 +1513,7 @@ pub(crate) async fn case_shown(
         }
         Err(why) => case["signals_not_read"] = why.into(),
     }
+    could_reach(api, &mut case);
     case
 }
 

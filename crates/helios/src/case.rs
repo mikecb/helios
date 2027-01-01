@@ -68,6 +68,22 @@ enum CaseCommand {
         #[arg(long, env = "USER")]
         by: String,
     },
+    /// Where a case could go next: what its entities could get to from
+    /// where they are, and how near that is to a system Nomos holds to be
+    /// critical. What is possible, and not what happened.
+    Next {
+        id: i64,
+        /// How many steps to follow: 3 unless given, 6 at most.
+        #[arg(long)]
+        depth: Option<usize>,
+        /// What was done since then counts as what can be done again: a
+        /// date or a time. Ninety days ago, unless given.
+        #[arg(long)]
+        from: Option<String>,
+        /// Print it all as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// What became of the cases each detection had a part in.
     Detections {
         /// Print it all as JSON.
@@ -93,13 +109,124 @@ fn headline(case: &Value) -> String {
         (_, Some(into)) => format!("part of case {into}"),
         _ => text(&case["state"]).to_string(),
     };
-    format!(
+    let mut line = format!(
         "case {}  {what}  score {}  opened {}\n  {}",
         case["case"],
         case["score"],
         text(&case["opened_at"]),
         names(&case["entities"]),
-    )
+    );
+    // How near an open case is to what matters most.
+    let near = &case["could_reach"];
+    if let Some(steps) = near["critical_in"].as_u64() {
+        let system = &near["critical"];
+        let name = system["name"].as_str().unwrap_or(text(&system["system"]));
+        line.push_str(&format!(
+            "\n  {} from {}, which is critical",
+            steps_away(steps),
+            plain(name)
+        ));
+    }
+    line
+}
+
+fn steps_away(steps: u64) -> String {
+    match steps {
+        0 => "in".to_string(),
+        1 => "1 step".to_string(),
+        steps => format!("{steps} steps"),
+    }
+}
+
+/// How a thing was reached, in words.
+fn how(reached: &Value) -> String {
+    let what = text(&reached["what"]).replace('_', " ");
+    let from = plain(text(&reached["from"]));
+    let times = match reached["count"].as_u64() {
+        Some(1) => ", once".to_string(),
+        Some(count) => format!(", {count} times"),
+        None => String::new(),
+    };
+    match text(&reached["how"]) {
+        "did" => format!("{from} {what} it{times}, last {}", text(&reached["last"])),
+        "left_there" => format!("it logs in to {from}{times}, and is left there"),
+        "is" => format!("the same thing as {from}"),
+        "rests_on" => format!("Nomos: it {what} {from}"),
+        "connects_to" => format!("Nomos: {from} connects to it"),
+        other => other.to_string(),
+    }
+}
+
+fn next(found: &Value) {
+    println!("case {}, from {}", found["case"], names(&found["began"]),);
+    let unknown = names(&found["not_known"]);
+    if !unknown.is_empty() {
+        println!("  nothing is known of {unknown}");
+    }
+    let reached = found["reached"].as_array().map_or(&[][..], Vec::as_slice);
+    if reached.is_empty() {
+        println!("nothing is within reach, by what Helios holds");
+    }
+    for one in reached {
+        let mut line = format!(
+            "  {:<7} {}",
+            steps_away(one["steps"].as_u64().unwrap_or(0)),
+            plain(text(&one["thing"])),
+        );
+        if let Some(label) = one["label"].as_str() {
+            line.push_str(&format!(" ({})", plain(label)));
+        }
+        line.push_str(&format!("\n          {}", how(one)));
+        for system in one["systems"].as_array().into_iter().flatten() {
+            line.push_str(&format!(
+                "\n          in {}{}",
+                plain(system["name"].as_str().unwrap_or(text(&system["system"]))),
+                system["criticality"]
+                    .as_str()
+                    .map(|tier| format!(", {}", plain(tier)))
+                    .unwrap_or_default(),
+            ));
+        }
+        println!("{line}");
+    }
+    let systems = found["systems"].as_array().map_or(&[][..], Vec::as_slice);
+    if !systems.is_empty() {
+        println!("systems within reach, the most critical first:");
+    }
+    for system in systems {
+        println!(
+            "  {:<7} {}{}  through {}",
+            steps_away(system["steps"].as_u64().unwrap_or(0)),
+            plain(system["name"].as_str().unwrap_or(text(&system["system"]))),
+            system["criticality"]
+                .as_str()
+                .map(|tier| format!(" ({})", plain(tier)))
+                .unwrap_or_default(),
+            plain(text(&system["through"])),
+        );
+    }
+    if found["nomos"] != true {
+        println!(
+            "Nomos is not read, so nothing here says what system anything is in or how \
+             critical it is."
+        );
+    } else if found["nearest_critical"].is_null() {
+        println!(
+            "no critical system is within {} steps{}",
+            found["depth"],
+            if found["more"] == true || found["deeper"] == true {
+                ", of what was followed: there was more"
+            } else {
+                ""
+            }
+        );
+    }
+    if found["deeper"] == true {
+        println!(
+            "there is further to go than {} steps (--depth)",
+            found["depth"]
+        );
+    }
 }
 
 fn show(case: &Value) {
@@ -252,6 +379,31 @@ pub async fn run(args: CaseArgs) -> Result<()> {
                     "  referral {} is published for Horae to read",
                     referral["referral"]
                 );
+            }
+        }
+        CaseCommand::Next {
+            id,
+            depth,
+            from,
+            json,
+        } => {
+            let mut path = format!("/v1/cases/{id}/next");
+            let mut asked = Vec::new();
+            if let Some(depth) = depth {
+                asked.push(format!("depth={depth}"));
+            }
+            if let Some(from) = from {
+                // A time has nothing in it a query needs escaped but `+`.
+                asked.push(format!("from={}", from.replace('+', "%2B")));
+            }
+            if !asked.is_empty() {
+                path.push_str(&format!("?{}", asked.join("&")));
+            }
+            let found = client.get(&path).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&found)?);
+            } else {
+                next(&found);
             }
         }
         CaseCommand::Detections { json } => {

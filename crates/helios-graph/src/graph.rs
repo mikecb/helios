@@ -220,7 +220,7 @@ pub(crate) fn time<S: Serializer>(micros: &i64, to: S) -> Result<S::Ok, S::Error
     rfc3339(*micros).serialize(to)
 }
 
-fn maybe_time<S: Serializer>(micros: &Option<i64>, to: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn maybe_time<S: Serializer>(micros: &Option<i64>, to: S) -> Result<S::Ok, S::Error> {
     micros.and_then(rfc3339).serialize(to)
 }
 
@@ -334,6 +334,11 @@ impl Graph {
 
     pub(crate) fn id(&self, entity: &Entity) -> Option<u32> {
         self.ids.get(entity).copied()
+    }
+
+    /// Whether the graph holds the entity at all.
+    pub fn known(&self, entity: &Entity) -> bool {
+        self.ids.contains_key(entity)
     }
 
     fn intern(&mut self, entity: &Entity) -> u32 {

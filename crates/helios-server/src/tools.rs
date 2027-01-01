@@ -508,6 +508,36 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "graph_reach",
+            description: "Where a case, or any entities, could go next: what they could \
+                get to from where they are, and how near that brings them to a system \
+                Nomos holds to be critical. Give `case`, or `entities`. It follows what is \
+                possible, and not what happened (`graph_walk` is that): an entity can do \
+                again what it did before and it worked (`did`); whoever holds a host can \
+                take the accounts and keys that log in to it (`left_there`); and Nomos \
+                says what rests on an item and what the item connects to (`rests_on`, \
+                `connects_to`). Each thing reached has how many `steps` away it is, the \
+                thing it was reached `from`, and for an item of Nomos's the systems it is \
+                in. `systems` is those within reach, the most critical first \
+                (`tier_1`), each at its nearest; `nearest_critical` is null where none \
+                is within `depth` steps, which is not known to be so where `nomos` is \
+                false, or `more` or `deeper` true. Nothing here says a step will be \
+                taken, or that nothing would stop it.",
+            input: object(
+                json!({
+                    "case": {"type": "integer"},
+                    "entities": {"type": "array", "items": {"type": "string"},
+                        "description": "Each as kind:name, where no case is given"},
+                    "from": {"type": "string",
+                        "description": "What was done since then counts as what can be \
+                        done again. Ninety days ago, where left out"},
+                    "depth": {"type": "integer", "description": "Steps: 3 unless given, 6 at most"},
+                    "limit": {"type": "integer"},
+                }),
+                &[],
+            ),
+        },
+        Tool {
             name: "assess_case",
             description: "Leaves an assessment with an open case, for the person who will \
                 dispose of it: what happened, what is usual for the entities in it, what \
@@ -621,6 +651,7 @@ pub(crate) async fn call_as(
         "get_case" => get_case(api, arguments).await,
         "assess_case" => assess_case(api, by, arguments).await,
         "refer_case" => refer_case(api, by, arguments).await,
+        "graph_reach" => graph_reach(api, arguments).await,
         "list_proposals" => list_proposals(api, arguments),
         "get_proposal" => get_proposal(api, arguments),
         _ => unreachable!("every tool listed is run here"),
@@ -739,6 +770,7 @@ fn case_listed(case: &Value) -> Value {
         "detections": detections,
         "assessed_by": assessed["by"],
         "proposed_disposition": assessed["proposed_disposition"],
+        "could_reach": case["could_reach"],
     })
 }
 
@@ -758,7 +790,10 @@ async fn list_cases(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
         entity: text(arguments, "entity")?,
     };
     let limit = number(arguments, "limit", CASES, MOST_CASES)? as usize;
-    let found = api.core.cases.list(&which, limit).await.map_err(not_kept)?;
+    let mut found = api.core.cases.list(&which, limit).await.map_err(not_kept)?;
+    for case in &mut found {
+        crate::api::could_reach(api, case);
+    }
     let cases: Vec<Value> = found.iter().map(case_listed).collect();
     Ok(json!({ "cases": cases }))
 }
@@ -902,6 +937,71 @@ fn graph_path(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
         .path(&asked)
         .map(|found| api.core.nomos.annotated(found))
         .map_err(|why| failed("invalid_arguments", why))
+}
+
+async fn graph_reach(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+    use helios_graph::reach::{MOST_DEPTH, MOST_REACHED};
+    let invalid = |why: String| failed("invalid_arguments", why);
+    let case = match arguments.get("case") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(case_number(arguments)?),
+    };
+    let named: Vec<&str> = arguments
+        .get("entities")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let entities = match (case, named.is_empty()) {
+        (Some(case), true) => {
+            let Some(found) = api.core.cases.one(case).await.map_err(not_kept)? else {
+                return Err(failed(
+                    "not_found",
+                    format!("there is no case {case}; list_cases gives those there are"),
+                ));
+            };
+            crate::api::case_entities(&found)
+        }
+        (None, false) => named
+            .iter()
+            .map(|name| helios_graph::Entity::parse(name))
+            .collect::<Result<_, _>>()
+            .map_err(invalid)?,
+        _ => {
+            return Err(failed(
+                "invalid_arguments",
+                "give a case, or entities each as kind:name, and not both",
+            ));
+        }
+    };
+    let asked = crate::graph::Reaching {
+        from: text(arguments, "from")?,
+        depth: maybe_number(arguments, "depth", MOST_DEPTH as u64)?,
+        limit: maybe_number(arguments, "limit", MOST_REACHED as u64)?,
+    };
+    let now = helios_types::now_micros();
+    let found = crate::graph::reach(&api.core.graph, &api.core.nomos, &entities, &asked, now)
+        .map_err(invalid)?;
+    let mut found = serde_json::to_value(found).map_err(|e| invalid(e.to_string()))?;
+    // What an item is called is Nomos's word for it, and a system's name
+    // its owner's.
+    for reached in found["reached"].as_array_mut().into_iter().flatten() {
+        untrusted(reached, "label");
+        for system in reached["systems"].as_array_mut().into_iter().flatten() {
+            untrusted(system, "name");
+        }
+    }
+    for system in found["systems"].as_array_mut().into_iter().flatten() {
+        untrusted(system, "name");
+    }
+    if found["nearest_critical"].is_object() {
+        untrusted(&mut found["nearest_critical"], "name");
+    }
+    if let Some(case) = case {
+        found["case"] = case.into();
+    }
+    Ok(found)
 }
 
 fn graph_meant(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {

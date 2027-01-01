@@ -164,6 +164,25 @@ async fn logins_as_root_become_one_case_that_a_person_says_was_benign() {
     assert_eq!(on_it[0]["detection"], rule);
     assert_eq!(on_it[0]["event"]["user"]["name"], "root");
     assert_eq!(case["more_signals"], false);
+    // Where it could go next. The edges of these logins are told of when
+    // their minute is over, so the graph knows none of the three yet, and
+    // Nomos is not read: nothing is within reach, and that is said to be
+    // for want of knowing.
+    assert_eq!(case["could_reach"]["nomos"], false, "{case}");
+    assert_eq!(case["could_reach"]["critical_in"], Value::Null);
+    let next = get(&server, &format!("/v1/cases/{id}/next")).await;
+    assert_eq!(next["case"], id);
+    assert_eq!(next["not_known"], named, "{next}");
+    assert_eq!(next["reached"], json!([]));
+    assert_eq!(next["nearest_critical"], Value::Null);
+    let (ok, out, err) = helios(&server, &["case", "next", &id.to_string()]).await;
+    assert!(ok, "{err}");
+    assert!(
+        out.contains("nothing is known of address:198.51.100.7"),
+        "{out}"
+    );
+    assert!(out.contains("nothing is within reach"), "{out}");
+    assert!(out.contains("Nomos is not read"), "{out}");
     let published = get(&server, "/feeds/v1/detections/snapshot").await;
     let published = published.as_str().unwrap();
     let lines: Vec<Value> = published
