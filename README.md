@@ -249,6 +249,7 @@ the same token as the rest:
 | `replay_rule` | What a rule would have found in what is stored and in the planted attacks, without keeping anything. Replayed in place of a detection (`instead_of`), also what it would stop finding, and which cases a person said were true that touches |
 | `propose_detection` | Proposes a rule with its cases, and gives what trying and replaying it found |
 | `graph_neighbours`, `graph_between`, `graph_meant` | What an entity did and had done to it, whether one did something to another before, and what a name meant at a time |
+| `graph_walk`, `graph_path` | What followed from an entity or how something came about, each step later than the last, and whether one entity could have reached another that way |
 | `list_cases`, `get_case` | The cases there are and what a person said each was; one case with its alerts, what has been said of it, and the signals on its entities with the events they fired on |
 | `assess_case` | Leaves with an open case what a reader made of it: what happened, what is usual, and what it proposes the case was. The case stays open |
 | `refer_case` | Asks that Horae be asked about an open case Helios cannot explain, with one question. The case is published in the `referrals` feed and is otherwise as it was |
@@ -935,6 +936,8 @@ name means is a row of the table `bindings`.
 curl -sS 'http://127.0.0.1:8760/v1/graph/neighbours?entity=host:web-1&direction=in&outcome=failed'
 curl -sS 'http://127.0.0.1:8760/v1/graph/between?subject=address:203.0.113.9&object=host:web-1'
 curl -sS 'http://127.0.0.1:8760/v1/graph/meant?name=address:10.0.4.17&at=2026-12-29T09:30:00Z'
+curl -sS 'http://127.0.0.1:8760/v1/graph/walk?entity=address:203.0.113.9&from=2026-12-29T09:00:00Z&outcome=succeeded,unknown'
+curl -sS 'http://127.0.0.1:8760/v1/graph/path?subject=address:203.0.113.9&object=host:db-1&from=2026-12-29'
 ./target/release/helios query "SELECT subject, object, outcome, sum(\"count\") FROM edges GROUP BY 1, 2, 3"
 ```
 
@@ -948,8 +951,37 @@ subject has done it: whether the edge is new, and whether it is one of few.
 that comes to once every name on the way is followed, and what else it has
 meant in the last three days. Both of the others give, with each entity, the
 names it went by in the events (`written_as`). An entity is written
-`kind:name`. Agents ask the same three questions over MCP (`graph_neighbours`,
-`graph_between`, `graph_meant`).
+`kind:name`. Agents ask the same questions over MCP (`graph_neighbours`,
+`graph_between`, `graph_meant`, `graph_walk`, `graph_path`).
+
+`walk` follows edges from an entity, and only ever in the order they happened
+(DESIGN 7.4). Forward (the default) it gives what followed: each entity that
+could have been reached, the edge it was reached by, and the earliest that
+could have been. With `way=backward` it gives how something came about: who
+did something to the entity, who had done something to them before that, and
+the latest each could have set out. A host's connection at noon did not follow
+from a login to it at one, and is not in the answer. `path` asks the same of
+two entities: whether a chain of edges leads from one to the other, each later
+than the one before, and which chain arrives first.
+
+- Begin a forward walk at `from` and a backward one at `to`. Left out, a walk
+  takes in everything ever held.
+- `outcome` and `predicate` keep a walk to the edges that went one of those
+  ways or did one of those things, with commas between several:
+  `outcome=succeeded,unknown` leaves out what was refused.
+- `depth` is how many steps, four unless given and eight at most. `deeper` says
+  the walk stopped there with further to go. `limit` is how many entities a
+  walk gives, a hundred unless given; `more` says there were others.
+- A step is what could have followed, not what did: Helios knows that the
+  login came before the connection, and not that one caused the other.
+- `approximate` on a step says the edge was seen many times in a stretch the
+  walk came into part way, and only its first and last times are kept. The time
+  given is the one that is certain, so a walk never claims an order it cannot
+  show, and may miss a step that was really in order. Edges are kept by the
+  minute for two days, by the hour for ninety and by the day beyond, so this
+  is rare for what is recent and usual for what is old.
+- A walk reads half a million edges at most. Past that a walk says `more`, and a
+  path says it is not `whole`: no path found is then not no path.
 
 With `--baselines`, Helios says when an edge is new or at an odd hour
 (DESIGN 9.3), by counting what the graph has seen. Each is a row of `signals`

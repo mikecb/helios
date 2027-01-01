@@ -715,6 +715,16 @@ every other derivation's, and given again from the log after a crash.
 - **Two questions of 7.4** are answered: the neighbourhood of an entity, by outcome
   and over any interval, and whether an edge has been seen before and how often,
   with how many others share each end.
+- **Three more, in step 6**: what followed, how it came about, and whether there is
+  a path. A walk goes a step at a time for a set number of steps, and keeps for each
+  entity the best it has found: forward the earliest it could be reached, backward
+  the latest it could have set out. That is enough for both to be exact, since an
+  earlier arrival can only allow more to follow. The path given is the one that
+  arrives first, not the shortest. Where a walk comes into a stretch part way, all
+  it has is the stretch's first and last times: it takes the one that is certain,
+  says the step is approximate, and so may miss an order it cannot show but never
+  claims one. A walk is of the entities as resolved (5.3), over the edges in
+  memory, and reads half a million at most before it stops and says so.
 
 ### 7.2 Profiles
 

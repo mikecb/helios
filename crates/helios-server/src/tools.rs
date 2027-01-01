@@ -370,6 +370,69 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "graph_walk",
+            description: "What followed from an entity, or how something came about. \
+                `forward` follows what the entity did, then what each thing it reached \
+                did after that, and so on; `backward` follows what was done to it, then \
+                what had been done before to whoever did that. A step is only ever taken \
+                after the one before it (before it, going backward), which is what makes \
+                this an answer about cause and not about who is connected to whom: a \
+                host's connection at noon did not follow from a login to it at one. Each \
+                step is the edge one entity was reached by, with `at`: forward the \
+                earliest it could have been reached, backward the latest it could have \
+                set out. `approximate` says the edge was seen many times in a stretch \
+                and only its first and last times are kept, so the real time may be \
+                nearer. Begin a forward walk at `from` (the time of what you are \
+                following) and a backward one at `to`; left out, forward takes in \
+                everything ever and says little. A step is something that could have \
+                followed, not something that did: say so. `deeper` says the walk stopped \
+                at its depth with further to go, `more` that there are more entities \
+                than were given.",
+            input: object(
+                json!({
+                    "entity": {"type": "string", "description": "kind:name"},
+                    "way": {"type": "string", "enum": ["forward", "backward"],
+                        "description": "forward unless given"},
+                    "from": {"type": "string", "description": "A date or an ISO time"},
+                    "to": {"type": "string", "description": "A date or an ISO time; before it"},
+                    "outcome": {"type": "string", "description": "Only steps that went \
+                        this way: succeeded, failed, denied or unknown, or several with \
+                        commas between. `succeeded,unknown` leaves out what was refused"},
+                    "predicate": {"type": "string", "description": "Only these things \
+                        done, with commas between: authenticated_to, connected_to, \
+                        spawned, assumed, read, wrote, resolved"},
+                    "depth": {"type": "integer", "description": "How many steps, at most 8; \
+                        4 unless given"},
+                    "limit": {"type": "integer", "description": "At most 1000; 100 unless given"},
+                }),
+                &["entity"],
+            ),
+        },
+        Tool {
+            name: "graph_path",
+            description: "Whether one entity could have reached another by what really \
+                happened: a chain of edges from `subject` to `object`, each later than \
+                the one before. `found` with `steps` is the chain that arrives earliest. \
+                Not found with `whole: true` and `deeper: false` means there is no such \
+                chain among the edges held, in the time and within the depth asked; \
+                `deeper: true` means a longer one might exist. Edges that exist in the \
+                wrong order are not a path. A path is what could have carried something \
+                from one to the other, not proof that it did.",
+            input: object(
+                json!({
+                    "subject": {"type": "string", "description": "From what, as kind:name"},
+                    "object": {"type": "string", "description": "To what, as kind:name"},
+                    "from": {"type": "string", "description": "A date or an ISO time"},
+                    "to": {"type": "string", "description": "A date or an ISO time; before it"},
+                    "outcome": {"type": "string", "description": "As for graph_walk"},
+                    "predicate": {"type": "string", "description": "As for graph_walk"},
+                    "depth": {"type": "integer", "description": "How many steps, at most 8; \
+                        4 unless given"},
+                }),
+                &["subject", "object"],
+            ),
+        },
+        Tool {
             name: "graph_meant",
             description: "What a name meant at a time: the host an address was leased to, \
                 for one. `means` is what it was bound to then, `resolves_to` what that comes \
@@ -551,6 +614,8 @@ pub(crate) async fn call_as(
         "propose_detection" => propose_detection(api, by, arguments).await,
         "graph_neighbours" => graph_neighbours(api, arguments),
         "graph_between" => graph_between(api, arguments),
+        "graph_walk" => graph_walk(api, arguments),
+        "graph_path" => graph_path(api, arguments),
         "graph_meant" => graph_meant(api, arguments),
         "list_cases" => list_cases(api, arguments).await,
         "get_case" => get_case(api, arguments).await,
@@ -788,6 +853,53 @@ fn graph_between(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
             text(arguments, "from")?,
             text(arguments, "to")?,
         )
+        .map(|found| api.core.nomos.annotated(found))
+        .map_err(|why| failed("invalid_arguments", why))
+}
+
+/// A number an argument may give, or nothing where it does not.
+fn maybe_number(arguments: &Arguments, name: &str, most: u64) -> Result<Option<usize>, Failed> {
+    match arguments.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => Ok(Some(number(arguments, name, 1, most)? as usize)),
+    }
+}
+
+fn graph_walk(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+    use helios_graph::walk::{MOST_DEPTH, MOST_REACHED};
+    let asked = crate::graph::Walked {
+        entity: text(arguments, "entity")?,
+        object: None,
+        way: text(arguments, "way")?,
+        outcome: text(arguments, "outcome")?,
+        predicate: text(arguments, "predicate")?,
+        from: text(arguments, "from")?,
+        to: text(arguments, "to")?,
+        depth: maybe_number(arguments, "depth", MOST_DEPTH as u64)?,
+        limit: maybe_number(arguments, "limit", MOST_REACHED as u64)?,
+    };
+    api.core
+        .graph
+        .walk(&asked)
+        .map(|found| api.core.nomos.annotated(found))
+        .map_err(|why| failed("invalid_arguments", why))
+}
+
+fn graph_path(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
+    let asked = crate::graph::Walked {
+        entity: text(arguments, "subject")?,
+        object: text(arguments, "object")?,
+        way: None,
+        outcome: text(arguments, "outcome")?,
+        predicate: text(arguments, "predicate")?,
+        from: text(arguments, "from")?,
+        to: text(arguments, "to")?,
+        depth: maybe_number(arguments, "depth", helios_graph::walk::MOST_DEPTH as u64)?,
+        limit: None,
+    };
+    api.core
+        .graph
+        .path(&asked)
         .map(|found| api.core.nomos.annotated(found))
         .map_err(|why| failed("invalid_arguments", why))
 }

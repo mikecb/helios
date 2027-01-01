@@ -74,6 +74,8 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/derivations", get(derivations))
         .route("/v1/graph/neighbours", get(graph_neighbours))
         .route("/v1/graph/between", get(graph_between))
+        .route("/v1/graph/walk", get(graph_walk))
+        .route("/v1/graph/path", get(graph_path))
         .route("/v1/graph/meant", get(graph_meant))
         .route("/v1/alerts", get(alerts))
         .route("/v1/cases", get(cases))
@@ -199,6 +201,79 @@ async fn graph_between(State(api): State<Api>, axum::extract::Query(given): Aske
         api.core
             .graph
             .between(values[0], values[1], values[2], values[3])
+    });
+    match answered {
+        Ok(found) => Json(api.core.nomos.annotated(found)).into_response(),
+        Err(why) => error(StatusCode::BAD_REQUEST, &why),
+    }
+}
+
+fn a_number(name: &str, given: Option<&str>) -> Result<Option<usize>, String> {
+    match given.map(str::parse::<usize>) {
+        None => Ok(None),
+        Some(Ok(number)) => Ok(Some(number)),
+        Some(Err(_)) => Err(format!("{name} is a number")),
+    }
+}
+
+/// `GET /v1/graph/walk?entity=address:10.0.0.5&way=forward`: what
+/// followed from an entity, or with `way=backward` how it came about,
+/// each step after the one before (DESIGN 7.4).
+async fn graph_walk(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+    let may = [
+        "entity",
+        "way",
+        "outcome",
+        "predicate",
+        "from",
+        "to",
+        "depth",
+        "limit",
+    ];
+    let answered = asked(&given, &may).and_then(|values| {
+        api.core.graph.walk(&crate::graph::Walked {
+            entity: values[0],
+            object: None,
+            way: values[1],
+            outcome: values[2],
+            predicate: values[3],
+            from: values[4],
+            to: values[5],
+            depth: a_number("depth", values[6])?,
+            limit: a_number("limit", values[7])?,
+        })
+    });
+    match answered {
+        Ok(found) => Json(api.core.nomos.annotated(found)).into_response(),
+        Err(why) => error(StatusCode::BAD_REQUEST, &why),
+    }
+}
+
+/// `GET /v1/graph/path?subject=address:10.0.0.5&object=host:db-1`:
+/// whether one entity could have reached another by what really
+/// happened, and how.
+async fn graph_path(State(api): State<Api>, axum::extract::Query(given): Asked) -> Response {
+    let may = [
+        "subject",
+        "object",
+        "outcome",
+        "predicate",
+        "from",
+        "to",
+        "depth",
+    ];
+    let answered = asked(&given, &may).and_then(|values| {
+        api.core.graph.path(&crate::graph::Walked {
+            entity: values[0],
+            object: values[1],
+            way: None,
+            outcome: values[2],
+            predicate: values[3],
+            from: values[4],
+            to: values[5],
+            depth: a_number("depth", values[6])?,
+            limit: None,
+        })
     });
     match answered {
         Ok(found) => Json(api.core.nomos.annotated(found)).into_response(),

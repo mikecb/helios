@@ -15,6 +15,7 @@ use arrow::datatypes::{Fields, SchemaRef};
 use futures::StreamExt;
 use helios_detect::{Detection, Level, signal};
 use helios_graph::baseline::{self, Found, Settings};
+use helios_graph::walk::{self, Follow, Way};
 use helios_graph::{Direction, Entity, Graph, Outcome, Predicate, Window};
 use helios_store::Store;
 use serde_json::{Value, json};
@@ -269,6 +270,56 @@ impl Edges {
             .collect()
     }
 
+    /// What followed from an entity, or how it came about (DESIGN 7.4).
+    pub fn walk(&self, asked: &Walked<'_>) -> Result<Value, String> {
+        let entity = Entity::parse(asked.entity.ok_or("entity: which, as host:web-1")?)?;
+        let way = match asked.way {
+            None => Way::Forward,
+            Some(word) => Way::named(word).ok_or("way is forward or backward".to_string())?,
+        };
+        let (outcomes, predicates) = (outcomes(asked.outcome)?, predicates(asked.predicate)?);
+        let follow = Follow {
+            window: window(asked.from, asked.to)?,
+            outcomes: &outcomes,
+            predicates: &predicates,
+            depth: depth(asked.depth)?,
+        };
+        let limit = match asked.limit {
+            None => walk::USUAL_REACHED,
+            Some(limit) if (1..=walk::MOST_REACHED).contains(&limit) => limit,
+            Some(_) => return Err(format!("limit is from 1 to {}", walk::MOST_REACHED)),
+        };
+        let found = self
+            .graph
+            .read()
+            .unwrap()
+            .walk(&entity, way, &follow, limit);
+        let mut answer = serde_json::to_value(found).map_err(|e| e.to_string())?;
+        answer["depth"] = json!(follow.depth);
+        Ok(answer)
+    }
+
+    /// Whether one entity could have reached another by what really
+    /// happened, each step later than the last, and how.
+    pub fn path(&self, asked: &Walked<'_>) -> Result<Value, String> {
+        let subject = Entity::parse(asked.entity.ok_or("subject: which, as address:10.0.0.5")?)?;
+        let object = Entity::parse(asked.object.ok_or("object: which, as host:web-1")?)?;
+        if subject == object {
+            return Err("subject and object are two entities".to_string());
+        }
+        let (outcomes, predicates) = (outcomes(asked.outcome)?, predicates(asked.predicate)?);
+        let follow = Follow {
+            window: window(asked.from, asked.to)?,
+            outcomes: &outcomes,
+            predicates: &predicates,
+            depth: depth(asked.depth)?,
+        };
+        let found = self.graph.read().unwrap().path(&subject, &object, &follow);
+        let mut answer = serde_json::to_value(found).map_err(|e| e.to_string())?;
+        answer["depth"] = json!(follow.depth);
+        Ok(answer)
+    }
+
     /// What one entity did to another.
     pub fn between(
         &self,
@@ -318,6 +369,45 @@ pub struct Neighbourhood<'a> {
     pub from: Option<&'a str>,
     pub to: Option<&'a str>,
     pub limit: Option<usize>,
+}
+
+/// A walk or a path, as it is asked for: in words, not yet read. A path
+/// is from `entity` to `object`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Walked<'a> {
+    pub entity: Option<&'a str>,
+    pub object: Option<&'a str>,
+    pub way: Option<&'a str>,
+    /// One, or several with commas between.
+    pub outcome: Option<&'a str>,
+    pub predicate: Option<&'a str>,
+    pub from: Option<&'a str>,
+    pub to: Option<&'a str>,
+    pub depth: Option<usize>,
+    pub limit: Option<usize>,
+}
+
+fn depth(asked: Option<usize>) -> Result<usize, String> {
+    match asked {
+        None => Ok(walk::USUAL_DEPTH),
+        Some(depth) if (1..=walk::MOST_DEPTH).contains(&depth) => Ok(depth),
+        Some(_) => Err(format!("depth is from 1 to {}", walk::MOST_DEPTH)),
+    }
+}
+
+fn several<T>(words: Option<&str>, one: fn(&str) -> Result<T, String>) -> Result<Vec<T>, String> {
+    match words {
+        None => Ok(Vec::new()),
+        Some(words) => words.split(',').map(|word| one(word.trim())).collect(),
+    }
+}
+
+fn outcomes(words: Option<&str>) -> Result<Vec<Outcome>, String> {
+    several(words, outcome)
+}
+
+fn predicates(words: Option<&str>) -> Result<Vec<Predicate>, String> {
+    several(words, predicate)
 }
 
 fn outcome(word: &str) -> Result<Outcome, String> {
@@ -390,6 +480,94 @@ mod tests {
     fn the_table_s_name_is_one_the_store_keeps() {
         assert_eq!(helios_graph::EDGES, helios_store::EDGES);
         assert!(helios_store::RESERVED.contains(&helios_graph::EDGES));
+    }
+
+    #[test]
+    fn a_walk_is_answered_or_said_to_be_wrong() {
+        let edges = held();
+        let back = edges
+            .walk(&Walked {
+                entity: Some("host:web-1"),
+                way: Some("backward"),
+                outcome: Some("succeeded, failed"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(back["way"], "backward");
+        assert_eq!(back["depth"], 4);
+        assert_eq!(back["steps"].as_array().unwrap().len(), 2);
+        assert_eq!(back["steps"][0]["subject"], "address:203.0.113.1");
+        assert_eq!(back["steps"][0]["at"], "2026-12-29T00:11:00.000001Z");
+        let worked = edges
+            .walk(&Walked {
+                entity: Some("host:web-1"),
+                way: Some("backward"),
+                outcome: Some("succeeded"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(worked["steps"].as_array().unwrap().len(), 1);
+        let path = edges
+            .path(&Walked {
+                entity: Some("address:10.0.0.5"),
+                object: Some("host:web-1"),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(path["found"], true);
+        assert_eq!(path["steps"][0]["predicate"], "authenticated_to");
+        for (asked, says) in [
+            (Walked::default(), "entity: which"),
+            (
+                Walked {
+                    entity: Some("host:web-1"),
+                    way: Some("sideways"),
+                    ..Default::default()
+                },
+                "way is forward or backward",
+            ),
+            (
+                Walked {
+                    entity: Some("host:web-1"),
+                    depth: Some(9),
+                    ..Default::default()
+                },
+                "depth is from 1 to 8",
+            ),
+            (
+                Walked {
+                    entity: Some("host:web-1"),
+                    limit: Some(0),
+                    ..Default::default()
+                },
+                "limit is from 1 to 1000",
+            ),
+            (
+                Walked {
+                    entity: Some("host:web-1"),
+                    outcome: Some("succeeded,won"),
+                    ..Default::default()
+                },
+                "outcome is one of",
+            ),
+            (
+                Walked {
+                    entity: Some("host:web-1"),
+                    predicate: Some("poked"),
+                    ..Default::default()
+                },
+                "predicate is one of",
+            ),
+        ] {
+            let why = edges.walk(&asked).unwrap_err();
+            assert!(why.contains(says), "{why}");
+        }
+        let same = Walked {
+            entity: Some("host:web-1"),
+            object: Some("host:WEB-1"),
+            ..Default::default()
+        };
+        assert!(edges.path(&same).unwrap_err().contains("two entities"));
     }
 
     #[test]

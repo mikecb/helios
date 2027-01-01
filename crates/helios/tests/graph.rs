@@ -199,6 +199,44 @@ async fn logins_are_edges_that_can_be_asked_about_and_are_counted_once_after_a_c
     assert_eq!(between["between"][0]["subjects_of_object"], 4);
     assert_eq!(between["between"][0]["objects_of_subject"], 1);
 
+    // How the host's logins came about, the latest first: each address
+    // is one step behind it, and nothing is behind an address.
+    let (status, back) = get(
+        &server,
+        "/v1/graph/walk?entity=host:web-1&way=backward&predicate=authenticated_to",
+    )
+    .await;
+    assert_eq!(status, 200, "{back}");
+    assert_eq!(back["way"], "backward");
+    assert_eq!(back["steps"].as_array().unwrap().len(), 4, "{back}");
+    assert!(
+        back["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|step| step["depth"] == 1 && step["object"] == "host:web-1")
+    );
+    assert_eq!(back["deeper"], false);
+    // What followed from the address that was let in, by what worked.
+    let (_, forward) = get(
+        &server,
+        "/v1/graph/walk?entity=address:10.0.0.5&outcome=succeeded,unknown",
+    )
+    .await;
+    assert_eq!(forward["steps"].as_array().unwrap().len(), 1, "{forward}");
+    assert_eq!(forward["steps"][0]["object"], "host:web-1");
+    assert_eq!(forward["steps"][0]["outcome"], "succeeded");
+    // The address that was refused reached the host by nothing that
+    // worked, and by something that did not.
+    let path = "/v1/graph/path?subject=address:203.0.113.9&object=host:web-1";
+    let (_, refused) = get(&server, &format!("{path}&outcome=succeeded")).await;
+    assert_eq!(refused["known"], true);
+    assert_eq!(refused["found"], false, "{refused}");
+    assert_eq!(refused["whole"], true);
+    let (_, tried) = get(&server, path).await;
+    assert_eq!(tried["found"], true, "{tried}");
+    assert_eq!(tried["steps"][0]["outcome"], "failed");
+
     // The rows are in a table like any other.
     let stored = rows(
         &server,
@@ -228,6 +266,31 @@ async fn logins_are_edges_that_can_be_asked_about_and_are_counted_once_after_a_c
         (
             "/v1/graph/between?subject=host:web-1",
             "object: which, as host:web-1",
+        ),
+        ("/v1/graph/walk?way=forward", "entity: which, as host:web-1"),
+        (
+            "/v1/graph/walk?entity=host:web-1&way=up",
+            "way is forward or backward",
+        ),
+        (
+            "/v1/graph/walk?entity=host:web-1&depth=deep",
+            "depth is a number",
+        ),
+        (
+            "/v1/graph/walk?entity=host:web-1&depth=9",
+            "depth is from 1 to 8",
+        ),
+        (
+            "/v1/graph/path?subject=host:web-1",
+            "object: which, as host:web-1",
+        ),
+        (
+            "/v1/graph/path?subject=host:web-1&object=host:web-1",
+            "subject and object are two entities",
+        ),
+        (
+            "/v1/graph/path?subject=host:web-1&object=host:db-1&limit=5",
+            "limit is not a parameter of this",
         ),
     ] {
         let (status, body) = get(&server, path).await;
