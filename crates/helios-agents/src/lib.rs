@@ -26,7 +26,7 @@ use serde_json::Value;
 pub use anthropic::Client;
 
 mod roles;
-pub use roles::{DETECTION, ONBOARDING, ROLES, Role, SCHEMA, role};
+pub use roles::{DETECTION, ONBOARDING, ROLES, Role, SCHEMA, TRIAGE, TUNING, role};
 
 /// The model a run asks unless told otherwise.
 pub const MODEL: &str = "claude-opus-5-6";

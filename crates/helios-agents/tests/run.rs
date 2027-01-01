@@ -5,7 +5,9 @@
 use std::sync::Mutex;
 
 use anthropic::transport::mock::MockHttpClient;
-use helios_agents::{Answer, Client, ONBOARDING, Outcome, SCHEMA, Settings, Spec, Step, Tools};
+use helios_agents::{
+    Answer, Client, ONBOARDING, Outcome, SCHEMA, Settings, Spec, Step, TRIAGE, TUNING, Tools,
+};
 use serde_json::{Value, json};
 
 /// Tools that answer with what they were asked, and remember it.
@@ -393,7 +395,10 @@ fn a_role_is_fixed_and_none_decides() {
         assert!(role.by.starts_with("agent:"));
         for tool in role.tools {
             assert!(
-                !tool.contains("accept") && !tool.contains("reject") && !tool.contains("decide"),
+                !tool.contains("accept")
+                    && !tool.contains("reject")
+                    && !tool.contains("decide")
+                    && !tool.contains("dispose"),
                 "{tool}"
             );
         }
@@ -404,5 +409,10 @@ fn a_role_is_fixed_and_none_decides() {
     assert!(!SCHEMA.tools.contains(&"propose_source"));
     // The schema agent is given the guide a person writes a pack from.
     assert!(SCHEMA.system.contains("What a mapping may not do"));
-    assert!(helios_agents::role("tuning").is_none());
+    // Who reads a case writes no rule, and who narrows a rule says nothing
+    // of a case.
+    assert!(!TRIAGE.tools.iter().any(|tool| tool.starts_with("propose_")));
+    assert!(!TUNING.tools.contains(&"assess_case"));
+    assert!(TUNING.system.contains("Your role: tuning"));
+    assert!(helios_agents::role("hunting").is_none());
 }

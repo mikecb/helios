@@ -1071,7 +1071,23 @@ impl Proposals {
                 ));
                 let to = helios_types::now_micros();
                 let from = to - REPLAY_MICROS;
-                match crate::replay::replay(api, detection.clone(), true, &rule, from, to).await {
+                // Where it would take a rule's place, that one is run
+                // beside it: what it finds and this would not is what
+                // is taken away, and Helios says so itself.
+                let instead_of = replaces
+                    .then(|| crate::tools::instead_of(api, &detection.id))
+                    .flatten();
+                let replayed = crate::replay::replay(
+                    api,
+                    detection.clone(),
+                    true,
+                    &rule,
+                    instead_of.as_ref(),
+                    from,
+                    to,
+                )
+                .await;
+                match replayed {
                     Err(why) => {
                         use crate::replay::NotReplayed;
                         proposal.why = match why {
@@ -1140,6 +1156,35 @@ impl Proposals {
                                     format!(": {}", caught.join(", "))
                                 }
                             ));
+                        }
+                        if let Some(taken) = &report.takes_away {
+                            why.push_str(&format!(
+                                "; of the events replayed, the rule as it is fires on {} and \
+                                 this would not fire on {} of those",
+                                taken.fires_now, taken.no_longer
+                            ));
+                            if taken.looked_for < taken.no_longer {
+                                why.push_str(&format!(
+                                    ", of which the first {} were looked for among the cases",
+                                    taken.looked_for
+                                ));
+                            }
+                            let cases: Vec<String> = taken
+                                .true_cases
+                                .iter()
+                                .map(|case| format!("case {case}"))
+                                .collect();
+                            match cases.len() {
+                                0 if taken.no_longer == 0 => {}
+                                0 => why.push_str(
+                                    "; none of them is part of a case a person said was true",
+                                ),
+                                _ => why.push_str(&format!(
+                                    "; some of them are part of what a person said was true, \
+                                     which this would not have found: {}",
+                                    cases.join(", ")
+                                )),
+                            }
                         }
                         proposal.state = State::Waiting;
                         proposal.tier = Some(tier);

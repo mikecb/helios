@@ -524,11 +524,11 @@ impl Running {
 
     /// Looks for work for the agents now, as Helios does every so often, and
     /// gives the id of the run it started, if it started one.
-    pub fn look_for_work(&self, now: i64) -> Result<Option<String>> {
+    pub async fn look_for_work(&self, now: i64) -> Result<Option<String>> {
         let Some(agents) = &self.api.agents else {
             return Ok(None);
         };
-        Ok(agents.look(&self.api, now)?.map(|kept| kept.id))
+        Ok(agents.look(&self.api, now).await?.map(|kept| kept.id))
     }
 
     /// Merges the small files of settled hours now.

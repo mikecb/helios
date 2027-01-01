@@ -1672,12 +1672,42 @@ of them to come within reach was the list of names tried one login at a time:
 with derived events (6.6) a rule on the count catches it, and its
 `out_of_reach` became a `caught_by`.
 
-There is no tuning agent yet (step 5), and so no tuning proposal to judge:
-what is judged is what there is, a rule put in another's place and a changed
-mapping. The attacks are synthetic, there being no confirmed cases, and are
-run beside stored events and not injected among them: with rules on one event
-the two give the same answer, and they stop doing so with the first
-derivation, which is when injection is built.
+The attacks are synthetic, and are run beside stored events and not injected
+among them: with rules on one event the two give the same answer, and they
+stop doing so with the first derivation, which is when injection is built.
+
+*Built in step 5: triage and tuning.* Two more roles, run as the others are.
+
+Triage is started by an open case nobody has assessed, the highest score
+first, and before any other work: a person is about to decide on it. It reads
+the case, the graph around its entities and the events, and leaves an
+assessment with the case: what happened, what is usual, a proposed
+disposition (`true`, `benign`, `expected` or `undecided`) and the evidence.
+That is all it can do. An assessment disposes of nothing, is shown with who
+made it, and reaches another agent under names beginning `untrusted_`, since
+it was written by a model that had read the estate's records. A case is read
+again only when an entity joins it that no assessment saw, and not within the
+hour, since whoever a case is about can make it grow.
+
+Tuning is started by the dispositions: of the cases a detection had a part in
+that were disposed of since its cases were last read, three or more, and four
+in five benign or expected. It proposes the rule narrowed, in the rule's
+place, which is a change and waits for a person. The second point of 12.2 is
+Helios's to answer and not the agent's: a rule replayed in place of a
+detection is run beside it, and the replay says how many events the detection
+fires on, how many of those the rule would not, and which cases a person said
+were true any of those is part of. A signal is part of a case where it names
+an entity the case has an alert on and happened between the first and the
+last of that alert's signals. The same is worked out again when the rule is
+proposed and written into why the proposal stands as it does. Losing a
+planted attack refuses a proposal; losing a true case does not, and is put
+before the person deciding, because which events were a case's is matched by
+entity and time and is not exact.
+
+Not built of 12.1's rows: a referral to Horae from triage (13.3, next); a
+changed threshold or an exception that ends, from tuning, which narrows a
+rule's condition only; tuning started by a detection that never fires or by
+more alerts than a person can work.
 
 Not built: acting for a principal, since there are none; and the proposal
 naming the records it was drawn from, beyond the samples it carries and the
@@ -2107,7 +2137,9 @@ Licence: MIT, as the siblings.
    with its hardware address (5.3); two counting baselines over the graph, whose
    signals name entities (9.3); signals that land on entities and add up to
    alerts, alerts that join cases, dispositions, and the `detections` feed (9.5,
-   13.2). Next: the triage and tuning agents.*
+   13.2); the triage agent, which leaves an assessment with a case, and the
+   tuning agent, which proposes a rule narrowed and is answered by what that
+   would take away (12.4). Next: referrals to Horae and the `usage` feed.*
 6. **Graph patterns.** Rego, path questions, the anti-join with Nomos. Outcomes on
    edges, exploration and decoy patterns, where a case could go next. Requests for
    containment.
@@ -2225,6 +2257,9 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
 | How signals add up | A sum over detections of a saturating count with a one-day half-life, so that it is the same in any order and one noisy detection cannot open an alert that several agreeing would (9.5) | 2026-12-31 |
 | Which entities a rule's signal is on | Those its dataset's interactions and bindings name, read from the event: a rule does not have to say (9.5) | 2026-12-31 |
 | What a disposition spends | What happened to the case's entities before it, by the event's time: the time a signal was found changes when the log is replayed (9.5) | 2026-12-31 |
+| What triage may do | Leave an assessment with an open case. It proposes a disposition and a person disposes: the agent that reads what an adversary wrote has no tool that closes what the adversary is in (12.4) | 2027-01-01 |
+| What a narrowed rule is judged by | Helios runs it beside the rule it would replace and says what that one finds and it would not, and which true cases that touches. The proposer's account of it is not evidence. A lost planted attack refuses; a lost true case is shown to whoever decides (12.4) | 2027-01-01 |
+| When a detection's cases are read for tuning | Three or more disposed of since they were last read, four in five benign or expected. Counted from the last reading, so that a run that found nothing to narrow is not repeated over the same cases (12.4) | 2027-01-01 |
 | What is published in `events` | What a derivation says to, with `publish: true`. Lines are written as events are made and a repeated or earlier telling is not written, so at-least-once tellings are published once (13.2) | 2026-12-31 |
 | What `series` is of | Each dataset by the hour, by time of receipt, and each key of a published rate. Not each sender: those are too many (13.2) | 2026-12-31 |
 | Helios's own outage and a rate | The buckets Helios was stopped for are not judged or learnt from (6.6) | 2026-12-31 |
@@ -2319,8 +2354,10 @@ Steps 1 to 3 need nothing from the siblings and are useful alone.
     Code login or an API key), or something of Helios's own? And which model does
     which role, given triage runs on every case and onboarding rarely.
     *Taken for the first two roles (18): a loop of Helios's own on the Messages
-    API, one model for both. Which model does which role is open still, and
-    presses once triage runs on every case.*
+    API, one model for both. Which model does which role is open still. Triage
+    now runs on every case, on the same model and out of the same daily
+    allowance as the rest, which is the first thing to revisit once cases are
+    real.*
 12. **The corpus of planted attacks** (12.4). Where it comes from before there are
     confirmed cases: public datasets, an attack simulator, or written by hand.
 13. **Who approves.** The siblings give every norm an owner. Who owns a detection,
