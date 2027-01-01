@@ -714,6 +714,60 @@ async fn accounts_that_come_from_one_address_few_do_share_it() {
     let (status, _) = get(&server, "/v1/graph/shares").await;
     assert_eq!(status, 400);
 
+    // What root did, summed up: one thing, to a host and by way of an
+    // address, and both were refused. (The edges to the host may not be
+    // told of yet.)
+    let started = std::time::Instant::now();
+    let profile = loop {
+        let (status, found) = get(&server, "/v1/graph/profile?entity=user:root").await;
+        assert_eq!(status, 200);
+        if found["events"] == 2 {
+            break found;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "root's logins were not both told of: {found}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(profile["known"], true);
+    assert_eq!(profile["refused"], 2);
+    assert_eq!(profile["active_days"], 1);
+    assert_eq!(profile["others"], 2);
+    assert_eq!(profile["hours_of"], 2);
+    assert_eq!(profile["hours"].as_array().unwrap().len(), 24);
+    assert_eq!(profile["weekdays"].as_array().unwrap().len(), 7);
+    let did: Vec<(&str, &str, &str)> = profile["did"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| {
+            (
+                one["predicate"].as_str().unwrap(),
+                one["to"].as_str().unwrap(),
+                one["outcome"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert!(
+        did.contains(&("authenticated_to", "host", "failed")),
+        "{profile}"
+    );
+    assert!(did.contains(&("used", "address", "failed")), "{profile}");
+    assert_eq!(profile["days"].as_array().unwrap().len(), 1);
+    // Two logins are too little to compare root with anybody, and that
+    // is said and is no error.
+    let (status, alike) = get(&server, "/v1/graph/resembles?entity=user:root").await;
+    assert_eq!(status, 200);
+    assert_eq!(alike["known"], true);
+    assert_eq!(alike["enough"], false);
+    assert_eq!(alike["events"], 2);
+    assert_eq!(alike["resembles"], serde_json::json!([]));
+    assert_eq!(alike["usual"], Value::Null);
+    let (status, wrong) = get(&server, "/v1/graph/resembles?entity=user:root&limit=0").await;
+    assert_eq!(status, 400);
+    assert_eq!(wrong["error"], "limit is from 1 to 1000");
+
     // How an account came is not what it did to anything: it is in the
     // graph, and not in what Nomos is told accounts used.
     let flushed = reqwest::Client::new()

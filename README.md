@@ -253,6 +253,8 @@ the same token as the rest:
 | `graph_neighbours`, `graph_between`, `graph_meant` | What an entity did and had done to it, whether one did something to another before, and what a name meant at a time |
 | `graph_walk`, `graph_path` | What followed from an entity or how something came about, each step later than the last, and whether one entity could have reached another that way |
 | `graph_shares` | What an entity shares that few share, such as an address only two accounts come from, and with whom |
+| `graph_profile` | What an entity did over a time, summed up: how much, at what hours and on which days, what kinds of thing, and how much was refused |
+| `graph_resembles` | Who an entity acts like beyond what its peers do, and who it takes turns with |
 | `graph_reach` | Where a case or any entities could go next: what they could get to by what they have done before, by who is left on a host, and by what Nomos says rests on or is connected to a thing, and how near that is to a critical system |
 | `list_cases`, `get_case` | The cases there are and what a person said each was; one case with its alerts, what has been said of it, and the signals on its entities with the events they fired on |
 | `assess_case` | Leaves with an open case what a reader made of it: what happened, what is usual, and what it proposes the case was. The case stays open |
@@ -1033,7 +1035,7 @@ meant in the last three days. Both of the others give, with each entity, the
 names it went by in the events (`written_as`). An entity is written
 `kind:name`. Agents ask the same questions over MCP (`graph_neighbours`,
 `graph_between`, `graph_meant`, `graph_walk`, `graph_path`, `graph_reach`,
-`graph_shares`).
+`graph_shares`, `graph_profile`, `graph_resembles`).
 
 `walk` follows edges from an entity, and only ever in the order they happened
 (DESIGN 7.4). Forward (the default) it gives what followed: each entity that
@@ -1134,6 +1136,55 @@ curl -sS 'http://127.0.0.1:8760/v1/graph/shares?entity=user:deploy'
 - An address the whole Internet is behind (a carrier's gateway, a VPN's exit)
   can be carried by just two of your accounts and look rare. Helios knows how
   many of *its* entities carry a thing, and nothing of the world's.
+
+`profile` sums up what an entity did over a time (DESIGN 7.2): how many
+times, on how many days and to how many things, how many were refused, at
+what hours of the day and days of the week, what it did to what kind of thing
+and how it went, and day by day.
+
+```bash
+curl -sS 'http://127.0.0.1:8760/v1/graph/profile?entity=user:deploy&from=2026-12-01'
+```
+
+`resembles` asks who acts like an entity beyond what its peers do
+(DESIGN 7.1):
+
+```bash
+curl -sS 'http://127.0.0.1:8760/v1/graph/resembles?entity=user:deploy'
+```
+
+An entity's peers are the others of its kind that did at least twenty things
+in the time asked about. How alike two are is how far their hours of the day
+and their mix of what they did point the same way, from nothing to one. That
+is set against how alike each of the two is to everybody else. A team that all
+keep office hours are alike, and none resembles another, since that is what
+their peers do. Two that keep the same odd hours where nobody else does
+resemble each other: `resembles` lists those whose likeness is three spreads
+past what is usual, for the entity and for the other both.
+
+`takes_turns` lists those busy on its quiet days and quiet on its busy ones,
+where the two together are at least twice as steady as either alone: accounts
+worked in shifts, or one load split across several to keep each under a line.
+
+- **A resemblance accuses nobody**, as a share does not.
+- Both look back ninety days unless `from` says. That is as long as the hour
+  of a thing is kept: edges are by the minute for two days, by the hour for
+  ninety and by the day beyond, so a profile of last year says the days and
+  has `hours_of` at nothing, and likeness there is by the mix alone.
+- Hours are by the clock in UTC. Nothing knows where an account's person is.
+- A profile counts what the entity did, and not what was done to it.
+- With fewer than ten peers nothing is known of what peers usually are:
+  `usual` is null and nobody resembles anybody. `enough` is false where the
+  entity itself did too little. At most two thousand peers are compared, those
+  that did the most (`peers_left_out`).
+- Because a likeness must be rare, three accounts alike among a dozen are not
+  found, and the same three among thirty are. Taking turns needs fourteen days
+  between the first and the last of either.
+- The thresholds (twenty, ten, three spreads, minus a half, twice as steady)
+  are guesses, and have been tried on made-up activity only.
+- It is worked out when asked, from the edges in memory, by reading every
+  edge of every peer. Profiles are not yet kept, so one is only as old as
+  the edges are.
 
 A pack's patterns say what to make of an edge and the graph around it
 ([packs/README.md](packs/README.md#patterns); DESIGN 9.2). Each is a file of

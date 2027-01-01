@@ -13,6 +13,7 @@ pub mod bindings;
 pub mod estate;
 mod graph;
 pub mod pattern;
+pub mod profile;
 pub mod reach;
 pub mod shares;
 mod table;

@@ -68,6 +68,51 @@ pub fn shares(edges: &Edges, asked: &Sharing<'_>, now: i64) -> Result<Value, Str
     serde_json::to_value(found).map_err(|e| e.to_string())
 }
 
+/// A question about how one entity acts, as it was asked.
+#[derive(Default)]
+pub struct Acting<'a> {
+    pub entity: Option<&'a str>,
+    pub from: Option<&'a str>,
+    pub to: Option<&'a str>,
+    pub limit: Option<usize>,
+}
+
+impl Acting<'_> {
+    /// The entity and the time asked about: ninety days, where it does
+    /// not say from when, which is as far back as the hour of a thing is
+    /// kept.
+    fn read(&self, now: i64) -> Result<(Entity, Window), String> {
+        let entity = Entity::parse(self.entity.ok_or("entity: which, as user:deploy")?)?;
+        let mut window = window(self.from, self.to)?;
+        if window.from.is_none() {
+            window.from = Some(window.to.unwrap_or(now) - SHARE_BACK);
+        }
+        Ok((entity, window))
+    }
+}
+
+/// What an entity did over a time, summed up (DESIGN 7.2): how much, at
+/// what hours and on which days, what kinds of thing and how it went.
+pub fn profile(edges: &Edges, asked: &Acting<'_>, now: i64) -> Result<Value, String> {
+    let (entity, window) = asked.read(now)?;
+    let found = edges.with(|graph| helios_graph::profile::profile_of(graph, &entity, window));
+    serde_json::to_value(found).map_err(|e| e.to_string())
+}
+
+/// Who an entity acts like beyond what its peers do, and who it takes
+/// turns with (DESIGN 7.1, 7.4).
+pub fn resembles(edges: &Edges, asked: &Acting<'_>, now: i64) -> Result<Value, String> {
+    let (entity, window) = asked.read(now)?;
+    let limit = match asked.limit {
+        None => USUAL_NEIGHBOURS,
+        Some(limit) if (1..=MOST_NEIGHBOURS).contains(&limit) => limit,
+        Some(_) => return Err(format!("limit is from 1 to {MOST_NEIGHBOURS}")),
+    };
+    let found =
+        edges.with(|graph| helios_graph::profile::resembles_of(graph, &entity, window, limit));
+    serde_json::to_value(found).map_err(|e| e.to_string())
+}
+
 /// A question about what is within reach, as it was asked.
 #[derive(Default)]
 pub struct Reaching<'a> {

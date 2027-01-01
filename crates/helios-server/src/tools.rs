@@ -555,6 +555,33 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "graph_profile",
+            description: "What an entity did over a time, summed up: how many times                 (`events`), on how many days and to how many things, how many were                 refused, at what hours of the day (`hours`, 24 counts from midnight UTC)                 and days of the week (`weekdays`, from Monday), what it did to what kind                 of thing and how it went (`did`), and day by day (`days`). It counts                 what the entity did, and not what was done to it. Ask it of the weeks                 before a signal to see what is usual for an entity, and of the day of                 the signal to see what was not. The hour of a thing is kept for ninety                 days: `hours_of` says how many of the events `hours` counts.",
+            input: object(
+                json!({
+                    "entity": {"type": "string", "description": "As kind:name"},
+                    "from": {"type": "string",
+                        "description": "Ninety days before `to`, where left out"},
+                    "to": {"type": "string"},
+                }),
+                &["entity"],
+            ),
+        },
+        Tool {
+            name: "graph_resembles",
+            description: "Who an entity acts like, beyond what its peers do, and who it                 takes turns with. Its peers are the others of its kind that did at least                 twenty things in the time asked about. `resembles` are those as alike to                 it in their hours of the day and in what they did as is rare both for it                 and for them (`beyond`, in spreads past what is usual): a team that all                 keep office hours are alike and none resembles another. `takes_turns`                 are those busy on its quiet days and quiet on its busy ones, the two                 together steadier than either: accounts worked in shifts, or one load                 split across several. `usual` is null and `resembles` empty with fewer                 than ten peers, and `enough` false where the entity itself did too                 little. It accuses nobody: it is something to weigh with the rest.",
+            input: object(
+                json!({
+                    "entity": {"type": "string", "description": "As kind:name"},
+                    "from": {"type": "string",
+                        "description": "Ninety days before `to`, where left out"},
+                    "to": {"type": "string"},
+                    "limit": {"type": "integer"},
+                }),
+                &["entity"],
+            ),
+        },
+        Tool {
             name: "assess_case",
             description: "Leaves an assessment with an open case, for the person who will \
                 dispose of it: what happened, what is usual for the entities in it, what \
@@ -670,6 +697,8 @@ pub(crate) async fn call_as(
         "refer_case" => refer_case(api, by, arguments).await,
         "graph_reach" => graph_reach(api, arguments).await,
         "graph_shares" => graph_shares(api, arguments),
+        "graph_profile" => graph_acting(api, arguments, crate::graph::profile),
+        "graph_resembles" => graph_acting(api, arguments, crate::graph::resembles),
         "list_proposals" => list_proposals(api, arguments),
         "get_proposal" => get_proposal(api, arguments),
         _ => unreachable!("every tool listed is run here"),
@@ -1032,6 +1061,22 @@ fn graph_shares(api: &Api, arguments: &Arguments) -> Result<Value, Failed> {
         limit: maybe_number(arguments, "limit", crate::graph::MOST_NEIGHBOURS as u64)?,
     };
     crate::graph::shares(&api.core.graph, &asked, helios_types::now_micros())
+        .map_err(|why| failed("invalid_arguments", why))
+}
+
+/// A question about how one entity acts, answered by `answer`.
+fn graph_acting(
+    api: &Api,
+    arguments: &Arguments,
+    answer: fn(&crate::graph::Edges, &crate::graph::Acting<'_>, i64) -> Result<Value, String>,
+) -> Result<Value, Failed> {
+    let asked = crate::graph::Acting {
+        entity: text(arguments, "entity")?,
+        from: text(arguments, "from")?,
+        to: text(arguments, "to")?,
+        limit: maybe_number(arguments, "limit", crate::graph::MOST_NEIGHBOURS as u64)?,
+    };
+    answer(&api.core.graph, &asked, helios_types::now_micros())
         .map_err(|why| failed("invalid_arguments", why))
 }
 
