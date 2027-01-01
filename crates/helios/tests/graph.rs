@@ -689,8 +689,20 @@ async fn accounts_that_come_from_one_address_few_do_share_it() {
     let (_, ann) = get(&server, "/v1/graph/shares?entity=user:ann").await;
     assert_eq!(ann["shares"][0]["with"], "user:deploy");
     for alone in ["user:root", "user:bob"] {
-        let (_, found) = get(&server, &format!("/v1/graph/shares?entity={alone}")).await;
-        assert_eq!(found["known"], true, "{found}");
+        // Each line is told of when its own second is over, so the last
+        // sent may not be yet.
+        let started = std::time::Instant::now();
+        let found = loop {
+            let (_, found) = get(&server, &format!("/v1/graph/shares?entity={alone}")).await;
+            if found["known"] == true {
+                break found;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "{alone} was not told of: {found}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
         assert_eq!(found["shares"].as_array().unwrap().len(), 0, "{found}");
     }
     let (_, root) = get(&server, "/v1/graph/shares?entity=user:root").await;
