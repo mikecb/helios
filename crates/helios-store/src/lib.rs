@@ -55,6 +55,7 @@ pub const RESERVED: &[&str] = &[
     "sources",
     "detections",
     "attacks",
+    "indicators",
 ];
 
 /// The table of what detections found. Helios fills it; no dataset does.

@@ -820,8 +820,8 @@ table of signals, so that membership as now known is what counts. The published
 
 Marks are the things members are joined by sharing. A mark used with success by
 somebody who is not a member makes a signal of kind `indicator` on them, the thing
-and the ring. That is the only indicator there is so far: 9.4's matching of
-indicators from outside is not built.
+and the ring. Marks are kept with their rings and matched on edges; they are not
+rows of the table of indicators from outside (9.4).
 
 ### 7.4 Questions
 
@@ -1359,6 +1359,40 @@ Helios makes indicators as well as reading them. A ring's marks (a payment
 instrument, a network, a device, a pattern of behaviour) are published to the same
 dataset and matched on arrival, so the next account of a known ring is recognised
 when it signs up and not a month later.
+
+*As built.* An indicator is an address or a network of them, a domain, a file's
+hash or a certificate's fingerprint, known by its kind, its value and who says
+so. It has the interval its source held it bad over (`since`, and `until`, which
+is empty while it still does), when Helios learned of it, a level and a note.
+They are told to Helios a line each (`POST /v1/indicators`, `helios indicator
+add`), kept in `indicators.sqlite`, and held in memory, a million at most. One
+told again is said as it now is and keeps when it was first learned of. One its
+source lets go of is given an end and not deleted.
+
+- **On arrival.** Every event of a dataset with a mapping is looked through, in
+  the columns OCSF says hold such a thing: an address wherever the table has one
+  (`ip_t`), a host's name (`hostname_t`), the value of a fingerprint
+  (`file_hash_t`), a certificate's where it is under one. So an indicator is
+  found wherever an event has it, and not only where a rule thought to look. An
+  address is matched to itself and to each network it is in, a domain to itself
+  and each name it is under. An event that names one, at a time its source held
+  it bad by the event's own time, makes one signal of kind `indicator`,
+  `helios/indicator`, as severe as the gravest it named. The signal carries the
+  event with what it named and where under `helios.indicators`, and lands on the
+  entities the event is about as a rule's does. *The match is written on the
+  copy of the event the signal carries; the event's own row is as it was.*
+- **At query.** The indicators are the table `indicators`, to be joined to any
+  other. `learned_at` beside an event's `time` says whether Helios knew when the
+  event happened.
+- **Backwards** is not built (step 9): nothing searches what is stored when an
+  indicator arrives. The join does it when a person asks.
+
+Also not built: fetching a feed, or reading STIX, TAXII or MISP (something has
+to send the lines); kinds beyond the four (a URL, an e-mail address); looking in
+records that have no mapping, or in derived events; anything that says an
+indicator is too common to mean something, beyond refusing a network wider than
+/8; and a ring's marks as rows of this table, which stay with their rings (7.3).
+Anyone with a token may tell Helios of indicators.
 
 ### 9.5 From signals to cases
 
@@ -2407,8 +2441,8 @@ Licence: MIT, as the siblings.
 7. **Rings and the slow path.** Profiles, shares and resembles, ring finding,
    scheduled detections over months, signals on rings, ring marks as indicators.
    Restricted cases. *Built*, with what each falls short of in the notes of
-   7.2, 7.3, 9.7 and 14: indicators from outside (9.4) and access by dataset
-   (14) are not.
+   7.2, 7.3, 9.4, 9.7 and 14: indicators from outside are matched on arrival
+   and at query (9.4); access by dataset (14) is not built.
 8. **Scale out.** Split roles, PostgreSQL, S3. Load tests at 20 TB a day.
 9. **Heavier models.** Sequence, embedding and graph models, each against its
    baseline. Threat intelligence backwards. A pack for abuse of an API.

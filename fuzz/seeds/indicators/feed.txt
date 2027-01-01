@@ -1,0 +1,10 @@
+# a feed
+203.0.113.9
+198.51.100.0/24
+2001:db8::/32
+evil.example
+*.bad.example.
+d41d8cd98f00b204e9800998ecf8427e
+{"value": "bad.example", "source": "them", "level": "high", "from": "2026-12-01T00:00:00Z", "until": "2026-12-31T00:00:00Z", "note": "seen"}
+{"value": "D4:1D:8C:D9:8F:00:B2:04:E9:80:09:98:EC:F8:42:7E", "kind": "certificate"}
+{"value": "::ffff:203.0.113.9", "kind": "address"}

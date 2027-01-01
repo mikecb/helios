@@ -80,6 +80,30 @@ impl Client {
             .await
     }
 
+    /// Sends text as it is, with what is said of it beside it.
+    pub(crate) async fn post_text(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        body: String,
+    ) -> Result<Value> {
+        let request = reqwest::Client::new()
+            .post(format!("{}{path}", self.url))
+            .query(query)
+            .header("content-type", "text/plain; charset=utf-8")
+            .body(body);
+        self.send(request).await
+    }
+
+    pub(crate) async fn get_with(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
+        self.send(
+            reqwest::Client::new()
+                .get(format!("{}{path}", self.url))
+                .query(query),
+        )
+        .await
+    }
+
     pub(crate) async fn post(&self, path: &str, body: Value) -> Result<Value> {
         let request = reqwest::Client::new()
             .post(format!("{}{path}", self.url))

@@ -4,6 +4,7 @@ mod bench;
 mod case;
 mod derivation;
 mod detection;
+mod indicator;
 mod pack;
 mod pattern;
 mod proposal;
@@ -52,6 +53,9 @@ enum Command {
     Pattern(pattern::PatternArgs),
     /// See the cases a running Helios has open, and say what one was.
     Case(case::CaseArgs),
+    /// Tell a running Helios what somebody says is bad (addresses,
+    /// domains, hashes, certificates), and see what it has been told.
+    Indicator(indicator::IndicatorArgs),
     /// See the rings a running Helios has found: who is in each and what
     /// ties them.
     Ring(ring::RingArgs),
@@ -233,6 +237,7 @@ fn main() -> Result<()> {
             Command::Detection(args) => detection::run(args).await,
             Command::Pattern(args) => pattern::run(args).await,
             Command::Case(args) => case::run(args).await,
+            Command::Indicator(args) => indicator::run(args).await,
             Command::Ring(args) => ring::run(args).await,
             Command::Attack(args) => attack::run(args).await,
             Command::Derivation(args) => derivation::run(args).await,

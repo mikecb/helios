@@ -1,0 +1,24 @@
+# a feed
+203.0.118.198.
+351.100.0/24
+2104:db8::/32
+evil.example
+*.bad.example.
+d41d8cd98f00b204e9800998ecf8427e
+{"vaigh", "froÿÿÿÿÿÿÿ
+0.113.9
+198.51.100.0/24
+2401:db8::/32
+evil.example
+*.bad.example.
+d41d8cd24
+2104:db8::/32
+evil.example
+*.bad.example.
+d41d8cd98f00b204e9800998ecf8427e
+{"vaigh", "from":
+203.0.113.9K198.51.100.0/24
+2401:db8::/32
+evil.example
+*.bad.example.
+d41d8cd98fss"}

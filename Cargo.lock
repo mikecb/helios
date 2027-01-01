@@ -2874,6 +2874,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "helios-map",
+ "helios-ocsf",
  "helios-types",
  "ipnet",
  "regex",

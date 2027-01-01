@@ -12,6 +12,7 @@ arrow.workspace = true
 base64.workspace = true
 chrono.workspace = true
 helios-map.workspace = true
+helios-ocsf.workspace = true
 helios-types.workspace = true
 ipnet.workspace = true
 regex.workspace = true

@@ -15,6 +15,7 @@ pub mod derive;
 pub mod detect;
 pub mod feeds;
 pub mod graph;
+pub mod indicators;
 mod mcp;
 pub mod nomos;
 pub mod nudge;
@@ -318,6 +319,7 @@ pub async fn start(config: Config) -> Result<Running> {
         nomos: Arc::new(nomos::Nomos::open(&config.data_dir)?),
         nudges: nudge::Nudges::new(&config.nudge)?,
         rings: Arc::new(rings::Rings::open(&config.data_dir).await?),
+        indicators: Arc::new(indicators::Indicators::open(&config.data_dir).await?),
         people: Arc::new(people),
         stats,
         time_bounds: config.time_bounds,
