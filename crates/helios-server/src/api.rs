@@ -74,6 +74,7 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/detections", get(detections))
         .route("/v1/attacks", get(attacks))
         .route("/v1/derivations", get(derivations))
+        .route("/v1/derivations/{pack}/{name}/replay", post(rederive))
         .route("/v1/graph/neighbours", get(graph_neighbours))
         .route("/v1/graph/between", get(graph_between))
         .route("/v1/graph/walk", get(graph_walk))
@@ -1029,6 +1030,31 @@ async fn attacks(State(api): State<Api>) -> Response {
     Json(json!({ "attacks": api.core.detections.attacks() })).into_response()
 }
 
+/// `POST /v1/derivations/{pack}/{name}/replay`: the derivation run over
+/// what is stored, and what it makes set beside what its table holds
+/// (DESIGN 6.3). Nothing is written.
+async fn rederive(
+    State(api): State<Api>,
+    Path((pack, name)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let (asked, from, to) = match ReplayAsked::read(&body) {
+        Ok(read) => read,
+        Err(response) => return response,
+    };
+    let id = format!("{pack}/{name}");
+    let Some(kept) = api.core.derivations.kept(&id) else {
+        return error(
+            StatusCode::NOT_FOUND,
+            &format!("no pack has a derivation {id}"),
+        );
+    };
+    match crate::rederive::rederive(&api, &kept, asked.derivation.as_deref(), from, to).await {
+        Ok(report) => Json(report).into_response(),
+        Err(why) => not_replayed(why),
+    }
+}
+
 /// `GET /v1/derivations`: every derivation the packs have, whether it is
 /// running, and what has become of the events it read.
 async fn derivations(State(api): State<Api>) -> Response {
@@ -1098,6 +1124,9 @@ struct ReplayAsked {
     /// The rule, where it is not one of a pack's.
     #[serde(default)]
     rule: Option<String>,
+    /// For a derivation: the text to run in place of the pack's.
+    #[serde(default)]
+    derivation: Option<String>,
 }
 
 impl ReplayAsked {

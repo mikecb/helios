@@ -414,6 +414,41 @@ impl Derivations {
         places
     }
 
+    /// A derivation a pack keeps, by the name it is known by: whether or
+    /// not it is running.
+    pub fn kept(&self, name: &str) -> Option<KeptDerivation> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .kept
+            .iter()
+            .find(|kept| kept.derivation.name(&kept.pack) == name)
+            .cloned()
+    }
+
+    /// Every dataset a running derivation makes as events, as another
+    /// derivation would read it: with its table, and how deep it is.
+    pub fn readable(&self) -> Vec<(String, helios_derive::Readable)> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .engine
+            .running()
+            .iter()
+            .filter(|running| running.derivation.definition.table().is_none())
+            .filter_map(|running| {
+                let mut readable = running.derivation.readable();
+                let (table, schema) = inner.tables.get(&readable.described.name)?;
+                readable.described.columns = schema.fields().clone();
+                Some((table.clone(), readable))
+            })
+            .collect()
+    }
+
+    /// The table a dataset made by a running derivation is kept in, and
+    /// its columns.
+    pub fn table(&self, dataset: &str) -> Option<(String, SchemaRef)> {
+        self.inner.lock().unwrap().tables.get(dataset).cloned()
+    }
+
     /// What is held now, to be written once the tables hold what it rests
     /// on.
     pub fn keep(&self) -> Snapshot {

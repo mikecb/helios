@@ -1074,8 +1074,7 @@ What to know about it:
   after it happened, thirty seconds unless its derivation says: that long is
   waited for an earlier event still on its way.
 - Aggregates, spans, three state changes (appeared, gone silent, and a rate
-  that left what is usual for it), sequences and fusions are built. Running a
-  derivation again over what is stored when it changes is not.
+  that left what is usual for it), sequences and fusions are built.
 - A rate is judged against its own key's past and nothing else, three buckets
   late, and has been measured only on made-up series
   ([packs/README.md](packs/README.md#a-rate-that-departed) has the numbers).
@@ -1085,6 +1084,64 @@ What to know about it:
 - A fusion's accounts are of one thing by having the same values in the same
   columns. Two logs that name a host differently are not fused until Helios
   knows they are one host (DESIGN 7).
+
+### Deriving again
+
+A derivation can be run again over what is stored, to see whether it makes what
+it made, or what a change to it would change:
+
+```bash
+./target/release/helios derivation replay sshd/password_guessed --from 7d
+```
+
+```bash
+./target/release/helios derivation replay sshd/password_guessed --from 1h --as my_password_guessed.yml
+```
+
+```text
+sshd/password_guessed  One address kept failing to log in to one account
+aggregate as sshd.password_guessed, run as the text given has it
+events that began from 2027-01-01T04:28:08.354075Z to 2027-01-01T05:28:08.354075Z
+read 6 of sshd, from 2027-01-01T04:22:38.354075Z to 2027-01-01T05:28:08.374498Z
+makes 1; the table holds 1
+         0 the same
+         1 changed
+         0 made now and not stored
+         0 stored and not made now
+stored: 1 made by the text f1f2b9de6a92
+changed: 2027-01-01T05:25:00Z {"address":"203.0.113.9","user":"root"}, of 5
+  severity: was "Medium", now "High"
+  severity_id: was 3, now 4
+```
+
+(The layout is what a test's run printed; the names and numbers here are put in
+by hand to show it.)
+
+It starts with nothing held, reads the events the derivation reads in the order
+Helios received them, and closes windows as they were closed when the events
+arrived. Events are matched by `metadata.uid`, which is the same whatever the
+text, and the newest telling of each is compared, leaving out when Helios said
+it and which text did. `--from` and `--to` are by when a derived event began;
+reading starts earlier and ends later by as long as the derivation may hold
+anything. `--json` gives it all, with a few events of each kind whole.
+`POST /v1/derivations/{pack}/{name}/replay` is the same.
+
+What to know about it:
+
+- Nothing is written. It says what differs; it does not correct the table, and
+  it does not run by itself when a derivation changes.
+- It runs one derivation. Where that reads another's events, it reads them as
+  they are stored.
+- Events are as they were mapped when they were stored. It says nothing of what
+  a changed mapping would change.
+- What learns what is usual (`new`, `silent`, a rate) begins with nothing at the
+  start of what it reads, where the running one has learnt for as long as it
+  has run. The answer says so, and differences at the start may be that alone.
+- An event still open says as much as there was when it was told of, which
+  depends on how events arrived together. The answer counts those.
+- Interactions and bindings make rows of the graph's tables and not events, and
+  are not run again.
+- One replay takes ten minutes at most and compares 200,000 events at most.
 
 ### The graph
 
@@ -1548,8 +1605,7 @@ the changes after it. What to know about it:
 
 - A replay is of one detection, takes ten minutes at most, and is not kept
   beyond its counts. A rule on a derived dataset replays over the events
-  that were derived; a derivation itself cannot yet be run again over what is
-  stored.
+  that were derived, and not over what the derivation would make now.
 - Nothing weighs a replay but the one count that lets a new rule be turned on
   unseen. A person reads it and decides.
 - A proposed detection is one Sigma rule for one dataset, in the pack that

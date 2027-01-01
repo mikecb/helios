@@ -646,8 +646,31 @@ as it is written; what follows is what was decided in building it.
   still worth a week of saying so. Measured on synthetic series only
   (packs/README).
 - **A changed derivation starts again.** Its state is kept by the hash of its text,
-  so a new text takes up nothing of the old. Deriving again over what is stored,
-  and reporting the difference (6.3), is not built.
+  so a new text takes up nothing of the old.
+- **Deriving again (6.3).** `helios derivation replay <pack>/<name> --from --to`
+  runs a derivation over what is stored and sets what it makes beside what its
+  table holds. It starts with nothing held, reads each dataset the derivation
+  reads in the order Helios received it, and closes windows as the received
+  times pass them, as they were closed when the events arrived. It reads from
+  before the time asked about and to after it, by as long as the derivation may
+  hold anything, and compares the events that began in that time: by id, which
+  is the same whatever the text, the newest telling of each, leaving out when
+  Helios said it and which text did. The answer is four counts (the same,
+  changed, made now and not stored, stored and not made now), by day, with a few
+  of each whole and where a changed one differs. `--as <file>` runs a text in
+  place of the pack's, which is how a change is seen before it is made. A
+  derivation that reads another's events reads the tellings its `takes` says,
+  as they are stored. Nothing is written.
+
+  What it is not: it is asked for by a person and does not run by itself when a
+  text changes; it reports the difference and does not write the events that
+  would correct the table; it runs one derivation, so what that reads from
+  another is what was stored and not that derived again; events are as they
+  were mapped when they were stored, so it says nothing of a changed mapping;
+  interactions and bindings, whose rows are not events, are not run again; and
+  what learns (a state change) begins with nothing, and says so, where the
+  running one has learnt for as long as it has run. Ten minutes and 200,000
+  events are the most at once.
 
 ## 7. The behaviour graph
 
@@ -1427,6 +1450,10 @@ parts); disposition by an agent (12); cases about people kept apart (14).
 `helios replay <definition> --from --to` runs a derivation or a detection over
 stored tables on event time and reports what it would have emitted. Enabling one, or
 a new version of one, requires a replay on record.
+
+*As built, a derivation is replayed by `helios derivation replay` (6.6), and no
+replay of one is required or kept: a derivation runs as soon as its pack is
+loaded.*
 
 *Built in step 3: turning on.* A detection is a rule of a pack, named by both
 (`sshd/root_login_accepted`). It does nothing until a person turns it on, and
@@ -2344,8 +2371,10 @@ Licence: MIT, as the siblings.
    restart, and their events in tables of their own; rules on what derivations
    make (6.6); Sigma's correlations (9.1); sequences and fusion; a rate that
    left what is usual for it (9.3); the `events` and `series` feeds (13.2).
-   `detections` came with alerts and cases in step 5. Not built: Horae reading
-   the feeds, which is a change to Horae; deriving again over what is stored.*
+   `detections` came with alerts and cases in step 5; deriving again over what
+   is stored, as a question a person asks (6.6). Not built: Horae reading the
+   feeds, which is a change to Horae; deriving again by itself when a text or a
+   mapping changes, and writing what it finds.*
 5. **Entities and the graph.** Bindings, Nomos's `catalog` and `structure`,
    interactions, edge summaries, first-seen and neighbourhood queries. Counting
    baselines. Alerts and cases. The triage and tuning agents. Referrals to Horae.

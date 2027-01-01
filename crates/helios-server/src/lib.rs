@@ -22,6 +22,7 @@ pub mod patterns;
 pub mod people;
 mod process;
 pub mod proposals;
+pub mod rederive;
 pub mod replay;
 pub mod rings;
 mod route;
