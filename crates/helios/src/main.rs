@@ -213,6 +213,20 @@ struct Serve {
     /// How often Nomos is asked what is new, in seconds.
     #[arg(long, default_value_t = 300)]
     nomos_every: u64,
+    /// Where an embedder is, as http://gpu.example:11434: what models that
+    /// weigh texts are asked by, and it is asked as Ollama is. The texts of
+    /// the column such a model names are sent there, and nothing else of
+    /// any event. Without one, such models go by how texts are spelled,
+    /// which needs nothing outside Helios.
+    #[arg(long, env = "HELIOS_EMBEDDER_URL", requires = "embedder_model")]
+    embedder_url: Option<String>,
+    /// Which of the embedder's models is asked, as all-minilm.
+    #[arg(long, env = "HELIOS_EMBEDDER_MODEL")]
+    embedder_model: Option<String>,
+    /// A token to send the embedder as a bearer, where something in front
+    /// of it wants one.
+    #[arg(long, env = "HELIOS_EMBEDDER_TOKEN", hide_env_values = true)]
+    embedder_token: Option<String>,
     /// The address for ingest and queries over HTTP.
     #[arg(long, default_value = "127.0.0.1:8760")]
     http: SocketAddr,
@@ -361,6 +375,15 @@ async fn serve(args: Serve) -> Result<()> {
         };
         settings.check()?;
         config.nomos = Some(settings);
+    }
+    if let Some(url) = args.embedder_url.filter(|url| !url.is_empty()) {
+        let settings = helios_server::embedder::Settings {
+            url,
+            model: args.embedder_model.unwrap_or_default(),
+            token: args.embedder_token.filter(|t| !t.is_empty()),
+        };
+        settings.check()?;
+        config.embedder = Some(settings);
     }
     config.http = args.http;
     config.syslog_udp = args.syslog_udp;

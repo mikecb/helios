@@ -1,0 +1,29 @@
+title: An account was used by a client unlike any it has used
+description: >
+  A program that calls an API says what it is in each request, and an
+  account's programs change slowly: the same library for months, then its
+  next version. A key that has got out is used by somebody else's program.
+  This model weighs what each request says it was sent by against what
+  that account's requests said before, and says something of an account
+  used by a client that is far from all of them. Its baseline asks only
+  whether the client is one the account never used, which is true of every
+  new version of everything. Whoever has the key can send any name they
+  like, the account's own included: this finds the ones who did not think
+  to.
+kind: embedding
+severity: medium
+techniques: [T1078]
+reads: ai.api
+where:
+  request:
+    class_uid: 6003
+  condition: request
+entity:
+  kind: user
+  is: actor.user.uid
+value: http_request.user_agent
+against: own
+over: 30d
+every: 1h
+beyond: 0.999
+least: 100

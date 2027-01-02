@@ -1428,8 +1428,9 @@ detections named `<pack>/<name>`.
 
 A rule says what is wrong. A model is told what to watch and learns from what
 is stored what is usual, and says something of whoever does otherwise. It is a
-file under `models/`. Helios has one kind so far, `sequence`: the order an
-entity does things in.
+file under `models/`. Helios has two kinds: `sequence`, the order an entity
+does things in, and `embedding`, what a text an entity used is like. This is
+a `sequence`; an `embedding` has a part of its own below.
 
 ```yaml
 title: An account's requests came in an order no account's do
@@ -1462,13 +1463,14 @@ least: 100
 | Key | |
 |---|---|
 | `title`, `description`, `severity`, `techniques` | As a rule's |
-| `kind` | `sequence` |
+| `kind` | `sequence` or `embedding` |
 | `reads` | The dataset whose events it reads, one of the pack's |
 | `where` | Which of them, written as a Sigma rule's `detection`. Left out, all of them |
 | `entity` | Whose doings are put in order: the `kind` of entity, and the column that names it (`is`). An event with nothing there is left out |
-| `symbol` | What one event is called, from these parts in turn. A column's name is its value. A `column` with `under` is a number, called by the first bound it is under (`<256`, `<1024`, `<4000`, `4000+`). `since_last` is how long since the same entity's last event, called the same way (`<1s` … `1d+`, and `first`). A part with nothing in it is `-` |
-| `order` | How many events back what came before is remembered: 1 to 4, 2 unless given |
-| `run` | How many events in a row are judged together: 2 to 50, 5 unless given |
+| `symbol` | Of a `sequence`. What one event is called, from these parts in turn. A column's name is its value. A `column` with `under` is a number, called by the first bound it is under (`<256`, `<1024`, `<4000`, `4000+`). `since_last` is how long since the same entity's last event, called the same way (`<1s` … `1d+`, and `first`). A part with nothing in it is `-` |
+| `order` | Of a `sequence`. How many events back what came before is remembered: 1 to 4, 2 unless given |
+| `run` | Of a `sequence`. How many events in a row are judged together: 2 to 50, 5 unless given |
+| `value`, `against`, `like` | Of an `embedding`: see below |
 | `over` | How far back it reads |
 | `every` | How often it is asked, and how long one period of an entity's is. `over` is at least eight of these |
 | `beyond` | How much of what was usual a run must be more surprising than, to be said: above 0.5, 0.999 unless given |
@@ -1498,6 +1500,72 @@ baseline says is counted and shown wherever the model's is. A model is worth
 its keep for what it says that its baseline does not, and a pack should say
 so with a case of each.
 
+### A model that weighs a text
+
+```yaml
+title: An account was used by a client unlike any it has used
+kind: embedding
+severity: medium
+techniques: [T1078]
+reads: ai.api
+entity:
+  kind: user
+  is: actor.user.uid
+value: http_request.user_agent
+against: own
+over: 30d
+every: 1h
+```
+
+| Key | |
+|---|---|
+| `value` | The column whose text is weighed. An event with nothing there is left out, and only the first 512 characters of a text are weighed |
+| `against` | Whose past a text is to be unlike: `own`, what the entity itself used before, or `all`, what anybody did. `own` unless given |
+| `like` | Texts that are known, up to a thousand. With these the model asks something else: how like the nearest of them a text is. Nobody's past comes into it, and `against` is not given |
+
+A text is turned into numbers such that texts that are alike come to numbers
+that are near each other, and the distance between two texts is between
+nought, for the same, and about one, for nothing in common. Each time the
+model is asked, a text an entity used in a period is weighed against every
+text used in an earlier period: one used before scores nothing, and one never
+used scores its distance from the nearest that was. So a program's next
+version is a little new, and somebody else's program is new altogether. An
+entity's score for a period is that of its newest text. The periods of the
+last quarter of what it reads are what is usual, and the line is drawn where
+`beyond` of them are under it, as for a sequence. A text is new once: from the
+next period it is one the entity has used.
+
+Against its `own` past, an entity's first period has nothing to be unlike and
+is not weighed: the model says nothing of an account on the day it is made.
+
+With `like` a text scores by how near it is to the nearest of those listed,
+from nought to one, and every period of what it reads is what is usual.
+
+**Its baseline** is the same question with no notion of likeness: how many
+texts an entity used in the period that were never used before, or that are
+one of those listed letter for letter. Where accounts go over to new versions
+of things now and then, one new text in an hour is usual and that baseline
+can say nothing of it; where nobody ever changes anything, any new text is
+beyond what is usual and the model says no more than its baseline does. The
+pack `ai-api` has a case of each.
+
+**What turns a text into numbers** is the server's to choose, and a pack says
+nothing of it. Unless it is given another, Helios uses one of its own that
+counts every three characters in a row of a text: it knows how texts are
+spelled and nothing of what they mean, so `curl/8.5.0` is near `curl/8.6.0`
+and two names for one thing are as far apart as any two words. That is enough
+for what is named by its maker and version, as clients are. `helios serve
+--embedder-url http://gpu.example:11434 --embedder-model <name>` asks
+something that answers as Ollama does (`POST /api/embed`) in its place. What
+is sent there is the texts of the column and those under `like`, a text once,
+with nothing of who used it or when. A model is another model by another
+embedder, and is tried again before it is on. `helios pack test` always goes
+by the one that is Helios's own, so that a case comes out the same everywhere.
+
+Not for a column that is different in every event. A model of this kind
+weighs at most fifty thousand different texts at an asking, and says so and
+nothing else where there are more.
+
 ### A model's cases
 
 What is usual is weeks of events, too many to write down as records. So a case
@@ -1517,7 +1585,8 @@ as, which tests the mapping and the model's reading of it together:
 ```
 
 The other gives what is usual and what is then done, in what the model calls
-things, and who the model and its baseline are each to say something of:
+things (for an `embedding`, the texts themselves), and who the model and its
+baseline are each to say something of:
 
 ```json
 {
@@ -1536,7 +1605,7 @@ things, and who the model and its baseline are each to say something of:
 
 | Key | |
 |---|---|
-| `usual` | What is done over and over, for as far back as the model reads: so many `entities` (or the one `entity` named), each doing the things in `did` in order once `each` so often (as often as the model is asked, unless given), one thing `apart` from the next (a second, unless given) |
+| `usual` | What is done over and over, for as far back as the model reads: so many `entities` (or the one `entity` named), each doing the things in `did` in order once `each` so often (as often as the model is asked, unless given), one thing `apart` from the next (a second, unless given). With `for_last`, only for so long before what is then done: something that became usual lately. Entities are called by their place in the list unless `named` gives them a name, and two lines of the same `named` are the same entities, so that some can do one thing all along and lately another |
 | `then` | What an `entity` does in the period that is judged, one thing `apart` from the next. An entity that `usual` names too did what is usual first |
 | `says` | Who the model must say something of, and nobody else |
 | `baseline_says` | The same for its baseline |
@@ -1572,6 +1641,9 @@ usual, and whoever joined it later would not be seen.
   else where there are more: read over less, or of fewer events.
 - It weighs each entity alone. That several accounts do the same odd thing in
   step is not something it sees.
+- A model that weighs texts is told what a text says, and whoever sends the
+  text chooses that. It finds those who did not think to say what the
+  account's own programs say, and nobody who did.
 
 ## Planted attacks
 

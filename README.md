@@ -2009,21 +2009,23 @@ A rule says what is wrong, and somebody had to know it to write it. A model is
 told what to watch and learns from what is stored what is usual
 ([DESIGN](DESIGN.md) 9.3). A pack keeps its models beside its rules, each with
 cases; [packs/README.md](packs/README.md#models) says how one is written.
-There is one kind so far, `sequence`, and one model of it, in the pack for an
-AI model's API:
+There are two kinds, `sequence` and `embedding`, and a model of each in the
+pack for an AI model's API:
 
 ```bash
 helios model list
 ```
 
 ```text
+off      ai-api/client_unlike_its_own             embedding  medium    An account was used by a client unlike any it has used
+         reads ai.api by user, over 30d, asked every 1h
 off      ai-api/order_of_requests                 sequence   medium    An account's requests came in an order no account's do
          reads ai.api by user, over 30d, asked every 1h
 ```
 
-It reads the last thirty days of requests and puts each account's in order,
-each request called by what was asked of which model, how it went, how much
-came back and how long after the account's last. From the first three
+The second reads the last thirty days of requests and puts each account's in
+order, each request called by what was asked of which model, how it went, how
+much came back and how long after the account's last. From the first three
 quarters it counts what follows what. Then every request has a surprise: little
 for what nearly always comes next, much for what never has. An account's score
 for an hour is the mean surprise of its five most surprising requests in a
@@ -2042,7 +2044,7 @@ A model is held to what a rule is. It does nothing until it has been tried on
 what is stored, as the text it now is, and a person has looked:
 
 ```bash
-helios model try ai-api/order_of_requests --back 3d
+helios model try ai-api/order_of_requests --back 3d --by ada
 ```
 
 ```text
@@ -2094,9 +2096,60 @@ with nothing found of it. And it is left out of what is usual for as long as
 the model reads back, or an attack that went on would become what is usual and
 the accounts that joined it later would not be seen.
 
+**The other kind weighs a text.** `client_unlike_its_own` reads what each
+request says it was sent by, and weighs it against what the same account's
+requests said before. A text is turned into numbers such that texts that are
+alike come to numbers that are near each other; one the account has used
+scores nothing, and one it has not scores its distance from the nearest it
+has, between nought and about one. A program's next version is a little new.
+Somebody else's program, using a key that got out, is new altogether. Its
+baseline asks only whether the account ever used that client, which is true
+of every new version of everything.
+
+```text
+ai-api/client_unlike_its_own, version 45eedcd71d476426
+read 201276 events from 2026-12-01T02:34:44Z to 2026-12-23T14:34:44Z before it weighed any, in which were 56 different texts
+weighs a text by how far it is from anything it had used, by local (trigrams of characters, 256 numbers)
+its line is at 0.13, which 99.9% of 10391 periods of what was usual were under; its baseline's, which counts the texts of a period that were never used before, is at 1
+since 2026-12-31T02:34:44Z: 2813 periods of an entity's judged
+the model says something of 16 entities, its baseline of 0, both of 0
+  user:acct_u0000: a text 1.06 from anything it had used, beyond 100.00% of what was usual
+      2027-01-01T14:55:18Z  aiohttp/3.9.5                                1.06 from acme-sdk-js/0.30 node/22; in 44 of its 44 events of the period
+  ...
+  user:acct_u0084: a text 1.00 from anything it had used, beyond 100.00% of what was usual
+      2027-01-01T10:17:37Z  okhttp/4.12.0                                1.00 from acme-sdk/1.3 python/3.13; in 16 of its 20 events of the period
+      2027-01-01T09:56:47Z  acme-sdk/1.4 python/3.13                     used before; in 4 of its 20 events of the period
+  ...
+  user:acct_u0204: a text 0.14 from anything it had used, beyond 99.94% of what was usual
+      2026-12-31T06:37:19Z  acme-sdk-js/0.32 node/20                     0.14 from acme-sdk-js/0.31 node/20; in 12 of its 12 events of the period
+  ...
+The trial is kept. `helios model enable ai-api/client_unlike_its_own` turns it on.
+```
+
+That is a made-up month in which twelve accounts' keys were used by somebody
+else over the last day. The first twelve it names are those. The last four
+are accounts that went over to a new version, which scored just over its
+line: read the score, and not only who is named.
+
+What turns a text into numbers is Helios's own unless it is given another,
+and Helios's own counts every three characters in a row: it knows how texts
+are spelled and nothing of what they mean. That is enough for what is named
+by its maker and version. `helios serve --embedder-url
+http://gpu.example:11434 --embedder-model all-minilm` asks something that
+answers as Ollama does in its place, on the machine that has the GPU. What
+is sent there is the texts of the one column the model names, a text once,
+with nothing of who used it or when; whoever runs it sees them. By another
+embedder a model is another model, and is tried again before it is on.
+
+With `like` and a list of texts, a model of this kind asks the other thing
+embeddings are for: how like something known a text is, whoever used it
+([packs/README.md](packs/README.md#a-model-that-weighs-a-text)). No pack has
+one yet.
+
 `helios bench --ai-api 300` sends a running Helios a made-up month of such an
-API, as three hundred accounts of a few kinds might use one, to try the model
-on: see [Measured so far](#measured-so-far) for what it made of one.
+API, as three hundred accounts of a few kinds might use one, to try the models
+on, and `--leaked 12` has twelve of their keys taken on its last day: see
+[Measured so far](#measured-so-far) for what the models made of them.
 
 What it does not do:
 
@@ -2121,8 +2174,16 @@ What it does not do:
 - A trial asks as if the model were first asked at the start of what it
   judges and not since. Turned on, it is asked every hour with what it has
   already said left out, which a trial does not copy.
-- Sequences are the only kind. Embeddings and a model of the graph's edges
-  are next (DESIGN 17, step 9).
+- A client says what it likes of itself. Whoever takes a key and sends the
+  account's own client's name is not seen by `client_unlike_its_own`, and an
+  account on the day it is made has nothing of its own to be unlike.
+- The embedder of Helios's own has been tried on clients and on nothing
+  else. One reached over the network has been tried against a stand-in that
+  answers as Ollama is documented to, and against no Ollama.
+- A model that weighs texts weighs at most fifty thousand different ones at
+  an asking. It is not for a column that is different in every event, which
+  wants a search that does not compare every text with every other.
+- A model of the graph's edges is next (DESIGN 17, step 9).
 
 ### Feeds
 
@@ -2655,6 +2716,49 @@ builder or the flush; not yet profiled), not by the machine.
   and nothing else. Not measured: anything a real API logged, a month that
   has compacted (this one had ten small files an hour), the model asked hour
   after hour as it would be in use, or asked in S3.
+- **A model that weighs texts, against counting them** (step 9). The same
+  made-up month, now with clients: each account's program says what it is,
+  one in four goes over to its next version within the month, one in fifty is
+  written again in something else, and a developer tries another tool one
+  day in fifty. `helios bench --ai-api 300 --leaked 12` has twelve accounts'
+  keys used over the last day by somebody else, from another address, by one
+  of seven common clients. Then `helios model try
+  ai-api/client_unlike_its_own --back 2d`:
+
+  | Accounts | Keys taken | The model names | Its baseline names | Every account with a client it never used |
+  |---|---|---|---|---|
+  | 300 | 12 | 17: 11 taken, 6 others | 1: 1 taken | 19: 12 taken, 7 others |
+  | 300, made up again | 12 | 21: 12 taken, 9 others | nobody | 21: 12 taken, 9 others |
+  | 300, and again | 12 | 16: 12 taken, 4 others | nobody | 18: 12 taken, 6 others |
+  | 3,000 | 120 | 136: 119 taken, 17 others | 1: 1 taken | 174: 120 taken, 54 others |
+
+  Three things are in that. Held to the line the model is held to, its
+  baseline says nothing: what it scores is a count, new versions make one new
+  client in an hour usual, so its line is one, and a taken key is one new
+  client. The last column is that count with no line at all, asked of the
+  table directly: whoever used a client for the first time. At three hundred
+  accounts the model does hardly better than it. Its line falls among the
+  distances of new versions (0.13), and a new version scores 0.14 and is
+  named. At three thousand the line is drawn through ten times the hours and
+  sits just above them, and the model names 17 accounts that were not taken
+  where the count names 54.
+
+  What the model has and the count has not is the score. Of the taken keys it
+  named, all but two scored over 0.6, and new versions scored 0.14 to 0.2. Of
+  the accounts that scored over 0.5 across the four runs, 152 were taken and
+  13 were not: developers with a new tool, and programs written again in
+  something else. The key it missed was a developer's, taken by somebody
+  whose client was the developer's own a version on.
+
+  What that is worth: the month, the takers and the model have one author,
+  and a taker need only send the account's own client's name to be missed.
+  Seven clients that are none of the accounts' own is a kind assumption.
+  `order_of_requests` named between 8 and 12 of the same twelve, and 119 of
+  the 120, by what was asked with the keys, so on this month the two find
+  much the same accounts by different means. The trial took 1.3 to 1.6 s
+  for 300 accounts and 13.5 s for 3,000. Not measured: an embedder over the
+  network, which was tried against a stand-in and against no Ollama; any
+  text but a client's; the model asked hour after hour.
 
 Not measured: real logs, real S3, more than one machine, syslog at a rate, a run
 of hours (so nothing is known about many small files or a long history of

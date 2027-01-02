@@ -52,6 +52,11 @@ pub struct Bench {
     /// With `--ai-api`: what the made-up requests are made up from.
     #[arg(long, default_value_t = 1)]
     seed: u64,
+    /// With `--ai-api`: how many of the accounts have their key taken and
+    /// used by somebody else over the last day, from another address and
+    /// by another program. Which they were is printed.
+    #[arg(long, default_value_t = 0)]
+    leaked: u64,
 }
 
 #[derive(Clone)]
@@ -102,7 +107,7 @@ pub async fn run(args: Bench) -> Result<()> {
         .await
         .with_context(|| format!("reaching {}", target.url))?;
     if let Some(accounts) = args.ai_api {
-        return made_up_ai_api(&target, accounts, args.days, args.seed).await;
+        return made_up_ai_api(&target, accounts, args.days, args.seed, args.leaked).await;
     }
     let needle = format!("needle-{:016x}", Rng::seeded().next());
     println!("helios bench against {}", target.url);
@@ -470,14 +475,25 @@ pub async fn run(args: Bench) -> Result<()> {
 
 /// Sends a made-up month of an AI model's API: each account's requests
 /// from so many days back until now.
-async fn made_up_ai_api(target: &Target, accounts: u64, days: u64, seed: u64) -> Result<()> {
+async fn made_up_ai_api(
+    target: &Target,
+    accounts: u64,
+    days: u64,
+    seed: u64,
+    leaked: u64,
+) -> Result<()> {
     let until = micros_now();
     let from = until - days.min(366) as i64 * 86_400_000_000;
     let started = Instant::now();
     let mut sent = 0;
     let mut body = String::new();
+    let victims = crate::madeup::victims(accounts, leaked);
+    let mut taken = 0;
     for account in 0..accounts {
         sent += crate::madeup::account(seed, account, from, until, &mut body);
+        if victims.contains(&account) {
+            taken += crate::madeup::taken(seed, account, until, &mut body);
+        }
         if body.len() < 1 << 20 && account + 1 < accounts {
             continue;
         }
@@ -498,6 +514,17 @@ async fn made_up_ai_api(target: &Target, accounts: u64, days: u64, seed: u64) ->
         "sent {sent} made-up requests of {accounts} accounts over {days} days to ai.api, in {:.1} s",
         started.elapsed().as_secs_f64()
     );
+    if !victims.is_empty() {
+        let names: Vec<String> = victims
+            .iter()
+            .map(|account| format!("acct_u{account:04}"))
+            .collect();
+        println!(
+            "and {taken} more with the keys of {} of them, as if taken, over the last day: {}",
+            names.len(),
+            names.join(" ")
+        );
+    }
     Ok(())
 }
 

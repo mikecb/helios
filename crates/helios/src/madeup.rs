@@ -57,6 +57,157 @@ struct Request<'a> {
     error: Option<&'a str>,
     output: i64,
     agent: &'a str,
+    /// Sent from somewhere that is not the account's own address.
+    elsewhere: bool,
+}
+
+/// What an account's requests say they were sent by, day by day. A program
+/// says the same thing for months and then its next version; now and then
+/// one is written again in something else; a developer tries a tool for a
+/// day. Made by a generator of its own, so that what is asked and when is
+/// the same month whatever the clients are.
+struct Clients {
+    /// The client, and the day it is used from: the first from the start.
+    usual: Vec<(i64, String)>,
+    /// Days something else was used, and what.
+    tried: Vec<(i64, String)>,
+}
+
+/// The makes of client an account of each kind might use: the name, the
+/// lowest of its versions and what follows the version.
+fn makes(kind: u64) -> &'static [(&'static str, i64, &'static str)] {
+    match kind {
+        0..=4 => &[
+            ("acme-sdk/1.", 2, " python/3.12"),
+            ("acme-sdk/1.", 3, " python/3.13"),
+            ("acme-sdk-js/0.", 30, " node/22"),
+            ("acme-sdk-js/0.", 31, " node/20"),
+            ("acme-go/0.", 9, " go/1.23"),
+        ],
+        5 | 6 => &[
+            ("batch-runner/2.", 0, ""),
+            ("airflow-provider-acme/1.", 1, " python/3.11"),
+            ("acme-sdk/1.", 2, " python/3.11"),
+        ],
+        7 => &[("cron-check/0.", 3, ""), ("uptime-probe/1.", 1, "")],
+        8 => &[
+            ("curl/8.", 4, ".0"),
+            ("python-requests/2.", 31, ".0"),
+            ("python-httpx/0.", 26, ".0"),
+            ("PostmanRuntime/7.", 39, ".0"),
+        ],
+        _ => &[
+            ("longform/0.", 8, " node/22"),
+            ("acme-sdk-js/0.", 30, " node/22"),
+        ],
+    }
+}
+
+impl Clients {
+    fn of(seed: u64, account: u64, first_day: i64, last_day: i64) -> Clients {
+        let mut rng = Rng::of(seed ^ 0x636c_6965_6e74, account);
+        let makes = makes(account % 10);
+        let named = |make: usize, version: i64| {
+            let (name, lowest, after) = makes[make % makes.len()];
+            format!("{name}{}{after}", lowest + version)
+        };
+        let mut make = rng.between(0, makes.len() as i64) as usize;
+        let mut version = rng.between(0, 3);
+        let mut usual = vec![(i64::MIN, named(make, version))];
+        let a_day = |rng: &mut Rng| rng.between(first_day, last_day + 1);
+        // One in four goes over to its next version within the month.
+        if rng.in_a_thousand(250) {
+            version += 1;
+            usual.push((a_day(&mut rng), named(make, version)));
+        }
+        // One in fifty is written again in something else.
+        if rng.in_a_thousand(20) {
+            make += 1;
+            let from = a_day(&mut rng).max(usual.last().map_or(i64::MIN, |last| last.0));
+            usual.push((from, named(make, rng.between(0, 3))));
+        }
+        let mut tried = Vec::new();
+        if account % 10 == 8 {
+            // A developer tries another tool for a day, now and then.
+            for day in first_day..=last_day {
+                if rng.in_a_thousand(20) {
+                    let other = make + 1 + rng.between(0, makes.len() as i64 - 1) as usize;
+                    tried.push((day, named(other, rng.between(0, 3))));
+                }
+            }
+        }
+        Clients { usual, tried }
+    }
+
+    fn on(&self, day: i64) -> &str {
+        if let Some((_, tried)) = self.tried.iter().find(|(on, _)| *on == day) {
+            return tried;
+        }
+        self.usual
+            .iter()
+            .rev()
+            .find(|(from, _)| *from <= day)
+            .map_or("", |(_, client)| client)
+    }
+}
+
+/// What whoever takes a key might send requests with: what comes with
+/// whatever they wrote their program in.
+const TAKERS: [&str; 7] = [
+    "python-httpx/0.27.2",
+    "python-requests/2.32.3",
+    "Go-http-client/2.0",
+    "node-fetch/3.3.2",
+    "aiohttp/3.9.5",
+    "okhttp/4.12.0",
+    "curl/8.5.0",
+];
+
+/// Which accounts' keys got out, where so many of so many did: spread
+/// over the kinds of account.
+pub fn victims(accounts: u64, leaked: u64) -> Vec<u64> {
+    let leaked = leaked.min(accounts);
+    // The kind of an account is its number's last digit: a step that ends
+    // in nought and one more each time goes through every kind in turn.
+    let step = (accounts / leaked.max(1) / 10 * 10).max(10);
+    let mut victims: Vec<u64> = (0..leaked)
+        .map(|one| (one * step + one) % accounts.max(1))
+        .collect();
+    victims.sort_unstable();
+    victims.dedup();
+    victims
+}
+
+/// What whoever took an account's key asked with it, over the day before
+/// `until`: long answers of the large model one after another, from
+/// another address and by another program. How many requests that was.
+pub fn taken(seed: u64, account: u64, until: i64, out: &mut String) -> u64 {
+    let mut rng = Rng::of(seed ^ 0x0074_616b_656e, account);
+    let agent = TAKERS[(rng.next() % TAKERS.len() as u64) as usize];
+    let mut number = account * 1_000_000 + 900_000;
+    let started = number;
+    let mut at = until - rng.between(2 * HOUR, 20 * HOUR);
+    for _ in 0..rng.between(30, 80) {
+        if at >= until {
+            break;
+        }
+        write(
+            out,
+            &mut number,
+            &Request {
+                at,
+                account,
+                operation: "messages.create",
+                model: Some("large-2"),
+                error: None,
+                output: rng.between(2_000, 4_096),
+                agent,
+                elsewhere: true,
+            },
+        );
+        at += rng.between(20 * SECOND, 90 * SECOND);
+    }
+    number - started
 }
 
 fn write(out: &mut String, number: &mut u64, request: &Request<'_>) {
@@ -69,7 +220,17 @@ fn write(out: &mut String, number: &mut u64, request: &Request<'_>) {
         error,
         output,
         agent,
+        elsewhere,
     } = request;
+    let address = match elsewhere {
+        true => format!("203.0.113.{}", account % 250 + 1),
+        false => format!(
+            "10.{}.{}.{}",
+            20 + account / 60_000,
+            account / 250 % 250,
+            account % 250 + 1
+        ),
+    };
     let (method, path) = match *operation {
         "models.list" => ("GET", "/v1/models"),
         _ => ("POST", "/v1/messages"),
@@ -81,11 +242,8 @@ fn write(out: &mut String, number: &mut u64, request: &Request<'_>) {
     };
     let _ = write!(
         out,
-        r#"{{"timestamp":"{}","type":"request","request_id":"req_u{number:09}","account_id":"acct_u{account:04}","key_id":"key_u{account:04}","client_ip":"10.{}.{}.{}","user_agent":"{agent}","method":"{method}","path":"{path}","operation":"{operation}","status":{status}"#,
+        r#"{{"timestamp":"{}","type":"request","request_id":"req_u{number:09}","account_id":"acct_u{account:04}","key_id":"key_u{account:04}","client_ip":"{address}","user_agent":"{agent}","method":"{method}","path":"{path}","operation":"{operation}","status":{status}"#,
         crate::bench::rfc3339(*at),
-        20 + account / 60_000,
-        account / 250 % 250,
-        account % 250 + 1,
     );
     if let Some(model) = model {
         let _ = write!(out, r#","model":"{model}""#);
@@ -132,6 +290,7 @@ pub fn account(seed: u64, account: u64, from: i64, until: i64, out: &mut String)
     let started = number;
     let first_day = from.div_euclid(DAY);
     let last_day = until.div_euclid(DAY);
+    let clients = Clients::of(seed, account, first_day, last_day);
     let mut put = |out: &mut String, request: Request<'_>| {
         if request.at >= from && request.at < until {
             write(out, &mut number, &request);
@@ -168,7 +327,8 @@ pub fn account(seed: u64, account: u64, from: i64, until: i64, out: &mut String)
                                 model: Some(mine),
                                 error,
                                 output: usual_output(&mut rng),
-                                agent: "acme-sdk/1.4 python/3.12",
+                                agent: clients.on(day),
+                                elsewhere: false,
                             },
                         );
                         at += rng.between(2 * SECOND, 50 * SECOND);
@@ -188,7 +348,8 @@ pub fn account(seed: u64, account: u64, from: i64, until: i64, out: &mut String)
                             model: Some(mine),
                             error: rng.in_a_thousand(4).then_some("rate_limited"),
                             output: rng.between(300, 2_000),
-                            agent: "batch-runner/2.0",
+                            agent: clients.on(day),
+                            elsewhere: false,
                         },
                     );
                     at += rng.between(SECOND / 5, 3 * SECOND);
@@ -209,7 +370,8 @@ pub fn account(seed: u64, account: u64, from: i64, until: i64, out: &mut String)
                             model: Some("small-1"),
                             error: None,
                             output: rng.between(20, 200),
-                            agent: "cron-check/0.3",
+                            agent: clients.on(day),
+                            elsewhere: false,
                         },
                     );
                 }
@@ -227,7 +389,8 @@ pub fn account(seed: u64, account: u64, from: i64, until: i64, out: &mut String)
                             model: None,
                             error: None,
                             output: 0,
-                            agent: "curl/8.5.0",
+                            agent: clients.on(day),
+                            elsewhere: false,
                         },
                     );
                     for _ in 0..rng.between(2, 9) {
@@ -246,7 +409,8 @@ pub fn account(seed: u64, account: u64, from: i64, until: i64, out: &mut String)
                                 model: Some(model),
                                 error: rng.in_a_thousand(30).then_some("refused"),
                                 output: usual_output(&mut rng),
-                                agent: "curl/8.5.0",
+                                agent: clients.on(day),
+                                elsewhere: false,
                             },
                         );
                     }
@@ -270,7 +434,8 @@ pub fn account(seed: u64, account: u64, from: i64, until: i64, out: &mut String)
                                 model: Some("large-2"),
                                 error: None,
                                 output,
-                                agent: "longform/0.9 node/22",
+                                agent: clients.on(day),
+                                elsewhere: false,
                             },
                         );
                         at += rng.between(20 * SECOND, 50 * SECOND);
@@ -313,6 +478,56 @@ mod tests {
                 .timestamp_micros();
             assert!(at >= from && at < until);
             assert!(record["account_id"].as_str().unwrap().starts_with("acct_u"));
+        }
+    }
+
+    #[test]
+    fn clients_change_seldom_and_a_taken_key_is_used_from_elsewhere() {
+        let until = 1_767_225_600 * SECOND;
+        let from = until - 30 * DAY;
+        let (first, last) = (from.div_euclid(DAY), until.div_euclid(DAY));
+        let mut changed = 0;
+        for account in 0..400 {
+            let clients = Clients::of(1, account, first, last);
+            assert!(!clients.on(first).is_empty());
+            let different: std::collections::BTreeSet<&str> =
+                (first..=last).map(|day| clients.on(day)).collect();
+            assert!(different.len() <= 5, "{different:?}");
+            changed += usize::from(different.len() > 1);
+            // The same each time.
+            assert_eq!(
+                clients.on(last),
+                Clients::of(1, account, first, last).on(last)
+            );
+        }
+        // About one in four goes over to a new version, and few do more.
+        assert!((70..170).contains(&changed), "{changed}");
+
+        let victims = victims(300, 6);
+        assert_eq!(victims.len(), 6);
+        let kinds: std::collections::BTreeSet<u64> = victims.iter().map(|v| v % 10).collect();
+        assert_eq!(kinds.len(), 6, "{victims:?}");
+        assert_eq!(
+            super::victims(300, 12)
+                .iter()
+                .filter(|v| *v % 10 == 8)
+                .count(),
+            1
+        );
+        assert!(super::victims(3, 9).len() <= 3 && super::victims(0, 2).is_empty());
+        let mut sent = String::new();
+        let count = taken(1, victims[0], until, &mut sent);
+        assert!(count >= 30 && count as usize == sent.lines().count());
+        for line in sent.lines() {
+            let record: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(record["account_id"], format!("acct_u{:04}", victims[0]));
+            assert!(
+                record["client_ip"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("203.0.113.")
+            );
+            assert!(TAKERS.contains(&record["user_agent"].as_str().unwrap()));
         }
     }
 }

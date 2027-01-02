@@ -9,7 +9,8 @@
 //!
 //! - **Its baseline.** Every model has beside it the simplest thing that
 //!   could do its work: for the order of things done, how rare each is by
-//!   itself. Both are run on the same events, each with a line drawn the
+//!   itself; for what a text is like, whether it is the same as one seen
+//!   before or not. Both are run on the same events, each with a line drawn the
 //!   same way, and what each says is told of side by side. A model that
 //!   says only what its baseline says is not worth what it costs.
 //! - **Its line.** A score means nothing alone. Each model scores a
@@ -25,11 +26,39 @@
 
 pub mod calibrate;
 pub mod define;
+pub mod embed;
 pub mod judge;
 pub mod pack;
 pub mod read;
 pub mod sequence;
 
-pub use define::{Definition, Kind};
+pub use define::{Against, Definition, Kind};
+pub use embed::Vectors;
 pub use judge::{Apart, Asked, Did, Found, Judged, judge};
 pub use pack::{ModelResult, PackModel};
+pub use read::Sequences;
+
+/// Asks a model of what was read, whatever kind it is. An embedding model
+/// is asked by the numbers its texts came to, and by the embedder that is
+/// here where it is given none.
+pub fn ask(
+    definition: &Definition,
+    sequences: &Sequences,
+    vectors: Option<&Vectors>,
+    asked: Asked,
+    apart: &Apart,
+) -> Judged {
+    match definition.kind {
+        Kind::Sequence => judge(definition, sequences, asked, apart),
+        Kind::Embedding => match vectors {
+            Some(vectors) => embed::judge(definition, sequences, vectors, asked, apart),
+            None => embed::judge(
+                definition,
+                sequences,
+                &Vectors::local(definition, sequences),
+                asked,
+                apart,
+            ),
+        },
+    }
+}

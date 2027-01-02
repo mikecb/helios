@@ -244,3 +244,10 @@ path = "fuzz_targets/model_sequence.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "model_embedding"
+path = "fuzz_targets/model_embedding.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,311 @@
+[
+  {
+    "name": "the client each request says it was sent by",
+    "records": [
+      {
+        "record": {
+          "timestamp": "2025-12-31T08:59:00Z",
+          "type": "account.created",
+          "account_id": "acct_ana",
+          "client_ip": "198.51.100.23"
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:00:00Z",
+          "type": "request",
+          "request_id": "req_090000",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "status": 200,
+          "model": "large-2",
+          "input_tokens": 800,
+          "output_tokens": 300,
+          "latency_ms": 900,
+          "user_agent": "acme-sdk/1.4 python/3.12"
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:00:05Z",
+          "type": "request",
+          "request_id": "req_090005",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "status": 200,
+          "model": "large-2",
+          "input_tokens": 800,
+          "output_tokens": 300,
+          "latency_ms": 900,
+          "user_agent": "  acme-sdk/1.4 python/3.12 "
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:00:09Z",
+          "type": "request",
+          "request_id": "req_090009",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "status": 200,
+          "model": "large-2",
+          "input_tokens": 800,
+          "output_tokens": 300,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:30:00Z",
+          "type": "request",
+          "request_id": "req_093000",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "203.0.113.77",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "status": 200,
+          "model": "large-2",
+          "input_tokens": 800,
+          "output_tokens": 300,
+          "latency_ms": 900,
+          "user_agent": "python-httpx/0.27"
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:31:00Z",
+          "type": "request",
+          "request_id": "req_093100",
+          "account_id": "acct_ben",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "status": 200,
+          "model": "large-2",
+          "input_tokens": 800,
+          "output_tokens": 300,
+          "latency_ms": 900,
+          "user_agent": "curl/8.5.0"
+        }
+      }
+    ],
+    "reads": [
+      {
+        "entity": "user:acct_ana",
+        "did": [
+          "acme-sdk/1.4 python/3.12",
+          "acme-sdk/1.4 python/3.12",
+          "python-httpx/0.27"
+        ]
+      },
+      {
+        "entity": "user:acct_ben",
+        "did": [
+          "curl/8.5.0"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a client of another make, where accounts go over to a new version now and then: only the model says so",
+    "usual": [
+      {
+        "entities": 40,
+        "did": [
+          "acme-sdk/1.4 python/3.12"
+        ]
+      },
+      {
+        "entities": 12,
+        "named": "moved",
+        "did": [
+          "acme-sdk/1.4 python/3.12"
+        ]
+      },
+      {
+        "entities": 12,
+        "named": "moved",
+        "did": [
+          "acme-sdk/1.5 python/3.12"
+        ],
+        "for_last": "2d"
+      },
+      {
+        "entity": "user:acct_ana",
+        "did": [
+          "acme-sdk/1.4 python/3.12"
+        ]
+      },
+      {
+        "entity": "user:acct_ben",
+        "did": [
+          "acme-sdk/1.4 python/3.12"
+        ]
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:acct_ana",
+        "did": [
+          "python-httpx/0.27",
+          "python-httpx/0.27",
+          "python-httpx/0.27"
+        ]
+      },
+      {
+        "entity": "user:acct_ben",
+        "did": [
+          "acme-sdk/1.5 python/3.12",
+          "acme-sdk/1.5 python/3.12"
+        ]
+      }
+    ],
+    "says": [
+      "user:acct_ana"
+    ],
+    "baseline_says": []
+  },
+  {
+    "name": "where no account ever changes its client, a new version is as new as anything, and the model says no more than its baseline",
+    "usual": [
+      {
+        "entities": 52,
+        "did": [
+          "acme-sdk/1.4 python/3.12"
+        ]
+      },
+      {
+        "entity": "user:acct_ana",
+        "did": [
+          "acme-sdk/1.4 python/3.12"
+        ]
+      },
+      {
+        "entity": "user:acct_ben",
+        "did": [
+          "acme-sdk/1.4 python/3.12"
+        ]
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:acct_ana",
+        "did": [
+          "python-httpx/0.27"
+        ]
+      },
+      {
+        "entity": "user:acct_ben",
+        "did": [
+          "acme-sdk/1.5 python/3.12"
+        ]
+      }
+    ],
+    "says": [
+      "user:acct_ana",
+      "user:acct_ben"
+    ],
+    "baseline_says": [
+      "user:acct_ana",
+      "user:acct_ben"
+    ]
+  },
+  {
+    "name": "a client the account has used before is nothing new",
+    "usual": [
+      {
+        "entities": 52,
+        "did": [
+          "acme-sdk/1.4 python/3.12"
+        ]
+      },
+      {
+        "entity": "user:acct_ana",
+        "did": [
+          "acme-sdk/1.4 python/3.12",
+          "curl/8.5.0"
+        ],
+        "each": "1d"
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:acct_ana",
+        "did": [
+          "curl/8.5.0",
+          "curl/8.5.0",
+          "acme-sdk/1.4 python/3.12"
+        ]
+      }
+    ],
+    "says": [],
+    "baseline_says": []
+  },
+  {
+    "name": "an account nobody has seen has nothing of its own to be unlike",
+    "usual": [
+      {
+        "entities": 52,
+        "did": [
+          "acme-sdk/1.4 python/3.12"
+        ]
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:acct_new",
+        "did": [
+          "python-httpx/0.27",
+          "curl/8.5.0"
+        ]
+      }
+    ],
+    "says": [],
+    "baseline_says": []
+  },
+  {
+    "name": "with too little that is usual nothing is said of anybody",
+    "usual": [
+      {
+        "entities": 3,
+        "did": [
+          "acme-sdk/1.4 python/3.12"
+        ],
+        "each": "1d"
+      },
+      {
+        "entity": "user:acct_ana",
+        "did": [
+          "acme-sdk/1.4 python/3.12"
+        ],
+        "each": "1d"
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:acct_ana",
+        "did": [
+          "python-httpx/0.27"
+        ]
+      }
+    ],
+    "says": [],
+    "baseline_says": []
+  }
+]

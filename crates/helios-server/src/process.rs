@@ -115,6 +115,8 @@ pub struct Core {
     pub patterns: crate::patterns::Patterns,
     /// The models the packs hold, and which are on.
     pub models: crate::models::Models,
+    /// What turns texts into numbers for those that weigh texts.
+    pub embedder: crate::embedder::Embedder,
     /// The most memory the query that reads a model's events may use.
     pub model_memory_bytes: usize,
     /// The derivations, and what each holds.

@@ -1476,11 +1476,48 @@ in a row. Its baseline is the surprise of each event by itself. It runs in
 process, being counting. The first model is of the order of an account's
 requests to an AI model's API (`packs/ai-api`).
 
-What is not built of this section: embeddings and graph models, which are
-next; a model that is loaded, or reached over the network; sequences of
-anything but one entity's events of one dataset (a process tree is not that);
-a model that holds what it learned between askings, which a month of a large
-source will need.
+The second kind is `embedding`: a text an entity used, turned into numbers
+such that texts that are alike come to numbers that are near, and weighed one
+of the two ways the table has. *Distance from usual*: against every text used
+in an earlier period, by that entity or by anybody, so that a text used
+before scores nothing and one never used scores how far it is from the
+nearest that was. *Nearest known-bad*: against texts the model lists, by how
+like the nearest of them it is. Its baseline is the question with no notion
+of likeness: how many of a period's texts were never used before, or are one
+of those listed letter for letter. The first model of it is of what an
+account's requests say they were sent by, against what that account's said
+before (`packs/ai-api`).
+
+What turns a text into numbers is behind the interface this section asks
+for, and there are two. One is in process and needs nothing: every three
+characters in a row of a text, counted into 256 places by a hash. It knows
+spelling and no meaning, which is enough for what is named by its maker and
+version. The other is reached over the network, as the table says heavy
+inference is: Helios asks it as Ollama is asked for embeddings, that being
+what the family runs on the machine with the GPU (Horae 6.4), and keeps what
+comes back by text for as long as it runs. What goes to it is the texts of
+one column and nothing of who used them. A model is a different model by a
+different embedder, and is tried again before it is on.
+
+What the first measurement of it showed is worth keeping here, since it is
+about the standard and not the model. A line drawn where 99.9% of usual
+periods fall under it suits a score that is spread out. A count is not: one
+new text in an hour is either usual or it is not, and where it is, the
+baseline's line is one and it says nothing of anybody. And on a made-up
+month the model's own line fell among the distances of new versions, so that
+it named nearly whoever a count with no line would have. What it had that
+the count had not was the score, which put a taken key at 0.6 to 1 and a new
+version at 0.14. So a finding carries its score, and what is done with a
+signal of kind `model` should go by that and not by its being there (9.5
+does not yet).
+
+What is not built of this section: graph models, which are next; a sequence
+model that is loaded or reached over the network; sequences of anything but
+one entity's events of one dataset (a process tree is not that); embeddings
+of a column that is different in every event, which want a search that does
+not compare every text with every other, and a cache that outlives the
+process; a model that holds what it learned between askings, which a month
+of a large source will need.
 
 ### 9.4 Threat intelligence
 
@@ -2860,7 +2897,12 @@ Licence: MIT, as the siblings.
    packs, tried against a baseline before they are turned on and asked by the
    clock (9.3), and the first, of the order of an account's requests: on a
    made-up month it says all four accounts of that campaign and its baseline
-   none. To come: embeddings and a model of the graph's edges.*
+   none. Models that weigh a text by what it is like, by an embedder in
+   process or one reached over the network, and the first, of the client an
+   account's requests say they were sent by: on a made-up month it names 11
+   or 12 of 12 accounts whose keys were taken and some that were not, which
+   is hardly fewer than counting first uses would, and scores the two far
+   apart. To come: a model of the graph's edges.*
 
 Steps 1 to 3 need nothing from the siblings and are useful alone.
 
