@@ -1,0 +1,22 @@
+title: A revoked API key was presented
+id: 8b1c6f2a-5d0e-4c57-9a61-3e7f2c9d4b10
+status: test
+description: >
+  A request came with a key that had been revoked. A program that was not
+  told its key had changed does this until someone fixes it, from the place
+  it always ran. Anyone else doing it has a key that was taken, and is
+  finding out that it no longer works.
+tags:
+  - attack.credential_access
+  - attack.t1528
+logsource:
+  product: ai_api
+  service: gateway
+detection:
+  selection:
+    type: request
+    error: key_revoked
+  condition: selection
+falsepositives:
+  - A deployment still running with the key it had before a rotation
+level: low

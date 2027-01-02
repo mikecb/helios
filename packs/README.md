@@ -15,6 +15,7 @@ The packs here:
 | [linux-kernel](linux-kernel) | `linux.kernel` | The kernel's lines in syslog | Network Activity for a firewall's log of a packet, as a UniFi gateway, ufw and `-j LOG` write it |
 | [dhcp](dhcp) | `dhcp` | The lines of ISC dhcpd and of dnsmasq's DHCP server in syslog | DHCP Activity |
 | [home-assistant](home-assistant) | `home_assistant` | Events from Home Assistant's bus, as JSON | API Activity for a service called, Application Lifecycle, Account Change; a change of state is a Base Event, since OCSF has no class for the state of a physical thing |
+| [ai-api](ai-api) | `ai.api` | An AI model's API's log of its requests and of what is done to its accounts, as JSON, in [a shape of the pack's own](ai-api/README.md) | API Activity for a request, Account Change, Entity Management for a key or a payment method |
 
 What a record of a known source does not fit is a Base Event with the record kept,
 in every pack.
@@ -23,9 +24,10 @@ The samples of `sshd` and `linux-kernel` follow what those programs write, which
 is fixed by their source. The samples of `aws-cloudtrail` and `home-assistant`
 were written from those formats as documented, not captured from a real account
 or a real house, and those of `dhcp` from the lines those two servers are known
-to write, not from a running server: the first records from a real one are the
-test that counts, and `helios pack test --show` on a file of them is how to run
-it.
+to write, not from a running server. Those of `ai-api` are in a shape the pack
+made up, since no provider publishes its own. For all of these the first
+records from a real one are the test that counts, and `helios pack test --show`
+on a file of them is how to run it.
 
 ```text
 sshd/

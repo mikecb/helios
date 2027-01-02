@@ -1,0 +1,868 @@
+[
+  {
+    "title": "Twenty-two refusals in three quarters of an hour",
+    "records": [
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:00:30Z",
+          "type": "request",
+          "request_id": "req_00019",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:02:30Z",
+          "type": "request",
+          "request_id": "req_00020",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:04:30Z",
+          "type": "request",
+          "request_id": "req_00021",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:06:30Z",
+          "type": "request",
+          "request_id": "req_00022",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:08:30Z",
+          "type": "request",
+          "request_id": "req_00023",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:10:30Z",
+          "type": "request",
+          "request_id": "req_00024",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:12:30Z",
+          "type": "request",
+          "request_id": "req_00025",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:14:30Z",
+          "type": "request",
+          "request_id": "req_00026",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:16:30Z",
+          "type": "request",
+          "request_id": "req_00027",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:18:30Z",
+          "type": "request",
+          "request_id": "req_00028",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:20:30Z",
+          "type": "request",
+          "request_id": "req_00029",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:22:30Z",
+          "type": "request",
+          "request_id": "req_00030",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:24:30Z",
+          "type": "request",
+          "request_id": "req_00031",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:26:30Z",
+          "type": "request",
+          "request_id": "req_00032",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:28:30Z",
+          "type": "request",
+          "request_id": "req_00033",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:30:30Z",
+          "type": "request",
+          "request_id": "req_00034",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:32:30Z",
+          "type": "request",
+          "request_id": "req_00035",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:34:30Z",
+          "type": "request",
+          "request_id": "req_00036",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:36:30Z",
+          "type": "request",
+          "request_id": "req_00037",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:38:30Z",
+          "type": "request",
+          "request_id": "req_00038",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:40:30Z",
+          "type": "request",
+          "request_id": "req_00039",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T14:42:30Z",
+          "type": "request",
+          "request_id": "req_00040",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      }
+    ],
+    "emits": [
+      {
+        "class_uid": 6003,
+        "actor.user.uid": "acct_fay",
+        "count": 22,
+        "status_detail": "refused",
+        "message": "22 requests from one account were refused"
+      }
+    ]
+  },
+  {
+    "title": "Over the limit is not refused by policy",
+    "records": [
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:00:30Z",
+          "type": "request",
+          "request_id": "req_00045",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:02:30Z",
+          "type": "request",
+          "request_id": "req_00046",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:04:30Z",
+          "type": "request",
+          "request_id": "req_00047",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:06:30Z",
+          "type": "request",
+          "request_id": "req_00048",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:08:30Z",
+          "type": "request",
+          "request_id": "req_00049",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:10:30Z",
+          "type": "request",
+          "request_id": "req_00050",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:12:30Z",
+          "type": "request",
+          "request_id": "req_00051",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:14:30Z",
+          "type": "request",
+          "request_id": "req_00052",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:16:30Z",
+          "type": "request",
+          "request_id": "req_00053",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:18:30Z",
+          "type": "request",
+          "request_id": "req_00054",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:20:30Z",
+          "type": "request",
+          "request_id": "req_00055",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:22:30Z",
+          "type": "request",
+          "request_id": "req_00056",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:24:30Z",
+          "type": "request",
+          "request_id": "req_00057",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:26:30Z",
+          "type": "request",
+          "request_id": "req_00058",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:28:30Z",
+          "type": "request",
+          "request_id": "req_00059",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:30:30Z",
+          "type": "request",
+          "request_id": "req_00060",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:32:30Z",
+          "type": "request",
+          "request_id": "req_00061",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:34:30Z",
+          "type": "request",
+          "request_id": "req_00062",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:36:30Z",
+          "type": "request",
+          "request_id": "req_00063",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:38:30Z",
+          "type": "request",
+          "request_id": "req_00064",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:40:30Z",
+          "type": "request",
+          "request_id": "req_00065",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:42:30Z",
+          "type": "request",
+          "request_id": "req_00066",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:44:30Z",
+          "type": "request",
+          "request_id": "req_00067",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:46:30Z",
+          "type": "request",
+          "request_id": "req_00068",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T16:48:30Z",
+          "type": "request",
+          "request_id": "req_00069",
+          "account_id": "acct_fay",
+          "key_id": "key_9a00",
+          "client_ip": "198.51.100.60",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 429,
+          "error": "rate_limited",
+          "latency_ms": 900
+        }
+      }
+    ],
+    "emits": []
+  }
+]

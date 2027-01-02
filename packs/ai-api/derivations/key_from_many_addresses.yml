@@ -1,0 +1,41 @@
+title: One key was used from many addresses
+description: >
+  Requests that one API key made were answered for five different addresses
+  or more within an hour. A key belongs to one program, which runs in one
+  place or a few. A key that is suddenly everywhere has been published,
+  sold on, or put behind a pool of proxies so that no one address stands
+  out. Each request alone is an ordinary request, so this is the event they
+  add up to.
+kind: aggregate
+dataset: ai.api.key_from_many_addresses
+reads: ai.api
+where:
+  answered:
+    class_uid: 6003
+    status_id: 1
+  condition: answered
+key:
+  key: actor.user.credential_uid
+within: 1h
+measures:
+  addresses:
+    distinct: src_endpoint.ip
+  tokens:
+    sum: message_context.total_tokens
+carry:
+  account: actor.user.uid
+when:
+  addresses:
+    gte: 5
+emit: |
+  .class_uid = 6003
+  .activity_id = 1
+  .status_id = 1
+  .severity_id = 3
+  .actor.user.credential_uid = .record.key.key
+  .actor.user.uid = .record.first.account
+  .api.service.name = "ai-api"
+  .message = join([
+    to_string!(.record.count), "requests with one key from",
+    to_string!(.record.measures.addresses), "addresses"
+  ], " ")

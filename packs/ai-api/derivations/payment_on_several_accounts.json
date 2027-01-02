@@ -1,0 +1,76 @@
+[
+  {
+    "title": "One card on three accounts in a morning",
+    "records": [
+      {
+        "record": {
+          "timestamp": "2025-12-31T02:10:00Z",
+          "type": "payment_method.added",
+          "account_id": "acct_cy",
+          "client_ip": "203.0.113.40",
+          "payment_fingerprint": "pm_fp_5d1e"
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T03:10:00Z",
+          "type": "payment_method.added",
+          "account_id": "acct_di",
+          "client_ip": "203.0.113.40",
+          "payment_fingerprint": "pm_fp_5d1e"
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T04:10:00Z",
+          "type": "payment_method.added",
+          "account_id": "acct_eli",
+          "client_ip": "203.0.113.40",
+          "payment_fingerprint": "pm_fp_5d1e"
+        }
+      }
+    ],
+    "emits": [
+      {
+        "class_uid": 3004,
+        "entity.uid": "pm_fp_5d1e",
+        "count": 3,
+        "helios.key.payment": "pm_fp_5d1e",
+        "message": "one payment method was put on 3 accounts"
+      }
+    ]
+  },
+  {
+    "title": "The same account twice is one account",
+    "records": [
+      {
+        "record": {
+          "timestamp": "2025-12-31T02:10:00Z",
+          "type": "payment_method.added",
+          "account_id": "acct_cy",
+          "client_ip": "203.0.113.40",
+          "payment_fingerprint": "pm_fp_5d1e"
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T03:10:00Z",
+          "type": "payment_method.added",
+          "account_id": "acct_di",
+          "client_ip": "203.0.113.40",
+          "payment_fingerprint": "pm_fp_5d1e"
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T05:10:00Z",
+          "type": "payment_method.added",
+          "account_id": "acct_cy",
+          "client_ip": "203.0.113.40",
+          "payment_fingerprint": "pm_fp_5d1e"
+        }
+      }
+    ],
+    "emits": []
+  }
+]

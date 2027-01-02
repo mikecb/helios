@@ -1,0 +1,125 @@
+# An AI model's API, as its gateway logs it: one record for each request, and
+# one for each thing done to an account, a key or a payment method.
+#
+# No two providers write this log alike, so the shape read here is this
+# pack's own (README, "ai-api"): send yours in it, or change this file.
+#
+# A request says who asked (the account, its organization and the key it
+# presented), from where and with what client, for which model, how much went
+# in and came out, and how it went. It does not say what was asked: nothing
+# here reads a prompt or a reply, and a log that carries them should leave
+# them out before it is sent (DESIGN 14).
+#
+# Written by the caller, and whatever the caller liked: the user agent. It is
+# kept, and nothing here decides anything by it.
+
+.metadata.product.name = "AI API gateway"
+.severity_id = 1
+if %time != null {
+    del(.record.timestamp)
+}
+
+kind = string(.record.type) ?? ""
+address = del(.record.client_ip)
+if is_string(address) && (is_ipv4(string!(address)) || is_ipv6(string!(address))) {
+    .src_endpoint.ip = address
+} else if address != null {
+    .unmapped.client_ip = address
+}
+
+if kind == "request" {
+    del(.record.type)
+    .class_uid = 6003
+    .api.operation = del(.record.operation)
+    .api.service.name = "ai-api"
+    .api.request.uid = del(.record.request_id)
+    .api.response.error = del(.record.error)
+    .actor.user.uid = del(.record.account_id)
+    .actor.user.org.uid = del(.record.organization_id)
+    .actor.user.credential_uid = del(.record.key_id)
+    .ai_model.name = del(.record.model)
+    .http_request.user_agent = del(.record.user_agent)
+    .http_request.http_method = del(.record.method)
+    .http_request.url.path = del(.record.path)
+    .message_context.prompt_tokens = del(.record.input_tokens)
+    .message_context.completion_tokens = del(.record.output_tokens)
+    if is_integer(.message_context.prompt_tokens) && is_integer(.message_context.completion_tokens) {
+        .message_context.total_tokens = int!(.message_context.prompt_tokens) + int!(.message_context.completion_tokens)
+    }
+    .duration = del(.record.latency_ms)
+    .http_response.latency = .duration
+
+    # How it went. The gateway's status says whether it answered; its error
+    # says why not. `status_code` is the one word the graph goes by: what
+    # the API would not do is refused, and is not a failure of anything.
+    status = del(.record.status)
+    .http_response.code = status
+    error = string(.api.response.error) ?? ""
+    if is_integer(status) && int!(status) >= 200 && int!(status) < 300 && error == "" {
+        .status_id = 1
+        .status_code = "answered"
+    } else if error == "refused" || error == "key_revoked" || error == "unauthorized" || error == "forbidden" || error == "rate_limited" {
+        .status_id = 2
+        .action_id = 2
+        .status_code = "refused"
+        .status_detail = error
+    } else {
+        .status_id = 2
+        .status_code = "failed"
+        if error != "" {
+            .status_detail = error
+        }
+    }
+
+    # What kind of call: asking a model for something makes something, and
+    # the rest go by the method.
+    method = string(.http_request.http_method) ?? ""
+    if method == "POST" {
+        .activity_id = 1
+    } else if method == "GET" {
+        .activity_id = 2
+    } else if method == "PUT" || method == "PATCH" {
+        .activity_id = 3
+    } else if method == "DELETE" {
+        .activity_id = 4
+    } else {
+        .activity_id = 0
+    }
+} else if kind == "account.created" || kind == "account.suspended" || kind == "account.closed" {
+    .class_uid = 3001
+    .user.uid = del(.record.account_id)
+    .user.org.uid = del(.record.organization_id)
+    .status_id = 1
+    if kind == "account.created" {
+        .activity_id = 1
+    } else if kind == "account.suspended" {
+        .activity_id = 5
+    } else {
+        .activity_id = 6
+    }
+    del(.record.type)
+} else if kind == "payment_method.added" || kind == "payment_method.removed" || kind == "key.created" || kind == "key.revoked" {
+    # Something of an account's was made or taken away. A payment method is
+    # known by the fingerprint the payment processor gives it, which is the
+    # same for one card on any account and says nothing of its number.
+    .class_uid = 3004
+    .actor.user.uid = del(.record.account_id)
+    .actor.user.org.uid = del(.record.organization_id)
+    .status_id = 1
+    if starts_with(kind, "payment_method.") {
+        .entity.type = "payment_method"
+        .entity.uid = del(.record.payment_fingerprint)
+    } else {
+        .entity.type = "api_key"
+        .entity.uid = del(.record.key_id)
+    }
+    if ends_with(kind, ".added") || ends_with(kind, ".created") {
+        .activity_id = 1
+    } else {
+        .activity_id = 4
+    }
+    del(.record.type)
+} else {
+    # Not a record this pack knows: kept as it came.
+    .class_uid = 0
+}

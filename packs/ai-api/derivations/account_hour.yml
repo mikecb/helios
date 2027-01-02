@@ -1,0 +1,38 @@
+title: What an account asked for in an hour
+description: >
+  For each account and each hour in which it made a request that was
+  answered: how many, how much went in and came out, and how many models,
+  keys and addresses were involved. It is told of once, when the hour is
+  over. Nothing here is a finding. It is the account's usage as an event,
+  for a query, and for whatever weighs one account's hours against
+  another's (DESIGN 7.2).
+kind: aggregate
+dataset: ai.api.account_hour
+reads: ai.api
+where:
+  answered:
+    class_uid: 6003
+    status_id: 1
+  condition: answered
+key:
+  account: actor.user.uid
+within: 1h
+measures:
+  prompt_tokens:
+    sum: message_context.prompt_tokens
+  completion_tokens:
+    sum: message_context.completion_tokens
+  models:
+    distinct: ai_model.name
+  keys:
+    distinct: actor.user.credential_uid
+  addresses:
+    distinct: src_endpoint.ip
+emit: |
+  .class_uid = 6003
+  .activity_id = 1
+  .status_id = 1
+  .actor.user.uid = .record.key.account
+  .api.service.name = "ai-api"
+  .message_context.prompt_tokens = .record.measures.prompt_tokens
+  .message_context.completion_tokens = .record.measures.completion_tokens

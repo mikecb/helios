@@ -1,0 +1,101 @@
+[
+  {
+    "name": "one card on three accounts in a morning",
+    "records": [
+      {
+        "record": {
+          "timestamp": "2025-12-31T02:10:00Z",
+          "type": "payment_method.added",
+          "account_id": "acct_cy",
+          "client_ip": "203.0.113.40",
+          "payment_fingerprint": "pm_fp_5d1e"
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T03:10:00Z",
+          "type": "payment_method.added",
+          "account_id": "acct_di",
+          "client_ip": "203.0.113.40",
+          "payment_fingerprint": "pm_fp_5d1e"
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T04:10:00Z",
+          "type": "payment_method.added",
+          "account_id": "acct_eli",
+          "client_ip": "203.0.113.40",
+          "payment_fingerprint": "pm_fp_5d1e"
+        }
+      }
+    ],
+    "fires": true
+  },
+  {
+    "name": "one card on two accounts, one of them twice",
+    "records": [
+      {
+        "record": {
+          "timestamp": "2025-12-31T02:10:00Z",
+          "type": "payment_method.added",
+          "account_id": "acct_cy",
+          "client_ip": "203.0.113.40",
+          "payment_fingerprint": "pm_fp_5d1e"
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T03:10:00Z",
+          "type": "payment_method.added",
+          "account_id": "acct_di",
+          "client_ip": "203.0.113.40",
+          "payment_fingerprint": "pm_fp_5d1e"
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T05:10:00Z",
+          "type": "payment_method.added",
+          "account_id": "acct_cy",
+          "client_ip": "203.0.113.40",
+          "payment_fingerprint": "pm_fp_5d1e"
+        }
+      }
+    ],
+    "fires": false
+  },
+  {
+    "name": "three accounts, each with a card of its own",
+    "records": [
+      {
+        "record": {
+          "timestamp": "2025-12-31T02:10:00Z",
+          "type": "payment_method.added",
+          "account_id": "acct_cy",
+          "client_ip": "203.0.113.40",
+          "payment_fingerprint": "pm_fp_0"
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T03:10:00Z",
+          "type": "payment_method.added",
+          "account_id": "acct_di",
+          "client_ip": "203.0.113.40",
+          "payment_fingerprint": "pm_fp_1"
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T04:10:00Z",
+          "type": "payment_method.added",
+          "account_id": "acct_eli",
+          "client_ip": "203.0.113.40",
+          "payment_fingerprint": "pm_fp_2"
+        }
+      }
+    ],
+    "fires": false
+  }
+]

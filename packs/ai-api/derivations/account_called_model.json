@@ -1,0 +1,126 @@
+[
+  {
+    "title": "What an account asked of each model, and how it went",
+    "records": [
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:05:00Z",
+          "type": "request",
+          "request_id": "req_00217",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:05:10Z",
+          "type": "request",
+          "request_id": "req_00218",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:05:20Z",
+          "type": "request",
+          "request_id": "req_00219",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "small-1",
+          "status": 200,
+          "input_tokens": 800,
+          "output_tokens": 1500,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:05:30Z",
+          "type": "request",
+          "request_id": "req_00220",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "model": "large-2",
+          "status": 200,
+          "error": "refused",
+          "latency_ms": 900
+        }
+      }
+    ],
+    "emits": [
+      {
+        "subject_kind": "user",
+        "subject": "acct_ana",
+        "predicate": "read",
+        "object_kind": "service",
+        "object": "large-2",
+        "outcome": "succeeded",
+        "count": 2
+      },
+      {
+        "subject": "acct_ana",
+        "object": "small-1",
+        "outcome": "succeeded",
+        "count": 1
+      },
+      {
+        "subject": "acct_ana",
+        "object": "large-2",
+        "outcome": "denied",
+        "count": 1
+      }
+    ]
+  },
+  {
+    "title": "Listing the models asks nothing of one",
+    "records": [
+      {
+        "record": {
+          "timestamp": "2025-12-31T03:00:09Z",
+          "type": "request",
+          "request_id": "req_x",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "method": "GET",
+          "path": "/v1/models",
+          "operation": "models.list",
+          "status": 200,
+          "latency_ms": 12
+        }
+      }
+    ],
+    "emits": []
+  }
+]

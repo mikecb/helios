@@ -746,9 +746,10 @@ from somebody: see [Cases about people](#cases-about-people).
 A source is described by a **pack**: for each of its datasets a mapping, written in
 [VRL](https://vrl.dev), from the source's records to
 [OCSF](https://schema.ocsf.io) events, and sample records with the event each must
-become. There are four in [packs](packs): `sshd`, AWS CloudTrail, the Linux
-kernel's firewall log (which is how a UniFi gateway reports its firewall), and Home
-Assistant. To check one, and to see what a mapping makes of each sample:
+become. There are six in [packs](packs): `sshd`, AWS CloudTrail, the Linux
+kernel's firewall log (which is how a UniFi gateway reports its firewall), DHCP,
+Home Assistant, and [an AI model's API](packs/ai-api/README.md), read for abuse
+of it. To check one, and to see what a mapping makes of each sample:
 
 ```bash
 ./target/release/helios pack test packs/sshd --show

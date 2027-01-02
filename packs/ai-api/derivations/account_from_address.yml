@@ -1,0 +1,26 @@
+title: An account made a request from an address
+description: >
+  Every request is also an edge from the account to the address it came
+  from: the account acted by means of that address. It is what lets Helios
+  say that accounts which claim to be strangers come from one place that
+  few others do (DESIGN 7.1). Only a request that was answered makes
+  anything shared: an address that presents a key and is turned away has
+  not been used by that account.
+kind: interaction
+reads: ai.api
+where:
+  request:
+    class_uid: 6003
+  condition: request
+subject:
+  kind: user
+  is: actor.user.uid
+predicate: used
+object:
+  kind: address
+  is: src_endpoint.ip
+outcome:
+  of: status_code
+  succeeded: [answered]
+  denied: [refused]
+  failed: [failed]

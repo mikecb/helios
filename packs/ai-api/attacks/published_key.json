@@ -1,0 +1,173 @@
+{
+  "title": "A key left where others could read it was picked up and used",
+  "description": "A customer's key is committed to a public repository. Within the hour it is being used from half a dozen addresses that customer has never come from, for as much output as each request allows, until the customer revokes it; the requests go on arriving after that.",
+  "techniques": [
+    "T1552.001",
+    "T1528"
+  ],
+  "caught_by": [
+    "key_used_from_many_addresses",
+    "revoked_key_used"
+  ],
+  "records": [
+    {
+      "record": {
+        "timestamp": "2025-12-31T13:00:00Z",
+        "type": "request",
+        "request_id": "req_a0067",
+        "account_id": "acct_ana",
+        "key_id": "key_3f9a",
+        "client_ip": "198.51.100.23",
+        "user_agent": "acme-sdk/1.4 python/3.12",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 300,
+        "output_tokens": 500,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-31T13:05:00Z",
+        "type": "request",
+        "request_id": "req_a0068",
+        "account_id": "acct_ana",
+        "key_id": "key_3f9a",
+        "client_ip": "192.0.2.20",
+        "user_agent": "curl/8.5.0",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 2000,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-31T13:11:00Z",
+        "type": "request",
+        "request_id": "req_a0069",
+        "account_id": "acct_ana",
+        "key_id": "key_3f9a",
+        "client_ip": "192.0.2.37",
+        "user_agent": "curl/8.5.0",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 2000,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-31T13:17:00Z",
+        "type": "request",
+        "request_id": "req_a0070",
+        "account_id": "acct_ana",
+        "key_id": "key_3f9a",
+        "client_ip": "192.0.2.54",
+        "user_agent": "curl/8.5.0",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 2000,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-31T13:23:00Z",
+        "type": "request",
+        "request_id": "req_a0071",
+        "account_id": "acct_ana",
+        "key_id": "key_3f9a",
+        "client_ip": "192.0.2.71",
+        "user_agent": "curl/8.5.0",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 2000,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-31T13:29:00Z",
+        "type": "request",
+        "request_id": "req_a0072",
+        "account_id": "acct_ana",
+        "key_id": "key_3f9a",
+        "client_ip": "192.0.2.88",
+        "user_agent": "curl/8.5.0",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 2000,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-31T13:35:00Z",
+        "type": "request",
+        "request_id": "req_a0073",
+        "account_id": "acct_ana",
+        "key_id": "key_3f9a",
+        "client_ip": "192.0.2.105",
+        "user_agent": "curl/8.5.0",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 200,
+        "input_tokens": 2000,
+        "output_tokens": 4096,
+        "latency_ms": 21000
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-31T13:50:00Z",
+        "type": "key.revoked",
+        "account_id": "acct_ana",
+        "key_id": "key_3f9a"
+      }
+    },
+    {
+      "record": {
+        "timestamp": "2025-12-31T13:51:00Z",
+        "type": "request",
+        "request_id": "req_a0074",
+        "account_id": "acct_ana",
+        "key_id": "key_3f9a",
+        "client_ip": "192.0.2.71",
+        "user_agent": "curl/8.5.0",
+        "method": "POST",
+        "path": "/v1/messages",
+        "operation": "messages.create",
+        "model": "large-2",
+        "status": 401,
+        "error": "key_revoked",
+        "latency_ms": 21000
+      }
+    }
+  ]
+}

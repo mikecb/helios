@@ -1,0 +1,36 @@
+title: An account's requests left what is usual for it
+description: >
+  No one number of requests an hour is too many: one customer sends ten and
+  another ten thousand. This judges each account against itself: its
+  answered requests an hour, against what that account does at that hour of
+  the week, three hours running. Far above is a new use of the account,
+  which may be a launch and may be somebody else's hands on its key. Far
+  below, for an account that is always busy, is a customer gone. Nothing is
+  told of for an account's first day.
+kind: state_change
+change: departed
+dataset: ai.api.requests_departed
+reads: ai.api
+where:
+  answered:
+    class_uid: 6003
+    status_id: 1
+  condition: answered
+key:
+  account: actor.user.uid
+within: 1h
+learn: 1d
+publish: true
+emit: |
+  .class_uid = 6003
+  .activity_id = 1
+  .status_id = 1
+  .severity_id = 2
+  .actor.user.uid = .record.key.account
+  .api.service.name = "ai-api"
+  .status_detail = .record.outcome
+  .message = join([
+    "requests from this account are", to_string!(.record.outcome),
+    "what is usual for it:", to_string!(.record.rate.furthest), "in", to_string!(.record.rate.per),
+    "against", to_string(round(to_float!(.record.rate.usual), precision: 1)), "as a rule"
+  ], " ")
