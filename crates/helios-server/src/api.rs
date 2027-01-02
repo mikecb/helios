@@ -116,6 +116,11 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
             "/v1/patterns/{pack}/{pattern}/disable",
             post(disable_pattern),
         )
+        .route("/v1/models", get(models))
+        .route("/v1/models/{pack}/{model}/try", post(try_model))
+        .route("/v1/models/{pack}/{model}/enable", post(enable_model))
+        .route("/v1/models/{pack}/{model}/disable", post(disable_model))
+        .route("/v1/models/{pack}/{model}/run", post(run_model))
         .route("/v1/replay", post(replay_rule))
         .route("/v1/agents", get(agents))
         .route("/v1/agents/runs", get(list_runs).post(start_run))
@@ -1522,6 +1527,194 @@ async fn switch_pattern(api: Api, id: String, body: Bytes, on: bool) -> Response
     }
 }
 
+/// `GET /v1/models`: every model the packs hold, whether it runs, and
+/// what it and its baseline came to when it was last tried and asked.
+async fn models(State(api): State<Api>) -> Response {
+    Json(json!({ "models": api.core.models.list() })).into_response()
+}
+
+/// The model a path names, if whoever asks may read what it reads: a
+/// model's findings are of its dataset's events, and say who did what.
+/// That they were kept from it is kept, as a query's refusal is.
+fn model_for(
+    api: &Api,
+    who: &Who,
+    (pack, model, asked): (&str, &str, &str),
+) -> std::result::Result<Arc<crate::models::One>, Response> {
+    let id = format!("{pack}/{model}");
+    let Some(one) = api.core.models.one(&id) else {
+        return Err(error(
+            StatusCode::NOT_FOUND,
+            &format!("no pack has a model {id}"),
+        ));
+    };
+    if !who.may_read(&one.definition.reads) {
+        let read = vec![one.definition.reads.clone()];
+        Asker::by(who, crate::queries::HTTP).note(
+            api,
+            &format!("models/{id}/{asked}"),
+            "",
+            (read, Vec::new()),
+            (crate::queries::REFUSED, None),
+            std::time::Instant::now(),
+        );
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            &kept_from(who, &one.definition.reads),
+        ));
+    }
+    Ok(one)
+}
+
+/// Keeps that a model was asked of a dataset's events, and how it went.
+fn note_model(
+    api: &Api,
+    who: &Who,
+    one: &crate::models::One,
+    asked: &str,
+    went: bool,
+    started: std::time::Instant,
+) {
+    let outcome = match went {
+        true => crate::queries::ANSWERED,
+        false => crate::queries::FAILED,
+    };
+    Asker::by(who, crate::queries::HTTP).note(
+        api,
+        &format!("models/{}/{asked}", one.detection.id),
+        "",
+        (vec![one.definition.reads.clone()], Vec::new()),
+        (outcome, None),
+        started,
+    );
+}
+
+/// `POST /v1/models/{pack}/{model}/try`: what a model and its baseline
+/// would each have said of what was done over the last while, by what is
+/// stored. No signal is made. The fact of it is kept: a model can be
+/// turned on only once it has been tried as it now is.
+async fn try_model(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    Path((pack, model)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    #[derive(Deserialize)]
+    struct Asked {
+        #[serde(default)]
+        by: String,
+        /// How far back is judged, in seconds. A week, if not given.
+        #[serde(default)]
+        back_seconds: Option<i64>,
+    }
+    let asked = match serde_json::from_slice::<Asked>(&body) {
+        Ok(asked) if !asked.by.trim().is_empty() => asked,
+        _ => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                r#"expected {"by": "who asks", "back_seconds": 604800}"#,
+            );
+        }
+    };
+    let one = match model_for(&api, &who, (&pack, &model, "try")) {
+        Ok(one) => one,
+        Err(refused) => return refused,
+    };
+    let back = match asked.back_seconds {
+        None => crate::models::TRIED_BACK,
+        Some(seconds) if (60..=366 * 86_400).contains(&seconds) => seconds * 1_000_000,
+        Some(_) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "back_seconds is from a minute to a year",
+            );
+        }
+    };
+    let started = std::time::Instant::now();
+    let tried = api.core.try_model(&one, back, &asked.by).await;
+    note_model(&api, &who, &one, "try", tried.is_ok(), started);
+    match tried {
+        Ok(tried) => Json(tried).into_response(),
+        Err(e) => error(StatusCode::CONFLICT, &format!("{e:#}")),
+    }
+}
+
+/// `POST /v1/models/{pack}/{model}/enable`: a person turns a model on.
+async fn enable_model(
+    State(api): State<Api>,
+    Path((pack, model)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    switch_model(api, format!("{pack}/{model}"), body, true).await
+}
+
+/// `POST /v1/models/{pack}/{model}/disable`: a person turns one off.
+async fn disable_model(
+    State(api): State<Api>,
+    Path((pack, model)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    switch_model(api, format!("{pack}/{model}"), body, false).await
+}
+
+async fn switch_model(api: Api, id: String, body: Bytes, on: bool) -> Response {
+    let Ok(decision) = serde_json::from_slice::<Decision>(&body) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            r#"expected {"by": "who decides", "note": "why"}"#,
+        );
+    };
+    if decision.by.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, "who decides must be said");
+    }
+    let now = helios_types::now_micros();
+    let decided = api
+        .core
+        .models
+        .decide(&id, on, &decision.by, &decision.note, now);
+    match decided {
+        Ok(listed) => Json(listed).into_response(),
+        Err(crate::models::Refused::Unknown) => {
+            error(StatusCode::NOT_FOUND, &format!("no pack has a model {id}"))
+        }
+        Err(crate::models::Refused::Cannot(why)) => error(StatusCode::CONFLICT, &why),
+        Err(crate::models::Refused::Failed(e)) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"))
+        }
+    }
+}
+
+/// `POST /v1/models/{pack}/{model}/run`: asks a model now, whenever it
+/// was last asked, as the clock would: what it says of somebody it has
+/// found nothing of for a day is a signal. It must be on.
+async fn run_model(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    Path((pack, model)): Path<(String, String)>,
+) -> Response {
+    let one = match model_for(&api, &who, (&pack, &model, "run")) {
+        Ok(one) => one,
+        Err(refused) => return refused,
+    };
+    let id = &one.detection.id;
+    if !api.core.models.is_on(&one) {
+        return error(
+            StatusCode::CONFLICT,
+            &format!("{id} is not on. `helios model try {id}` shows what it would say"),
+        );
+    }
+    let started = std::time::Instant::now();
+    let ran = api
+        .core
+        .run_model(one.clone(), helios_types::now_micros())
+        .await;
+    note_model(&api, &who, &one, "run", ran.is_ok(), started);
+    match ran {
+        Ok(ran) => Json(ran).into_response(),
+        Err(e) => error(StatusCode::CONFLICT, &format!("{e:#}")),
+    }
+}
+
 /// `POST /v1/patterns/{pack}/{pattern}/try`: what a pattern would have
 /// found in the edges that are stored. The fact of it is kept: a pattern
 /// is turned on only once it has been tried as it now is.
@@ -2278,6 +2471,7 @@ pub(crate) async fn stats_json(api: &Api) -> serde_json::Value {
     stats["graph"] = api.core.graph.stats();
     stats["baselines"] = api.core.graph.baselines();
     stats["patterns"] = api.core.patterns.stats();
+    stats["models"] = api.core.models.stats();
     stats["bindings"] = api.core.derivations.bound();
     stats["nomos"] = api.core.nomos.status();
     stats["cases"] = api.core.cases.stats().await;

@@ -44,7 +44,10 @@ follows edges in the order they happened, and a pack's patterns, in Rego, say
 what to make of an edge and the graph around it. Helios says what two accounts
 share, how each acts and who acts like it, and finds rings of accounts tied by
 those; signals on a ring's members add up on the ring, and a pattern can be
-asked by the clock, of every account or every ring, over months. Where Helios
+asked by the clock, of every account or every ring, over months. A pack's
+models learn from what is stored what is usual and say who does otherwise,
+each beside the simplest thing that could be done in its place, and the first
+learns the order accounts do things in. Where Helios
 is told who people are, a case about somebody is read by those it is assigned
 to and never by whoever it names, a dataset is read by those its rule names,
 and what anybody asks is kept.
@@ -626,7 +629,7 @@ A node with a share decides whether or not it keeps the store (`decides` and
 | Rules over derived events | The node that made the event, as it makes it. |
 | What names mean (bindings) | Every deciding node holds all of it; the keeper writes it down. |
 | Rates published in the `series` feed | The keeper, whole. |
-| The graph, its baselines, patterns and rings; alerts and cases; scheduled detections; the feeds; Helios's agents | The keeper, which reads the edges and the signals the other nodes commit. It leads (`leads` in `/v1/stats`). |
+| The graph, its baselines, patterns and rings; alerts and cases; scheduled detections and models; the feeds; Helios's agents | The keeper, which reads the edges and the signals the other nodes commit. It leads (`leads` in `/v1/stats`). |
 | Turning detections on and off, indicators, everything else asked over the API | The keeper. It writes what is on beside the tables (`said/on.json`) and the others go by it within five seconds. |
 
 What to know about sharing it:
@@ -1380,7 +1383,7 @@ named for is what it keeps:
 
 | Rule | Keeps |
 |---|---|
-| a dataset's name | its table of events, or its rows of `records` where it has no mapping |
+| a dataset's name | its table of events, or its rows of `records` where it has no mapping; and trying or asking a [model](#models) that reads it |
 | a derived dataset's name | its own table. It is not read by the rule of what it was made from |
 | `signals` | the table of signals, which carry their events |
 | `graph` | the tables `edges` and `bindings`, `/v1/graph/...`, the rings, and trying a pattern |
@@ -2000,6 +2003,127 @@ counted once. What to know about it:
   (Nomos publishes no grants), what is tried next following from what the
   last try revealed, and everything about rings.
 
+### Models
+
+A rule says what is wrong, and somebody had to know it to write it. A model is
+told what to watch and learns from what is stored what is usual
+([DESIGN](DESIGN.md) 9.3). A pack keeps its models beside its rules, each with
+cases; [packs/README.md](packs/README.md#models) says how one is written.
+There is one kind so far, `sequence`, and one model of it, in the pack for an
+AI model's API:
+
+```bash
+helios model list
+```
+
+```text
+off      ai-api/order_of_requests                 sequence   medium    An account's requests came in an order no account's do
+         reads ai.api by user, over 30d, asked every 1h
+```
+
+It reads the last thirty days of requests and puts each account's in order,
+each request called by what was asked of which model, how it went, how much
+came back and how long after the account's last. From the first three
+quarters it counts what follows what. Then every request has a surprise: little
+for what nearly always comes next, much for what never has. An account's score
+for an hour is the mean surprise of its five most surprising requests in a
+row, and it is said of an account whose score is beyond 99.9% of the hours of
+the last week and a half, which is the part it did not learn from. It reads no
+prompt and no reply.
+
+**Its baseline.** Beside every model Helios runs the simplest thing that could
+be done in its place, on the same events and with a line drawn the same way.
+For this one that is how rare each request is by itself, with nothing
+remembered of what came before. What the baseline says is counted and shown
+beside what the model says, everywhere: a model is worth turning on for what
+it says that its baseline does not.
+
+A model is held to what a rule is. It does nothing until it has been tried on
+what is stored, as the text it now is, and a person has looked:
+
+```bash
+helios model try ai-api/order_of_requests --back 3d
+```
+
+```text
+ai-api/order_of_requests, version be78301705785fc7
+fitted on 190288 things done from 2026-11-30T01:28:53Z to 2026-12-22T13:28:53Z, which were 90 different things
+its line is at 8.43 bits a thing done, which 99.9% of 10312 periods of what was usual were under; its baseline's is at 10.33
+since 2026-12-30T01:28:53Z: 4176 periods of an entity's judged
+the model says something of 14 entities, its baseline of 8, both of 2
+  user:acct_ana: 15.3 bits a request over its worst run, beyond 100.00% of what was usual; its baseline says so too
+      2027-01-02T00:37:40Z  messages.create large-2 answered 4000+ <10m           17.9 bits, 12.6 by itself; followed this 0 times of 32
+      ...
+  user:acct_r1: 15.2 bits a request over its worst run, beyond 100.00% of what was usual
+      2026-12-31T10:23:40Z  messages.create large-2 answered 4000+ <1d            15.2 bits,  7.9 by itself; followed this 0 times of 0
+      2026-12-31T14:23:40Z  messages.create large-2 answered 4000+ <1d            15.2 bits,  7.9 by itself; followed this 0 times of 0
+      2026-12-31T18:23:40Z  messages.create large-2 answered 4000+ <1d            15.2 bits,  7.9 by itself; followed this 0 times of 0
+      2026-12-31T22:23:40Z  messages.create large-2 answered 4000+ <1d            15.2 bits,  7.9 by itself; followed this 0 times of 0
+      2027-01-01T02:23:40Z  messages.create large-2 answered 4000+ <1d            15.2 bits,  7.9 by itself; followed this 0 times of 0
+  ...
+only its baseline says something of: user:acct_u0058, user:acct_u0078, user:acct_u0198, user:acct_u0248, user:acct_u0278, user:acct_u0288
+The trial is kept. `helios model enable ai-api/order_of_requests` turns it on.
+```
+
+That is a made-up month with a pack's planted attacks sent among it. `acct_r1`
+is one account of a planted campaign: a long answer every four hours, round
+the clock. Each request is one that plenty of accounts make, 8 bits by itself,
+which is why the baseline says nothing of it. No account asks for long answers
+hours apart, one after another, which is what the model says. `acct_ana`'s key
+got out, and what was done with it is rare enough by itself that the baseline
+says so too.
+
+```bash
+helios model enable ai-api/order_of_requests --by ada --note "tried over three days"
+helios model run ai-api/order_of_requests
+helios model disable ai-api/order_of_requests --by ada
+```
+
+Turned on, it is asked every hour by the node that leads, and what it finds is
+a row of `signals` of kind `model`: the account, its score and the line, how
+much of what was usual was under it, whether the baseline said so too, and the
+five requests it rests on. A signal lands on its account as a rule's does and
+adds up with the others there; a model tells nobody by itself. `helios model
+run` asks it now. The same is at `GET /v1/models` and `POST
+/v1/models/{pack}/{model}/try`, `enable`, `disable` and `run`, and a model is
+tried and asked only by whoever may read its dataset
+([above](#who-reads-what)).
+
+An account it has said something of is not said again until a day has gone by
+with nothing found of it. And it is left out of what is usual for as long as
+the model reads back, or an attack that went on would become what is usual and
+the accounts that joined it later would not be seen.
+
+`helios bench --ai-api 300` sends a running Helios a made-up month of such an
+API, as three hundred accounts of a few kinds might use one, to try the model
+on: see [Measured so far](#measured-so-far) for what it made of one.
+
+What it does not do:
+
+- It knows nothing it was not shown. An account that does something for the
+  first time is surprising whoever it is: on a made-up month it named a
+  handful of ordinary accounts beside the planted ones, mostly those that
+  seldom ask anything. So it is one more thing that adds up on an account, and
+  not something to wake anybody for.
+- What is usual was made up here. The thresholds (`beyond`, `run`, what a
+  request is called) have been tried on a month I invented and on nothing a
+  real API logged.
+- It weighs each account alone. That four accounts ask the same thing in
+  turn, with their hours fitting together, is not something it sees: it found
+  the planted campaign because each account's own rhythm was odd.
+- It judges by when things happened, once an hour. A request that arrives
+  after its hour was judged is learned from and never judged, and nothing is
+  said sooner than the hour's end.
+- Each asking reads the month again from the tables: a few seconds for three
+  hundred thousand requests and eighteen for three million on this machine,
+  and at most five million, beyond which it says so and nothing else. Nothing
+  is kept between askings but who it said something of.
+- A trial asks as if the model were first asked at the start of what it
+  judges and not since. Turned on, it is asked every hour with what it has
+  already said left out, which a trial does not copy.
+- Sequences are the only kind. Embeddings and a model of the graph's edges
+  are next (DESIGN 17, step 9).
+
 ### Feeds
 
 Helios publishes what the systems beside it read, in the shape they all
@@ -2492,6 +2616,45 @@ builder or the flush; not yet profiled), not by the machine.
   core-hours to read, and is the case for the files' filters, which the search
   does not use. Not measured: files in S3, a table of many hours' files, a
   wider table than `sshd`'s, a million indicators.
+
+- **A model against its baseline** (step 9). `helios bench --ai-api` sends a
+  made-up month of an AI model's API: accounts of five kinds (an application
+  people use by day, a job that runs once a day, a poll on the hour, a
+  developer trying things, a program that writes long documents), about a
+  thousand requests an account. Among them the three planted attacks of the
+  `ai-api` pack, ending as the month does: eight accounts, four of them the
+  campaign through accounts that share nothing, which no rule or pattern of
+  the pack sees. Then `helios model try ai-api/order_of_requests --back 3d`,
+  which asks the model and its baseline of the last three days:
+
+  | Accounts | Requests | The model says | Its baseline says | The campaign's four | The trial took |
+  |---|---|---|---|---|---|
+  | 300 | 294,000 | 14: the 8 planted, 6 others | 8: 1 planted, 7 others | model 4, baseline 0 | 1.7 s |
+  | 300, made up again | 298,000 | 14: the 8 planted, 6 others | 5: 1 planted, 4 others | model 4, baseline 0 | 2.0 s |
+  | 300, and again | 296,000 | 12: the 8 planted, 4 others | 7: 1 planted, 6 others | model 4, baseline 0 | 1.8 s |
+  | 3,000 | 2,960,000 | 40: the 8 planted, 32 others | 57: 1 planted, 56 others | model 4, baseline 0 | 17.6 s |
+
+  So on this month the model says every planted account and its baseline one,
+  the account whose key got out and was used from everywhere. The campaign's
+  accounts each ask for a long answer every four hours: each request is 8
+  bits by itself, since the document writers ask for long answers all day, and
+  15 bits after the one before, since nobody asks for them hours apart. Beside
+  them it names one or two in a hundred of the ordinary accounts over three
+  days, nearly all of the kind that asks something on a few days of the
+  month, whose every visit is a little new. The baseline names as many of
+  those and more.
+
+  What that is worth: the month, the attack and the model have one author. No
+  made-up account asks on a timer with long answers, and a real customer who
+  did would be named until a month of it had been learned. The line is where
+  99.9% of usual account-hours fall under it, so a thousand times the
+  accounts is a thousand times the names, and on a real API that is a count
+  to add up on an account and never a page. The trial reads the month from
+  the tables each time: six microseconds a request, and the server's memory
+  went from 1.5 GB to 1.9 GB for three million. Past five million it says so
+  and nothing else. Not measured: anything a real API logged, a month that
+  has compacted (this one had ten small files an hour), the model asked hour
+  after hour as it would be in use, or asked in S3.
 
 Not measured: real logs, real S3, more than one machine, syslog at a rate, a run
 of hours (so nothing is known about many small files or a long history of

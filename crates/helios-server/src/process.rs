@@ -113,6 +113,10 @@ pub struct Core {
     pub detections: Detections,
     /// The graph patterns, and which of them are on.
     pub patterns: crate::patterns::Patterns,
+    /// The models the packs hold, and which are on.
+    pub models: crate::models::Models,
+    /// The most memory the query that reads a model's events may use.
+    pub model_memory_bytes: usize,
     /// The derivations, and what each holds.
     pub derivations: Arc<Derivations>,
     /// What is published for the systems beside Helios.
@@ -1407,6 +1411,7 @@ impl Core {
             attacks,
             derivations,
             patterns,
+            models,
         } = tokio::task::spawn_blocking(move || route::load_packs(&dir))
             .await?
             .context("loading the packs")?;
@@ -1440,6 +1445,7 @@ impl Core {
         let made = self.derivations.places();
         self.detections.take_up(&rules, &attacks, &renewed, &made);
         self.patterns.take_up(patterns)?;
+        self.models.take_up(models);
         *self.routes.write().unwrap() = Arc::new(renewed);
         Ok(())
     }

@@ -62,14 +62,27 @@ and nothing its number could be had from.
 | Edges | `account_called_model` | What an account asked of each model, and how it went |
 | Rules | four | One on each of the first three derivations, and `revoked_key_used` |
 | Pattern | `ring_draws_together` | Accounts that share a card or an address and between them ask around the clock, none of them for most of it |
+| Model | `order_of_requests` | An account whose last few requests followed each other as almost no account's do, by what was asked of which model, how it went, how much came back and how long after the last |
 
 ## What it does not catch
 
 `attacks/distillation_with_nothing_shared.json` is a campaign run through
-accounts that each have their own card and their own address. Nothing above
-says anything of it, and the pack's test says so each time it runs. Telling
-such accounts from customers needs them weighed against each other by what
-they ask and when, which is a model's work and not a rule's (DESIGN 9.3).
+accounts that each have their own card and their own address. No rule or
+pattern above says anything of it, and the pack's test says so each time it
+runs.
+
+The model does, on a month of requests that was made up to try it on
+(`helios bench --ai-api`): each of the campaign's accounts asks for a long
+answer every four hours round the clock, and no made-up account's requests
+come like that. Its baseline, which weighs each request by itself, says
+nothing of them, since plenty of accounts ask for long answers. The figures
+are in the README at the root, under *Measured so far*, with what they are
+worth: the month was invented by whoever wrote the model, a real customer
+with a job on a timer would be said of the same way until a month of it had
+been learned, and beside the planted accounts it named a handful of ordinary
+ones. Nothing here weighs the accounts against each other by what they ask
+and when, which is what would tell a campaign from four customers with
+timers (DESIGN 7.2).
 
 Every number here (five addresses, three accounts, twenty refusals, twenty
 hours) is a first guess. `helios rule measure` and `helios rule try` say what

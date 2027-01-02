@@ -2,9 +2,9 @@
 
 A pack is what Helios needs to understand one source: for each of its datasets, a
 mapping from the source's records to OCSF events, and sample records that test
-the mapping. It also carries the source's rules, its derivations and its
-patterns on the graph, each with cases that test it. (Later its baselines too;
-DESIGN 4.)
+the mapping. It also carries the source's rules, its derivations, its
+patterns on the graph and its models, each with cases that test it. (Later
+its baselines too; DESIGN 4.)
 
 The packs here:
 
@@ -40,6 +40,8 @@ sshd/
   derivations/*.json for each derivation, records and the events they must make
   patterns/*.rego    conditions on the graph, in Rego
   patterns/*.json    for each pattern, edges and what it must find in them
+  models/*.yml       what to learn is usual, and whose doing otherwise to say
+  models/*.json      for each model, what is usual, what is then done, and who it must say
   attacks/*.json     what an attack left, and the rules that must see it
 ```
 
@@ -1421,6 +1423,155 @@ whoever runs Helios has read.
 
 A pattern and a rule of one pack cannot have the same name, since both are
 detections named `<pack>/<name>`.
+
+## Models
+
+A rule says what is wrong. A model is told what to watch and learns from what
+is stored what is usual, and says something of whoever does otherwise. It is a
+file under `models/`. Helios has one kind so far, `sequence`: the order an
+entity does things in.
+
+```yaml
+title: An account's requests came in an order no account's do
+kind: sequence
+severity: medium
+techniques: [T1020]
+reads: ai.api
+where:
+  request:
+    class_uid: 6003
+  condition: request
+entity:
+  kind: user
+  is: actor.user.uid
+symbol:
+  - api.operation
+  - ai_model.name
+  - status_code
+  - column: message_context.completion_tokens
+    under: [256, 1024, 4000]
+  - since_last: [1s, 1m, 10m, 1h, 1d]
+order: 2
+run: 5
+over: 30d
+every: 1h
+beyond: 0.999
+least: 100
+```
+
+| Key | |
+|---|---|
+| `title`, `description`, `severity`, `techniques` | As a rule's |
+| `kind` | `sequence` |
+| `reads` | The dataset whose events it reads, one of the pack's |
+| `where` | Which of them, written as a Sigma rule's `detection`. Left out, all of them |
+| `entity` | Whose doings are put in order: the `kind` of entity, and the column that names it (`is`). An event with nothing there is left out |
+| `symbol` | What one event is called, from these parts in turn. A column's name is its value. A `column` with `under` is a number, called by the first bound it is under (`<256`, `<1024`, `<4000`, `4000+`). `since_last` is how long since the same entity's last event, called the same way (`<1s` … `1d+`, and `first`). A part with nothing in it is `-` |
+| `order` | How many events back what came before is remembered: 1 to 4, 2 unless given |
+| `run` | How many events in a row are judged together: 2 to 50, 5 unless given |
+| `over` | How far back it reads |
+| `every` | How often it is asked, and how long one period of an entity's is. `over` is at least eight of these |
+| `beyond` | How much of what was usual a run must be more surprising than, to be said: above 0.5, 0.999 unless given |
+| `least` | How many periods of what is usual there must be before it says anything of anybody: 10 at least, 100 unless given |
+
+Keep what an event is called coarse. Every part multiplies how many different
+things there are to learn, and a model that has seen each thing twice knows
+nothing: a few values to a part, and a handful of parts.
+
+Each time it is asked, it reads its dataset's events from `over` back and puts
+each entity's in order. On the first three quarters it counts what follows
+what: after these two things, how often this one. Then each event has a
+surprise, in bits: little for what nearly always follows, much for what never
+has. Where it has seen a context seldom it leans on the shorter one, and in the
+end on how common the thing is by itself. An entity's score for a period is the
+mean surprise of its most surprising `run` events in a row, since one odd
+thing is an accident and five in a row are somebody doing something else. The
+scores of the last quarter are what is usual, and the line is drawn where
+`beyond` of them are under it. Whoever scores beyond the line in the period
+just gone is said.
+
+**Its baseline.** Beside every model the simplest thing that could be done in
+its place is run on the same events, and drawn its own line the same way. For
+a sequence that is how rare each thing is by itself, with nothing remembered
+of what came before. Only what the model says is a signal, but what the
+baseline says is counted and shown wherever the model's is. A model is worth
+its keep for what it says that its baseline does not, and a pack should say
+so with a case of each.
+
+### A model's cases
+
+What is usual is weeks of events, too many to write down as records. So a case
+is of one of two kinds. One gives records and what the model is to read them
+as, which tests the mapping and the model's reading of it together:
+
+```json
+{
+  "name": "what an account's requests are called",
+  "records": [
+    {"record": {"timestamp": "2025-12-31T09:00:00Z", "type": "request", "account_id": "acct_ana", "operation": "messages.create", "model": "large-2", "status": 200, "output_tokens": 412}}
+  ],
+  "reads": [
+    {"entity": "user:acct_ana", "did": ["messages.create large-2 answered <1024 first"]}
+  ]
+}
+```
+
+The other gives what is usual and what is then done, in what the model calls
+things, and who the model and its baseline are each to say something of:
+
+```json
+{
+  "name": "two models asked in turn, each request one every account makes: only the model says so",
+  "usual": [
+    {"entities": 30, "each": "1h", "did": ["messages.create large-2 answered <1024 <1d", "messages.create large-2 answered <1024 <1m"]},
+    {"entities": 20, "each": "1h", "did": ["messages.create small-1 answered <256 <1d", "messages.create small-1 answered <256 <1m"]}
+  ],
+  "then": [
+    {"entity": "user:mallory", "did": ["messages.create large-2 answered <1024 <1m", "messages.create small-1 answered <256 <1m", "messages.create large-2 answered <1024 <1m", "messages.create small-1 answered <256 <1m", "messages.create large-2 answered <1024 <1m"]}
+  ],
+  "says": ["user:mallory"],
+  "baseline_says": []
+}
+```
+
+| Key | |
+|---|---|
+| `usual` | What is done over and over, for as far back as the model reads: so many `entities` (or the one `entity` named), each doing the things in `did` in order once `each` so often (as often as the model is asked, unless given), one thing `apart` from the next (a second, unless given) |
+| `then` | What an `entity` does in the period that is judged, one thing `apart` from the next. An entity that `usual` names too did what is usual first |
+| `says` | Who the model must say something of, and nobody else |
+| `baseline_says` | The same for its baseline |
+
+`helios pack test` runs them, and wants of every model a case where it says
+something of somebody and a case where it says nothing.
+
+### Turning a model on
+
+A model in a pack does nothing until someone turns it on, with `helios model
+enable <pack>/<model>`, and only after `helios model try <pack>/<model>` has
+asked it, as it now is, of what is already stored: who it and its baseline
+would each have said something of over the last week, with the run of events
+each finding rests on. Changing its file turns it off until it is tried and
+turned on again. From then on it is asked every `every`, and what it finds is a
+row of `signals` of kind `model`, which lands on its entity as a rule's does.
+It tells nobody by itself.
+
+Somebody it has said something of is not said again until a day has gone by
+with nothing found of them. And they are left out of what is usual for as long
+as the model reads back: otherwise an attack that goes on would become what is
+usual, and whoever joined it later would not be seen.
+
+### What a model does not do
+
+- It knows nothing it was not shown. What an entity does for the first time
+  is surprising whoever does it, and a model says so of a new customer with a
+  new habit as readily as of an attacker. Its signals are for adding up with
+  others on an entity, and it is not for telling anybody by itself.
+- It judges by when things happened. An event that arrives after the period
+  it is of was judged is learned from and never judged.
+- It reads at most five million events at an asking, and says so and nothing
+  else where there are more: read over less, or of fewer events.
+- It weighs each entity alone. That several accounts do the same odd thing in
+  step is not something it sees.
 
 ## Planted attacks
 

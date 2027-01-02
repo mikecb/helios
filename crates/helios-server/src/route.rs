@@ -170,6 +170,7 @@ pub struct Packs {
     pub attacks: Vec<KeptAttack>,
     pub derivations: Vec<crate::derive::KeptDerivation>,
     pub patterns: Vec<helios_graph::pattern::Kept>,
+    pub models: Vec<crate::models::KeptModel>,
 }
 
 impl Wanted {
@@ -252,6 +253,7 @@ pub fn load_packs(dir: &Path) -> Result<Packs> {
     let mut attacks = Vec::new();
     let mut derivations = Vec::new();
     let mut patterns = Vec::new();
+    let mut models = Vec::new();
     let mut tables: HashMap<String, String> = HashMap::new();
     for pack in packs {
         let derived = helios_derive::pack::load(&pack)
@@ -285,6 +287,28 @@ pub fn load_packs(dir: &Path) -> Result<Packs> {
                 pack.name,
                 both.pattern.name
             );
+        }
+        // A model is a detection too, and is read now so that one that
+        // cannot be stops Helios starting and says why.
+        for model in helios_model::pack::load(&pack)
+            .map_err(|why| anyhow!("the models of the pack {}: {why}", pack.name))?
+        {
+            let id = model.name(&pack.name);
+            let (definition, _) = helios_model::pack::compile(&pack, &model)
+                .map_err(|why| anyhow!("the model {id}: {why}"))?;
+            let taken = kept.iter().any(|rule| rule.name() == id)
+                || graph_patterns.iter().any(|one| one.pattern.id() == id);
+            if taken {
+                bail!(
+                    "the pack {} has a model and a rule or a pattern both named {id}",
+                    pack.name
+                );
+            }
+            models.push(crate::models::KeptModel {
+                pack: pack.name.clone(),
+                model,
+                definition,
+            });
         }
         patterns.extend(graph_patterns);
         rules.extend(kept.into_iter().map(|rule| KeptRule {
@@ -325,6 +349,7 @@ pub fn load_packs(dir: &Path) -> Result<Packs> {
         attacks,
         derivations,
         patterns,
+        models,
     })
 }
 

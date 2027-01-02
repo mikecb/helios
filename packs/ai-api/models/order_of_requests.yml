@@ -1,0 +1,37 @@
+title: An account's requests came in an order no account's do
+description: >
+  What an account asks for, how much comes back and how long it waits
+  between one request and the next make a rhythm, and a customer's rhythm
+  is like other customers': a burst while somebody works, a job that runs
+  and stops, a poll on the hour. This model learns from a month of every
+  account's requests what tends to follow what, and says something of an
+  account whose last few requests followed each other as almost none do.
+  It reads no prompt and no reply. A campaign that draws a model out
+  through accounts that share nothing is made of requests that are each
+  ordinary; what may give it away is that they never come as a person's or
+  a program's do. Its baseline is how rare each request is by itself: what
+  the baseline says too needed no model to find.
+kind: sequence
+severity: medium
+techniques: [T1020]
+reads: ai.api
+where:
+  request:
+    class_uid: 6003
+  condition: request
+entity:
+  kind: user
+  is: actor.user.uid
+symbol:
+  - api.operation
+  - ai_model.name
+  - status_code
+  - column: message_context.completion_tokens
+    under: [256, 1024, 4000]
+  - since_last: [1s, 1m, 10m, 1h, 1d]
+order: 2
+run: 5
+over: 30d
+every: 1h
+beyond: 0.999
+least: 100

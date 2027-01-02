@@ -18,7 +18,7 @@ pub mod engine;
 pub mod ordered;
 pub mod pack;
 pub mod rate;
-mod read;
+pub mod read;
 pub mod rules;
 
 pub use aggregate::Counts;

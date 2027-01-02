@@ -316,6 +316,22 @@ pub fn run(
             .map(|at| at.timestamp_micros())
             .map_err(|e| format!("until is {text:?}, which is not a time: {e}"))?,
     };
+    let bounds = TimeBounds::default();
+    let mut engine = Engine::new(compiled.to_vec());
+    let mut made = Vec::new();
+    for (dataset, events) in events(pack, records)? {
+        made.extend(engine.take(&dataset.name, &events, bounds));
+    }
+    made.extend(engine.close(until, bounds));
+    Ok(made)
+}
+
+/// A case's records as the events the pack's mappings make of them, those
+/// of each dataset together and the datasets in the order they first come.
+pub fn events<'a>(
+    pack: &'a Pack,
+    records: &[CaseRecord],
+) -> Result<Vec<(&'a helios_map::Dataset, RecordBatch)>, String> {
     let mut by_dataset: Vec<(&helios_map::Dataset, Vec<helios_types::Record>)> = Vec::new();
     for (at, left) in records.iter().enumerate() {
         let here = |why: String| format!("record {}: {why}", at + 1);
@@ -353,15 +369,13 @@ pub fn run(
             None => by_dataset.push((dataset, vec![record])),
         }
     }
-    let bounds = TimeBounds::default();
-    let mut engine = Engine::new(compiled.to_vec());
-    let mut made = Vec::new();
-    for (dataset, records) in by_dataset {
-        let events = dataset.events(&records).map_err(|e| format!("{e:#}"))?;
-        made.extend(engine.take(&dataset.name, &events, bounds));
-    }
-    made.extend(engine.close(until, bounds));
-    Ok(made)
+    by_dataset
+        .into_iter()
+        .map(|(dataset, records)| {
+            let events = dataset.events(&records).map_err(|e| format!("{e:#}"))?;
+            Ok((dataset, events))
+        })
+        .collect()
 }
 
 /// The events of one dataset told of as open and never closed, as JSON.

@@ -39,6 +39,19 @@ pub struct Bench {
     /// same lines kept as records.
     #[arg(long)]
     sshd: bool,
+    /// Measure nothing: send a made-up month of an AI model's API, as so
+    /// many accounts of a few kinds might use one, to the dataset `ai.api`
+    /// in the records the `ai-api` pack reads. It is for trying that
+    /// pack's models on, and is the same requests for the same `--seed`
+    /// on the same day.
+    #[arg(long, value_name = "ACCOUNTS")]
+    ai_api: Option<u64>,
+    /// With `--ai-api`: how many days back the made-up requests begin.
+    #[arg(long, default_value_t = 30)]
+    days: u64,
+    /// With `--ai-api`: what the made-up requests are made up from.
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
 }
 
 #[derive(Clone)]
@@ -88,6 +101,9 @@ pub async fn run(args: Bench) -> Result<()> {
         .stats()
         .await
         .with_context(|| format!("reaching {}", target.url))?;
+    if let Some(accounts) = args.ai_api {
+        return made_up_ai_api(&target, accounts, args.days, args.seed).await;
+    }
     let needle = format!("needle-{:016x}", Rng::seeded().next());
     println!("helios bench against {}", target.url);
     println!(
@@ -452,6 +468,39 @@ pub async fn run(args: Bench) -> Result<()> {
     Ok(())
 }
 
+/// Sends a made-up month of an AI model's API: each account's requests
+/// from so many days back until now.
+async fn made_up_ai_api(target: &Target, accounts: u64, days: u64, seed: u64) -> Result<()> {
+    let until = micros_now();
+    let from = until - days.min(366) as i64 * 86_400_000_000;
+    let started = Instant::now();
+    let mut sent = 0;
+    let mut body = String::new();
+    for account in 0..accounts {
+        sent += crate::madeup::account(seed, account, from, until, &mut body);
+        if body.len() < 1 << 20 && account + 1 < accounts {
+            continue;
+        }
+        let lines = bytes::Bytes::from(std::mem::take(&mut body));
+        loop {
+            let response = target
+                .post("/v1/ingest/ai.api?source=made-up", lines.clone())
+                .send()
+                .await?;
+            match response.status().as_u16() {
+                200 => break,
+                429 => tokio::time::sleep(Duration::from_millis(50)).await,
+                other => bail!("ingest answered {other}: {}", response.text().await?),
+            }
+        }
+    }
+    println!(
+        "sent {sent} made-up requests of {accounts} accounts over {days} days to ai.api, in {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 async fn count(target: &Target, table: &str) -> Result<Value> {
     let (_, body) = target
         .query(&format!("SELECT count(*) AS n FROM {table}"))
@@ -603,7 +652,7 @@ fn micros_now() -> i64 {
 }
 
 /// Microseconds since 1970 as an RFC 3339 time in UTC.
-fn rfc3339(micros: i64) -> String {
+pub(crate) fn rfc3339(micros: i64) -> String {
     let secs = micros.div_euclid(1_000_000);
     let frac = micros.rem_euclid(1_000_000);
     let days = secs.div_euclid(86_400);

@@ -5,6 +5,8 @@ mod case;
 mod derivation;
 mod detection;
 mod indicator;
+mod madeup;
+mod model;
 mod pack;
 mod pattern;
 mod proposal;
@@ -51,6 +53,9 @@ enum Command {
     /// See the graph patterns a running Helios's packs hold, try one over
     /// the edges that are stored, and turn them on and off.
     Pattern(pattern::PatternArgs),
+    /// See the models a running Helios's packs hold, try one against its
+    /// baseline over what is stored, and turn them on and off.
+    Model(model::ModelArgs),
     /// See the cases a running Helios has open, and say what one was.
     Case(case::CaseArgs),
     /// Tell a running Helios what somebody says is bad (addresses,
@@ -293,6 +298,7 @@ fn main() -> Result<()> {
             Command::Proposal(args) => proposal::run(args).await,
             Command::Detection(args) => detection::run(args).await,
             Command::Pattern(args) => pattern::run(args).await,
+            Command::Model(args) => model::run(args).await,
             Command::Case(args) => case::run(args).await,
             Command::Indicator(args) => indicator::run(args).await,
             Command::Ring(args) => ring::run(args).await,

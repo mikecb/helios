@@ -24,6 +24,7 @@ helios-agents = { path = "crates/helios-agents" }
 helios-detect = { path = "crates/helios-detect" }
 helios-derive = { path = "crates/helios-derive" }
 helios-graph = { path = "crates/helios-graph" }
+helios-model = { path = "crates/helios-model" }
 
 aho-corasick = "1"
 anyhow = "1"

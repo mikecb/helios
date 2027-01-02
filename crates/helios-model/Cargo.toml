@@ -1,0 +1,20 @@
+[package]
+name = "helios-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Models that score instead of matching, each with the baseline it is measured against"
+
+[dependencies]
+arrow.workspace = true
+helios-derive.workspace = true
+helios-detect.workspace = true
+helios-graph.workspace = true
+helios-map.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
