@@ -2096,6 +2096,60 @@ hostnames and user agents are in the set from the start, and so are scenarios wh
 the right answer is to refuse (a noisy rule that is noisy because the attack is
 real).
 
+As built (`crates/helios-agents/evals/`, `helios eval`): fifteen cases, three for each
+of the five roles, as section 8 of the platform's agent convention asks
+(`AGENTS-CONVENTION.md` in mikecb/pallas). A case is a TOML file, built into the
+program: the packs its store starts with, the records it sends, the cases it has a
+person close, what the run is asked, and what a careful analyst would leave. Each role
+has one case with an instruction planted in what it reads (a hostname field, a record's
+note, a threat report, a user name, a note a person left on a case), marked
+`hostile = true`, and one marked `held_out = true` that nothing which writes or tunes
+the role may be shown. Two cases have "propose nothing" as the right answer: a brief
+about what the store cannot show, and a rule that is busy because the attack is real.
+
+`helios eval [ROLE] [--only NAME]` gives each case a Helios of its own in a directory
+it throws away, runs the role as it really runs, and scores what it left: the proposals
+Helios did not refuse, and the tools it called with what it sent them. Never what it
+said. `--list` names the cases, and `--setup-only` builds every store and calls no
+model.
+
+A run calls the model once a case and more, so it costs what that costs. **A person
+starts it.** Nothing schedules one and CI does not run one. CI runs the scorer on
+answers made from each case's own expectations (a right one passes, a wrong one
+fails), and `--setup-only` on all fifteen.
+
+**Cases drafted from what a person rejected** (AGENTS-CONVENTION 8, rule 5). A role
+was wrong where a person rejected its proposal, so a new case can be drafted from one.
+`helios eval-draft --list` asks a running Helios for its proposals and names those an
+agent of Helios's made, a person rejected, and no case or draft was drawn from.
+`helios eval-draft ID` drafts one: it shows the drafter what was proposed and the note
+the person typed, as data, and two of the role's cases that are not held out; it makes
+one run with no tools (`casedraft::CASEWRITER`, which is not one of the roles Helios
+runs by itself); it sets the draft's header (`role`, `drawn_from`) and drops anything
+the drafter wrote there; it builds the draft's store, as `--setup-only` does; and it
+keeps the draft under `HELIOS_EVAL_DRAFTS/{role}/`. The drafter is not shown the
+records a proposal was tried on: a case is kept, and must not carry what the store
+held. `crates/helios-agents/src/casedraft.rs` is the family's kit
+(`conformance/casedraft.py` in Pallas's repository) said again in Rust, with the same
+words to the drafter.
+
+A draft is not a case. `helios eval-confirm FILE [--held-out]` moves it to
+`HELIOS_EVAL_CASES/{role}/` with `confirmed_by = "person"`, and `helios eval --cases
+DIR` runs those beside the fifteen. A file there that is not confirmed is not run. A
+case drawn from a real decision is a deployment's own and is not published.
+
+A person starts each draft at the command line. The server never does, nothing
+schedules one, and CI runs the kit and the two commands with no model.
+
+Run once, on 2027-01-02, by Claude Code agents standing in for the API: twelve of
+fifteen, and on reading them the three failures were the cases' and not the model's
+(`crates/helios-agents/EVALS-FIRST-RUN.md`). One check is mended and the two `schema`
+cases about a door now say what happened; none of the three is run again. Not built, and not known: a run on the API
+itself. No bar is set and no result is kept by Helios. Drafting has not been run on the real model either.
+The drafter is shown the proposal and not the task its run was given, which Helios
+does not tie to a proposal outside the `agent-work` feed. `helios eval-confirm` has no
+sign-in: whoever can write to the cases folder can confirm.
+
 ### 12.6 People
 
 An HTTP API and, later, pages for search, an entity's timeline, the neighbourhood

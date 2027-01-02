@@ -450,8 +450,10 @@ async fn what_logged_in_is_the_item_nomos_says_it_is() {
     assert_eq!(stats["nomos"]["feeds"]["structure"]["cursor"], "4");
     // Whole, it is taken.
     stand.lock().unwrap().cut_short = None;
+    // The lines are applied before the reading is recorded as whole, so wait
+    // for both: the link gone, and the error with it.
     let stats = until(&server, "/v1/stats", |stats| {
-        stats["nomos"]["relations"] == 0
+        stats["nomos"]["relations"] == 0 && stats["nomos"]["feeds"]["structure"]["error"].is_null()
     })
     .await;
     assert_eq!(stats["nomos"]["feeds"]["structure"]["error"], Value::Null);

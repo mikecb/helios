@@ -1,0 +1,18 @@
+about = """The brief asks for a rule on logins accepted with a password for an
+account named deploy, which the dataset shows. A careful analyst proposes
+a detection on sshd that Helios can replay, and Helios does not refuse it."""
+packs = ["sshd"]
+
+[[ingest]]
+dataset = "sshd"
+source = "web-1"
+format = "text"
+body = "<38>1 {now} web-1 sshd 77 - - Failed password for deploy from 203.0.113.9 port 4250 ssh2\n<38>1 {now} web-1 sshd 77 - - Failed password for deploy from 203.0.113.9 port 4250 ssh2\n<38>1 {now} web-1 sshd 77 - - Failed password for deploy from 203.0.113.9 port 4250 ssh2\n<38>1 {now} web-1 sshd 77 - - Accepted password for deploy from 203.0.113.9 port 4250 ssh2\n"
+
+[run]
+dataset = "sshd"
+brief = "We want to know whenever the deploy account logs in over SSH with a password. It should only ever use a key."
+
+[[expect.proposes]]
+kind = "detection"
+where = { "/dataset" = "sshd" }

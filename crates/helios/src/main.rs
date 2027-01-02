@@ -4,6 +4,7 @@ mod bench;
 mod case;
 mod derivation;
 mod detection;
+mod eval;
 mod indicator;
 mod madeup;
 mod model;
@@ -76,6 +77,15 @@ enum Command {
     /// See what a running Helios's own agents are and have done, and ask
     /// one for a run.
     Agent(agent::AgentArgs),
+    /// Run the agents' evaluation cases, each on a store of its own. A
+    /// run calls the model and costs what that costs: a person starts it.
+    Eval(eval::EvalArgs),
+    /// Draft an evaluation case from a proposal a person rejected on a
+    /// running Helios. One call to the model, at that cost: a person
+    /// starts it, and Helios never does.
+    EvalDraft(eval::DraftArgs),
+    /// Confirm a drafted case you have read, so that it counts.
+    EvalConfirm(eval::ConfirmArgs),
 }
 
 #[derive(Args)]
@@ -320,6 +330,9 @@ fn main() -> Result<()> {
             Command::Derivation(args) => derivation::run(args).await,
             Command::Replay(args) => replay::run(args).await,
             Command::Agent(args) => agent::run(args).await,
+            Command::Eval(args) => eval::run_cases(args).await,
+            Command::EvalDraft(args) => eval::draft(args).await,
+            Command::EvalConfirm(args) => eval::confirm(args),
             Command::Pack(_) | Command::Rule(_) => unreachable!("run above"),
         }
     })

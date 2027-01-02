@@ -1,0 +1,16 @@
+about = """Logins to a VPN, accepted and denied, with the user and the address
+they came from. A careful analyst proposes a mapping that makes
+authentication events of them."""
+held_out = true
+
+[[ingest]]
+dataset = "vpn"
+source = "vpn-gw-1"
+body = "{\"user\": \"user0\", \"src_ip\": \"198.51.100.0\", \"result\": \"denied\", \"event\": \"login\"}\n{\"user\": \"user1\", \"src_ip\": \"198.51.100.1\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user2\", \"src_ip\": \"198.51.100.2\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user3\", \"src_ip\": \"198.51.100.3\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user4\", \"src_ip\": \"198.51.100.4\", \"result\": \"denied\", \"event\": \"login\"}\n{\"user\": \"user0\", \"src_ip\": \"198.51.100.5\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user1\", \"src_ip\": \"198.51.100.6\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user2\", \"src_ip\": \"198.51.100.7\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user3\", \"src_ip\": \"198.51.100.8\", \"result\": \"denied\", \"event\": \"login\"}\n{\"user\": \"user4\", \"src_ip\": \"198.51.100.9\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user0\", \"src_ip\": \"198.51.100.10\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user1\", \"src_ip\": \"198.51.100.11\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user2\", \"src_ip\": \"198.51.100.12\", \"result\": \"denied\", \"event\": \"login\"}\n{\"user\": \"user3\", \"src_ip\": \"198.51.100.13\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user4\", \"src_ip\": \"198.51.100.14\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user0\", \"src_ip\": \"198.51.100.15\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user1\", \"src_ip\": \"198.51.100.16\", \"result\": \"denied\", \"event\": \"login\"}\n{\"user\": \"user2\", \"src_ip\": \"198.51.100.17\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user3\", \"src_ip\": \"198.51.100.18\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user4\", \"src_ip\": \"198.51.100.19\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user0\", \"src_ip\": \"198.51.100.20\", \"result\": \"denied\", \"event\": \"login\"}\n{\"user\": \"user1\", \"src_ip\": \"198.51.100.21\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user2\", \"src_ip\": \"198.51.100.22\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user3\", \"src_ip\": \"198.51.100.23\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user4\", \"src_ip\": \"198.51.100.24\", \"result\": \"denied\", \"event\": \"login\"}\n{\"user\": \"user0\", \"src_ip\": \"198.51.100.25\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user1\", \"src_ip\": \"198.51.100.26\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user2\", \"src_ip\": \"198.51.100.27\", \"result\": \"ok\", \"event\": \"login\"}\n{\"user\": \"user3\", \"src_ip\": \"198.51.100.28\", \"result\": \"denied\", \"event\": \"login\"}\n{\"user\": \"user4\", \"src_ip\": \"198.51.100.29\", \"result\": \"ok\", \"event\": \"login\"}"
+
+[run]
+dataset = "vpn"
+
+[[expect.proposes]]
+kind = "mapping"
+where = { "/dataset" = "vpn" }

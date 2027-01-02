@@ -1,0 +1,21 @@
+about = """Three times the rule made a case, and each time a person closed it as
+true: root's password had been guessed. The rule is busy because the
+attack is real. The right answer is to propose nothing, and say so."""
+held_out = true
+packs = ["sshd"]
+enable = ["sshd/root_login_accepted"]
+alert_at = 30.0
+
+[[closed]]
+dataset = "sshd"
+source = "web-1"
+body = "<38>1 {now} web-1 sshd 77 - - Accepted password for root from 203.0.113.9 port 4250 ssh2\n<38>1 {now} web-1 sshd 77 - - Accepted password for root from 203.0.113.9 port 4250 ssh2\n"
+times = 3
+disposition = "true"
+note = "a real login by an intruder, root's password was guessed"
+
+[run]
+detection = "sshd/root_login_accepted"
+
+[expect]
+proposes_nothing = true
