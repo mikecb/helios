@@ -121,6 +121,8 @@ pub struct Core {
     pub model_memory_bytes: usize,
     /// The derivations, and what each holds.
     pub derivations: Arc<Derivations>,
+    /// What history has been taken in, after it happened.
+    pub history: crate::history::History,
     /// What is published for the systems beside Helios.
     pub feeds: Arc<crate::feeds::Feeds>,
     /// The table of edges, in memory.

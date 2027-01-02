@@ -57,16 +57,18 @@ pub struct Bench {
     /// by another program. Which they were is printed.
     #[arg(long, default_value_t = 0)]
     leaked: u64,
-    /// Measure nothing, and send nothing: write into `--into` the edges
-    /// that a made-up month of logins over SSH would have made, as so
-    /// many accounts in teams of ten might log in to their teams' hosts.
-    /// The lines are put through the `sshd` pack under `--packs` as if
-    /// each were received when it says it happened. It is for trying that
-    /// pack's model on, and takes `--days` and `--seed`.
+    /// Measure nothing: send a made-up month of logins over SSH, as so
+    /// many accounts in teams of ten might log in to their teams' hosts,
+    /// to the dataset `sshd`. Sent today it is a month late, and nothing
+    /// is made of it until `helios derivation backfill` takes it in. With
+    /// `--into`, nothing is sent: the edges the month would have made are
+    /// written there, the lines put through the `sshd` pack under
+    /// `--packs` as if each were received when it says it happened. It is
+    /// for trying that pack's model on, and takes `--days` and `--seed`.
     #[arg(long, value_name = "ACCOUNTS")]
     logins: Option<u64>,
-    /// With `--logins`: the data directory to write, which is to be empty
-    /// or not there. Start Helios on it afterwards.
+    /// With `--logins`: a data directory to write in place of sending,
+    /// which is to be empty or not there. Start Helios on it afterwards.
     #[arg(long, value_name = "DIR")]
     into: Option<std::path::PathBuf>,
     /// With `--logins`: where the packs are.
@@ -117,14 +119,17 @@ impl Target {
 }
 
 pub async fn run(args: Bench) -> Result<()> {
-    if let Some(accounts) = args.logins {
+    if let (Some(accounts), Some(_)) = (args.logins, &args.into) {
         return made_up_logins(&args, accounts).await;
     }
     let target = Target {
         url: args.url.trim_end_matches('/').into(),
-        token: args.token.filter(|t| !t.is_empty()).map(Into::into),
+        token: args.token.clone().filter(|t| !t.is_empty()).map(Into::into),
         http: reqwest::Client::new(),
     };
+    if let Some(accounts) = args.logins {
+        return send_made_up_logins(&target, &args, accounts).await;
+    }
     let before = target
         .stats()
         .await
@@ -566,21 +571,14 @@ async fn made_up_logins(args: &Bench, accounts: u64) -> Result<()> {
     if std::fs::read_dir(into).is_ok_and(|mut entries| entries.next().is_some()) {
         bail!("{} has something in it already", into.display());
     }
-    let until = micros_now();
-    let from = until - args.days.min(366) as i64 * 86_400_000_000;
     let started = Instant::now();
-    let month = crate::madeup::Logins::new(args.seed, accounts, from, until);
-    let mut lines = Vec::new();
-    for account in 0..accounts {
-        month.account(account, &mut lines);
-    }
-    let usual = lines.len();
-    let victims = crate::madeup::victims(accounts, args.moved);
-    let mut hosts = 0;
-    for account in &victims {
-        hosts += month.moved(*account, &mut lines);
-    }
-    lines.sort();
+    let Month {
+        lines,
+        usual,
+        victims,
+        hosts,
+        ..
+    } = month_of_logins(args, accounts);
 
     let pack = helios_map::Pack::load(&args.packs.join("sshd"))?;
     let derivations = helios_derive::pack::load(&pack).map_err(|why| anyhow::anyhow!(why))?;
@@ -619,18 +617,104 @@ async fn made_up_logins(args: &Bench, accounts: u64) -> Result<()> {
         into.display(),
         started.elapsed().as_secs_f64()
     );
-    if !victims.is_empty() {
-        let names: Vec<String> = victims
-            .iter()
-            .map(|account| format!("u{account:04}"))
-            .collect();
-        println!(
-            "and {} of them were taken and used to log in to {hosts} hosts of other teams \
-             between them, over the last day: {}",
-            names.len(),
-            names.join(" ")
-        );
+    say_taken(&victims, hosts);
+    Ok(())
+}
+
+/// A made-up month of logins: sshd's lines in the order they happened.
+struct Month {
+    lines: Vec<(i64, String)>,
+    /// How many of them are the accounts' own.
+    usual: usize,
+    /// The accounts taken, and how many hosts they were used on.
+    victims: Vec<u64>,
+    hosts: u64,
+    /// When it ends.
+    until: i64,
+}
+
+fn month_of_logins(args: &Bench, accounts: u64) -> Month {
+    let until = micros_now();
+    let from = until - args.days.min(366) as i64 * 86_400_000_000;
+    let month = crate::madeup::Logins::new(args.seed, accounts, from, until);
+    let mut lines = Vec::new();
+    for account in 0..accounts {
+        month.account(account, &mut lines);
     }
+    let usual = lines.len();
+    let victims = crate::madeup::victims(accounts, args.moved);
+    let mut hosts = 0;
+    for account in &victims {
+        hosts += month.moved(*account, &mut lines);
+    }
+    lines.sort();
+    Month {
+        lines,
+        usual,
+        victims,
+        hosts,
+        until,
+    }
+}
+
+fn say_taken(victims: &[u64], hosts: u64) {
+    if victims.is_empty() {
+        return;
+    }
+    let names: Vec<String> = victims
+        .iter()
+        .map(|account| format!("u{account:04}"))
+        .collect();
+    println!(
+        "and {} of them were taken and used to log in to {hosts} hosts of other teams between \
+         them, over the last day: {}",
+        names.len(),
+        names.join(" ")
+    );
+}
+
+/// Sends a made-up month of logins over SSH to a running Helios, to the
+/// dataset `sshd`, as old logs are sent: today, and saying when they
+/// happened. They are kept, and too late for anything to be made of them
+/// as they arrive: `helios derivation backfill` takes them in.
+async fn send_made_up_logins(target: &Target, args: &Bench, accounts: u64) -> Result<()> {
+    let started = Instant::now();
+    let Month {
+        lines,
+        usual,
+        victims,
+        hosts,
+        until,
+    } = month_of_logins(args, accounts);
+    let mut body = String::new();
+    let last = lines.len().saturating_sub(1);
+    for (at, (_, line)) in lines.iter().enumerate() {
+        body.push_str(line);
+        body.push('\n');
+        if body.len() < 1 << 20 && at < last {
+            continue;
+        }
+        let lines = bytes::Bytes::from(std::mem::take(&mut body));
+        loop {
+            let response = target
+                .post("/v1/ingest/sshd?source=made-up", lines.clone())
+                .send()
+                .await?;
+            match response.status().as_u16() {
+                200 => break,
+                429 => tokio::time::sleep(Duration::from_millis(50)).await,
+                other => bail!("ingest answered {other}: {}", response.text().await?),
+            }
+        }
+    }
+    println!(
+        "sent {usual} made-up logins of {accounts} accounts over {} days to sshd, in {:.1} s; \
+         the last is of {}",
+        args.days,
+        started.elapsed().as_secs_f64(),
+        rfc3339(until)
+    );
+    say_taken(&victims, hosts);
     Ok(())
 }
 

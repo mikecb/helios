@@ -661,7 +661,9 @@ as it is written; what follows is what was decided in building it.
   of each whole and where a changed one differs. `--as <file>` runs a text in
   place of the pack's, which is how a change is seen before it is made. A
   derivation that reads another's events reads the tellings its `takes` says,
-  as they are stored. Nothing is written.
+  as they are stored. Nothing is written. `--as-it-happened` takes the events
+  by the other clock, the one history is taken in by (6.7), to see what that
+  would make beside what the table holds.
 
   What it is not: it is asked for by a person and does not run by itself when a
   text changes; it reports the difference and does not write the events that
@@ -672,6 +674,80 @@ as it is written; what follows is what was decided in building it.
   what learns (a state change) begins with nothing, and says so, where the
   running one has learnt for as long as it has run. Ten minutes and 200,000
   events are the most at once.
+
+### 6.7 History
+
+Everything above is made of events as they arrive, and 6.6 says why an event
+that arrives long after it happened makes nothing: its window closed by the
+clock of what was received, and the same records must give the same events at
+any speed. That is right for a stream and wrong for the first day. Whoever
+connects a source has a month of its logs already, and sends them; they are
+kept under the times they say (within the 400 days an event's own time is
+believed for), and every one of them is late. No edge is made of them, no
+session, no count, and so the graph (7), an entity's profile (7.2), a pattern
+that looks back (9.2) and a model of edges (9.3) know nothing of the time
+before Helios was listening. Deriving again (6.6) does not help: it takes
+events as they were received, finds them late again, and writes nothing
+anyway.
+
+**Taking history in** is the door for them. `helios derivation backfill
+<pack>/<name> --from --to --by` runs one derivation over what is stored **as
+it happened**: the events it reads are taken from their tables in the order of
+their own times, each as if Helios had received it when it happened, and
+windows close as those times pass them. It is the run of deriving again by
+another clock, and with another end: what it makes that the derivation's table
+does not hold is written there.
+
+- **By id, and once.** A derived event's id is a hash of the derivation, the
+  key and the window (6.6), whenever and however it is made. What the table
+  already holds under an id is left as it is, and only what it does not hold
+  is written. So asking twice writes once, a stretch can be asked for again
+  after a failure, and history taken in never changes what was made as events
+  arrived. Nothing is written until the whole of an asking has run.
+- **A stretch at a time.** It starts with nothing held, reads from before the
+  time asked about and to after it by as long as anything may be held, and
+  writes the events that began in that time. Each asking stands alone, so the
+  command asks a day at a time (`--at-a-time`), and a month is thirty askings.
+- **Names mean what they meant.** The bindings that are running run beside it
+  over the same time, from nothing, so that an address in an edge made of a
+  login of three weeks ago is the interface it was lent to then (7.1). What
+  they make is not written.
+- **One derivation, and in order.** What reads another derivation's events
+  reads them from that one's table, by when each was told of. A derived event
+  taken in says it was told of when it would have been, so what reads it is
+  loaded after it and finds it where it expects.
+- **Only history.** The time asked for must end before anything the running
+  derivation may still make: no later than now less its window and its wait,
+  and where Helios is behind with what it has received, that much before
+  what it has got to.
+- **Nothing is said of it.** No rule, baseline, pattern or ring is asked about
+  what is written, it is in no feed (13), and nothing that reads its dataset
+  as events arrive is given it. Edges are added to the graph in memory, and
+  that is all. History is there to be read, not to be news: an account's first
+  login of a month ago is not a new edge to tell anybody of today, and a
+  detection is asked about history by replaying it (9.6), which is a question
+  and makes no signal either.
+- **Who.** Whoever may read what it reads and what it makes, which for edges
+  is the graph (14). Whoever writes says who they are, and each asking that
+  wrote anything is kept in a file beside the data with who, when, over what
+  time and how many rows: it is the only account of which rows were not made
+  as their events arrived (`helios derivation backfills`,
+  `GET /v1/backfills`). `--dry-run` says what would be written and writes
+  nothing.
+
+What it is not. It believes the time an event says, as keeping the event under
+that time already does; an event with a wrong clock makes a wrong edge. It
+does not correct: where old logs of another source arrive after a stretch was
+taken in, the events already made of that stretch are left without them, so
+the logs go in first and the history after. It takes in what makes events and
+what makes edges, and not bindings: what a name meant a month ago is used for
+the edges made of that month and is not added to what the running Helios
+holds, so asking what a name meant then is not answered from it. What learns
+(a state change) begins with nothing at the start of what it reads. A rate's
+points are not published. Sending the old logs is as it was: each is an event
+as it arrives, and a rule that is on is asked about it then. It runs on the
+node that leads (15). Half a million rows and ten minutes are the most at one
+asking. Tried on made-up logs only (README, Measured so far).
 
 ## 7. The behaviour graph
 
@@ -1540,22 +1616,22 @@ With both, it named all twelve, and all twelve again on two other made-up
 months and 120 of 120 on a larger one that it was not changed for (README,
 Measured so far). A real month may well want something else.
 
-The graph a link model reads is only as old as its derivation has run. Edges
-are made of events as they arrive, and an event received after its window
-has closed is late and left out of them (6.6); so a month of history loaded
-today makes no edges, and deriving again compares and writes none (6.6). A link
-model can be tried only where its derivation has been running for as long
-as the model reads back. `helios bench --logins` gets round this for a
-made-up month by putting the lines through the pack's mapping and
-derivations itself, as if each arrived when it happened, and writing the
-edges where a Helios not yet started finds them. There is no such door for
-real history, and the want of one is the want of taking history in as it
-happened, which the graph's patterns (9.2) and profiles (7.2) have as well.
+The graph a link model reads is only as old as its edges. Edges are made of
+events as they arrive, and an event received after its window has closed is
+late and left out of them (6.6); so a month of history sent today makes no
+edges until it is taken in (6.7). Where the derivation has not been running
+for as long as the model reads back, that is how the model gets something
+to read: the logs are sent, `helios derivation backfill` makes the edges of
+them as they happened, and the model is tried. `helios bench --logins` sends
+a made-up month that way; with `--into` it does the older thing, putting the
+lines through the pack's mapping and derivations itself and writing the
+edges where a Helios not yet started finds them, and the two come to the
+same edges (README, Measured so far).
 
 What is not built of this section: a graph model of more than who shares
 what with whom (none that learns a vector for each entity, none that knows
 one kind of edge from another or reads more than one derivation's, none of
-paths); a way to take in history so that edges are made of it; a sequence
+paths); a sequence
 model that is loaded or reached over the network; sequences of anything but
 one entity's events of one dataset (a process tree is not that); embeddings
 of a column that is different in every event, which want a search that does
@@ -3007,6 +3083,10 @@ Licence: MIT, as the siblings.
    that were not between a sixteenth and a quarter as many as there are
    accounts with any host new to them. Not built: see the end of 9.3; and nothing here has read a real
    month of anything.*
+
+After the nine: **taking history in** (6.7), so that logs sent after they
+happened make the derived events and the edges they would have made, and what
+reads those has the time before Helios was listening.
 
 Steps 1 to 3 need nothing from the siblings and are useful alone.
 
