@@ -1075,7 +1075,7 @@ fn number(value: f64) -> Json {
 
 /// One of a derivation's conditions as the rule it is: one for a dataset
 /// by name, in the names of its columns.
-fn rule(
+pub fn rule(
     name: &str,
     dataset: &str,
     what: &str,

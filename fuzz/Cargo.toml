@@ -17,6 +17,7 @@ helios-graph = { path = "../crates/helios-graph" }
 helios-detect = { path = "../crates/helios-detect" }
 helios-ingest = { path = "../crates/helios-ingest" }
 helios-map = { path = "../crates/helios-map" }
+helios-model = { path = "../crates/helios-model" }
 helios-ocsf = { path = "../crates/helios-ocsf" }
 helios-parse = { path = "../crates/helios-parse" }
 helios-store = { path = "../crates/helios-store" }
@@ -233,6 +234,13 @@ bench = false
 [[bin]]
 name = "graph_shares"
 path = "fuzz_targets/graph_shares.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "model_sequence"
+path = "fuzz_targets/model_sequence.rs"
 test = false
 doc = false
 bench = false

@@ -208,6 +208,7 @@ fn test(args: Test) -> Result<()> {
     let (mut attacks, mut attacks_failed) = (0, 0);
     let (mut derivations, mut derivations_failed) = (0, 0);
     let (mut patterns, mut patterns_failed) = (0, 0);
+    let (mut models, mut models_failed) = (0, 0);
     for dir in &args.packs {
         let pack = Pack::load(dir)?;
         println!("{} {} (OCSF {})", pack.name, pack.version, pack.ocsf);
@@ -324,6 +325,24 @@ fn test(args: Test) -> Result<()> {
                 patterns_failed += 1;
             }
         }
+        let kept_models = helios_model::pack::load(&pack).map_err(|why| anyhow!(why))?;
+        if !kept_models.is_empty() {
+            println!("  models: {}", kept_models.len());
+        }
+        for result in helios_model::pack::test(&pack, &kept_models) {
+            models += 1;
+            let verdict = if result.passed() { "ok" } else { "FAILED" };
+            println!(
+                "    {verdict}  {}: {} ({} cases)",
+                result.file, result.title, result.cases
+            );
+            for failure in &result.failures {
+                println!("        {failure}");
+            }
+            if !result.passed() {
+                models_failed += 1;
+            }
+        }
         let planted = made.attacks(&pack).map_err(|why| anyhow!(why))?;
         if !planted.is_empty() {
             println!("  planted attacks: {}", planted.len());
@@ -369,11 +388,17 @@ fn test(args: Test) -> Result<()> {
     } else if patterns > 0 {
         println!("{patterns} patterns passed");
     }
+    if models_failed > 0 {
+        println!("{models_failed} of {models} models failed");
+    } else if models > 0 {
+        println!("{models} models passed");
+    }
     if failed > 0
         || rules_failed > 0
         || attacks_failed > 0
         || derivations_failed > 0
         || patterns_failed > 0
+        || models_failed > 0
     {
         bail!(
             "{failed} of {samples} samples, {rules_failed} of {rules} rules, \

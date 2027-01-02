@@ -34,6 +34,9 @@ pub const KIND_PATTERN: &str = "pattern";
 /// An indicator: something seen that is known to mark what is looked for
 /// (DESIGN 9.4).
 pub const KIND_INDICATOR: &str = "indicator";
+/// A model: something that scores what was done against what is usual,
+/// and says so where the score is beyond nearly all of that (DESIGN 9.3).
+pub const KIND_MODEL: &str = "model";
 
 /// How a table of Helios's writes the zone of its times, which are all UTC.
 pub(crate) const UTC: &str = "+00:00";

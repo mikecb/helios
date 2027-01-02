@@ -1436,6 +1436,52 @@ baseline is turned on by a flag, counts from when Helios first saw the source,
 and says nothing for a week. Peer groups from Nomos, a value's rarity within an
 event (a user agent, a process name) and first-seen beyond edges are not built.
 
+**As built, models in packs and the first of them** (step 9). A pack keeps a
+model as it keeps a rule: a file that says what it reads, whose doings it
+weighs and what one event is called, with cases beside it (`packs/README.md`).
+The interface is what this section began with, made concrete: a model reads
+events of its dataset from as far back as it says, is fitted on the first
+three quarters of that, and returns for each entity and period a score with
+the events that drove it. What is built around that is shared by every kind:
+
+- **The line is not a number somebody chose.** The scores of the last quarter,
+  which the model was not fitted on, are what is usual, and the line is where
+  a stated share of them fall under it (`beyond`, 0.999 as shipped). With
+  fewer than `least` such periods it says nothing of anybody.
+- **Its baseline runs beside it**, on the same events, with a line drawn the
+  same way, and what the baseline says is counted and shown wherever the
+  model's is: in a trial, at each asking, in the list. Only the model's
+  findings are signals. This is "a simple baseline built first" kept as a
+  standing comparison and not a step that was once taken.
+- **It is tried before it is on.** `helios model try` asks it of what is
+  stored and shows who it and its baseline would each have said something of,
+  with the run of events each rests on, and a model can be turned on only as
+  the text that was tried. That is its volume. Its hits on known cases are a
+  pack's planted attacks sent among that history; there is no command that
+  mixes them in yet, and it was done by hand (README, Measured so far).
+- **It is asked by the clock**, by the node that leads, each asking reading
+  its events again from the tables. Nothing is held between askings but who
+  it said something of: they are not said again until a day has gone by with
+  nothing found, and they are left out of what is usual for as long as the
+  model reads back, so that an attack that goes on does not become usual.
+- **What it finds is a signal** of kind `model`, on the entity, carrying the
+  score, the line, the baseline's verdict and the events. It tells nobody.
+
+The first kind is `sequence`: each entity's events in order, each called by a
+few of its columns and by how long since the entity's last; counts of what
+followed what, to a fixed order, with Witten–Bell's leaning on shorter
+contexts where a long one was seldom seen; the surprise of each event in
+bits; and an entity's score for a period the mean of its most surprising few
+in a row. Its baseline is the surprise of each event by itself. It runs in
+process, being counting. The first model is of the order of an account's
+requests to an AI model's API (`packs/ai-api`).
+
+What is not built of this section: embeddings and graph models, which are
+next; a model that is loaded, or reached over the network; sequences of
+anything but one entity's events of one dataset (a process tree is not that);
+a model that holds what it learned between askings, which a month of a large
+source will need.
+
 ### 9.4 Threat intelligence
 
 Indicators (addresses, domains, hashes, certificates) are a dataset like any other,
@@ -2810,7 +2856,11 @@ Licence: MIT, as the siblings.
    with keys that have got out, one card on several accounts, and a ring of
    accounts that share something and draw on the API around the clock between
    them. It holds a planted campaign through accounts that share nothing, which
-   nothing in it sees: that one is what the models are to be measured on.*
+   no rule in it sees: that one is what the models are measured on. Models in
+   packs, tried against a baseline before they are turned on and asked by the
+   clock (9.3), and the first, of the order of an account's requests: on a
+   made-up month it says all four accounts of that campaign and its baseline
+   none. To come: embeddings and a model of the graph's edges.*
 
 Steps 1 to 3 need nothing from the siblings and are useful alone.
 

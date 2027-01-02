@@ -9,6 +9,7 @@ helios-agents.workspace = true
 helios-detect.workspace = true
 helios-derive.workspace = true
 helios-graph.workspace = true
+helios-model.workspace = true
 helios-ingest.workspace = true
 helios-map.workspace = true
 helios-ocsf.workspace = true

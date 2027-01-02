@@ -23,6 +23,7 @@ pub mod graph;
 pub mod indicators;
 pub mod lookback;
 mod mcp;
+pub mod models;
 pub mod nomos;
 pub mod nudge;
 pub mod patterns;
@@ -402,6 +403,7 @@ pub async fn start(mut config: Config) -> Result<Running> {
         attacks,
         derivations: derived,
         patterns: kept_patterns,
+        models: kept_models,
     } = match config.packs.clone() {
         Some(dir) => tokio::task::spawn_blocking(move || route::load_packs(&dir))
             .await?
@@ -431,6 +433,8 @@ pub async fn start(mut config: Config) -> Result<Running> {
     let detections = detect::Detections::open(&config.data_dir)?;
     let patterns = patterns::Patterns::open(&config.data_dir, config.pattern_data.as_deref())?;
     patterns.take_up(kept_patterns)?;
+    let models = models::Models::open(&config.data_dir)?;
+    models.take_up(kept_models);
     // First the tables there are, each taking what it took: the log is
     // replayed by the routes its records were first sent by.
     for damaged in store.damaged() {
@@ -462,6 +466,8 @@ pub async fn start(mut config: Config) -> Result<Running> {
         coverage: Coverage::open(&config.data_dir, helios_types::now_micros()),
         detections,
         patterns,
+        models,
+        model_memory_bytes: config.query.memory_bytes,
         derivations,
         feeds: Arc::new(feeds::Feeds::open(&config.data_dir).await?),
         graph: graph::Edges::new(config.baselines),
@@ -630,6 +636,12 @@ pub async fn start(mut config: Config) -> Result<Running> {
         listeners.push(tokio::spawn(
             core.clone()
                 .run_scheduled_periodically(config.slow_interval, stopped.clone()),
+        ));
+    }
+    if leads && !config.slow_interval.is_zero() {
+        listeners.push(tokio::spawn(
+            core.clone()
+                .run_models_periodically(config.slow_interval, stopped.clone()),
         ));
     }
     if leads {

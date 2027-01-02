@@ -1,0 +1,584 @@
+[
+  {
+    "name": "what an account's requests are called",
+    "records": [
+      {
+        "record": {
+          "timestamp": "2025-12-31T08:59:00Z",
+          "type": "account.created",
+          "account_id": "acct_ana",
+          "client_ip": "198.51.100.23"
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:00:00Z",
+          "type": "request",
+          "request_id": "req_m090000",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "GET",
+          "path": "/v1/models",
+          "operation": "models.list",
+          "status": 200,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:00:00.500Z",
+          "type": "request",
+          "request_id": "req_m000.500",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "status": 200,
+          "model": "large-2",
+          "input_tokens": 800,
+          "output_tokens": 1536,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T09:00:30Z",
+          "type": "request",
+          "request_id": "req_m090030",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "status": 200,
+          "model": "large-2",
+          "error": "refused",
+          "input_tokens": 800,
+          "output_tokens": 12,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T11:00:30Z",
+          "type": "request",
+          "request_id": "req_m110030",
+          "account_id": "acct_ana",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "status": 200,
+          "model": "large-2",
+          "input_tokens": 800,
+          "output_tokens": 4096,
+          "latency_ms": 900
+        }
+      },
+      {
+        "record": {
+          "timestamp": "2025-12-31T11:05:00Z",
+          "type": "request",
+          "request_id": "req_m110500",
+          "account_id": "acct_ben",
+          "key_id": "key_3f9a",
+          "client_ip": "198.51.100.23",
+          "user_agent": "acme-sdk/1.4 python/3.12",
+          "method": "POST",
+          "path": "/v1/messages",
+          "operation": "messages.create",
+          "status": 200,
+          "model": "small-1",
+          "input_tokens": 800,
+          "output_tokens": 100,
+          "latency_ms": 900
+        }
+      }
+    ],
+    "reads": [
+      {
+        "entity": "user:acct_ana",
+        "did": [
+          "models.list - answered - first",
+          "messages.create large-2 answered <4000 <1s",
+          "messages.create large-2 refused <256 <1m",
+          "messages.create large-2 answered 4000+ <1d"
+        ]
+      },
+      {
+        "entity": "user:acct_ben",
+        "did": [
+          "messages.create small-1 answered <256 first"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "what every account does, done by one more",
+    "usual": [
+      {
+        "entities": 30,
+        "did": [
+          "messages.create large-2 answered <1024 <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ],
+        "each": "1h"
+      },
+      {
+        "entities": 20,
+        "did": [
+          "messages.create small-1 answered <1024 <1d",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m"
+        ],
+        "each": "1h"
+      },
+      {
+        "entities": 10,
+        "did": [
+          "models.list - answered - <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 refused <256 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ],
+        "each": "1h"
+      },
+      {
+        "entities": 10,
+        "did": [
+          "messages.create large-2 answered 4000+ <1d",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m"
+        ],
+        "each": "4h"
+      },
+      {
+        "entity": "user:acct_ana",
+        "did": [
+          "messages.create large-2 answered <1024 <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ],
+        "each": "1h"
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:acct_new",
+        "did": [
+          "messages.create large-2 answered <1024 <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ]
+      }
+    ],
+    "says": [],
+    "baseline_says": []
+  },
+  {
+    "name": "requests no account makes: its baseline says so too",
+    "usual": [
+      {
+        "entities": 30,
+        "did": [
+          "messages.create large-2 answered <1024 <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ],
+        "each": "1h"
+      },
+      {
+        "entities": 20,
+        "did": [
+          "messages.create small-1 answered <1024 <1d",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m"
+        ],
+        "each": "1h"
+      },
+      {
+        "entities": 10,
+        "did": [
+          "models.list - answered - <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 refused <256 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ],
+        "each": "1h"
+      },
+      {
+        "entities": 10,
+        "did": [
+          "messages.create large-2 answered 4000+ <1d",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m"
+        ],
+        "each": "4h"
+      },
+      {
+        "entity": "user:acct_ana",
+        "did": [
+          "messages.create large-2 answered <1024 <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ],
+        "each": "1h"
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:acct_odd",
+        "did": [
+          "batches.create large-2 answered - <1s",
+          "batches.create large-2 answered - <1s",
+          "batches.create large-2 answered - <1s",
+          "batches.create large-2 answered - <1s",
+          "batches.create large-2 answered - <1s",
+          "batches.create large-2 answered - <1s"
+        ]
+      }
+    ],
+    "says": [
+      "user:acct_odd"
+    ],
+    "baseline_says": [
+      "user:acct_odd"
+    ]
+  },
+  {
+    "name": "two models asked in turn, each request one every account makes: only the model says so",
+    "usual": [
+      {
+        "entities": 30,
+        "did": [
+          "messages.create large-2 answered <1024 <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ],
+        "each": "1h"
+      },
+      {
+        "entities": 20,
+        "did": [
+          "messages.create small-1 answered <1024 <1d",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m"
+        ],
+        "each": "1h"
+      },
+      {
+        "entities": 10,
+        "did": [
+          "models.list - answered - <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 refused <256 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ],
+        "each": "1h"
+      },
+      {
+        "entities": 10,
+        "did": [
+          "messages.create large-2 answered 4000+ <1d",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m"
+        ],
+        "each": "4h"
+      },
+      {
+        "entity": "user:acct_ana",
+        "did": [
+          "messages.create large-2 answered <1024 <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ],
+        "each": "1h"
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:acct_turns",
+        "did": [
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m"
+        ]
+      }
+    ],
+    "says": [
+      "user:acct_turns"
+    ],
+    "baseline_says": []
+  },
+  {
+    "name": "an account that did what is usual, and then asks two models in turn",
+    "usual": [
+      {
+        "entities": 30,
+        "did": [
+          "messages.create large-2 answered <1024 <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ],
+        "each": "1h"
+      },
+      {
+        "entities": 20,
+        "did": [
+          "messages.create small-1 answered <1024 <1d",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m"
+        ],
+        "each": "1h"
+      },
+      {
+        "entities": 10,
+        "did": [
+          "models.list - answered - <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 refused <256 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ],
+        "each": "1h"
+      },
+      {
+        "entities": 10,
+        "did": [
+          "messages.create large-2 answered 4000+ <1d",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m"
+        ],
+        "each": "4h"
+      },
+      {
+        "entity": "user:acct_ana",
+        "did": [
+          "messages.create large-2 answered <1024 <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ],
+        "each": "1h"
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:acct_ana",
+        "did": [
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ]
+      }
+    ],
+    "says": [
+      "user:acct_ana"
+    ],
+    "baseline_says": []
+  },
+  {
+    "name": "long answers one after another, each hours after the last: few requests begin so, and its baseline says so too",
+    "usual": [
+      {
+        "entities": 30,
+        "did": [
+          "messages.create large-2 answered <1024 <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ],
+        "each": "1h"
+      },
+      {
+        "entities": 20,
+        "did": [
+          "messages.create small-1 answered <1024 <1d",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m",
+          "messages.create small-1 answered <1024 <1m"
+        ],
+        "each": "1h"
+      },
+      {
+        "entities": 10,
+        "did": [
+          "models.list - answered - <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 refused <256 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ],
+        "each": "1h"
+      },
+      {
+        "entities": 10,
+        "did": [
+          "messages.create large-2 answered 4000+ <1d",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m",
+          "messages.create large-2 answered 4000+ <1m"
+        ],
+        "each": "4h"
+      },
+      {
+        "entity": "user:acct_ana",
+        "did": [
+          "messages.create large-2 answered <1024 <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ],
+        "each": "1h"
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:acct_r1",
+        "did": [
+          "messages.create large-2 answered 4000+ <1d",
+          "messages.create large-2 answered 4000+ <1d",
+          "messages.create large-2 answered 4000+ <1d",
+          "messages.create large-2 answered 4000+ <1d",
+          "messages.create large-2 answered 4000+ <1d",
+          "messages.create large-2 answered 4000+ <1d"
+        ],
+        "apart": "4h"
+      }
+    ],
+    "says": [
+      "user:acct_r1"
+    ],
+    "baseline_says": [
+      "user:acct_r1"
+    ]
+  },
+  {
+    "name": "with too little that is usual nothing is said of anybody",
+    "usual": [
+      {
+        "entities": 2,
+        "did": [
+          "messages.create large-2 answered <1024 <1d",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m",
+          "messages.create large-2 answered <1024 <1m"
+        ],
+        "each": "1d"
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:acct_odd",
+        "did": [
+          "batches.create large-2 answered - <1s",
+          "batches.create large-2 answered - <1s",
+          "batches.create large-2 answered - <1s",
+          "batches.create large-2 answered - <1s",
+          "batches.create large-2 answered - <1s",
+          "batches.create large-2 answered - <1s"
+        ]
+      }
+    ],
+    "says": [],
+    "baseline_says": []
+  }
+]

@@ -2826,6 +2826,7 @@ dependencies = [
  "helios-detect",
  "helios-graph",
  "helios-map",
+ "helios-model",
  "helios-server",
  "libc",
  "reqwest 0.13.6",
@@ -2939,6 +2940,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "helios-model"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "helios-derive",
+ "helios-detect",
+ "helios-graph",
+ "helios-map",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+]
+
+[[package]]
 name = "helios-ocsf"
 version = "0.1.0"
 dependencies = [
@@ -2995,6 +3011,7 @@ dependencies = [
  "helios-graph",
  "helios-ingest",
  "helios-map",
+ "helios-model",
  "helios-ocsf",
  "helios-parse",
  "helios-query",
