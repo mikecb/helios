@@ -110,10 +110,18 @@ fn line(one: &Value) -> String {
         text(&one["level"]),
         plain(text(&one["title"])),
     );
+    let reads = match one["edge"].as_object() {
+        Some(edge) => format!(
+            "the edges {} makes, {} {} {}",
+            plain(text(&edge["derivation"])),
+            text(&one["entity"]),
+            text(&edge["predicate"]),
+            text(&edge["object"]),
+        ),
+        None => format!("{} by {}", plain(text(&one["reads"])), text(&one["entity"])),
+    };
     line.push_str(&format!(
-        "\n         reads {} by {}, over {}, asked every {}",
-        plain(text(&one["reads"])),
-        text(&one["entity"]),
+        "\n         reads {reads}, over {}, asked every {}",
         text(&one["over"]),
         text(&one["every"]),
     ));
@@ -163,6 +171,32 @@ fn found(example: &Value) {
     };
     let about = plain(text(&example["about"]));
     let under = number(&example["under"]) * 100.0;
+    if example["model"] == "link" {
+        println!(
+            "  {about}: new edges that come to {:.1} bits, beyond {under:.2}% of what was usual{too}",
+            number(&example["score"]),
+        );
+        for did in example["run"].as_array().into_iter().flatten() {
+            let like = did["followed_this"].as_u64().unwrap_or(0);
+            let of = did["of"].as_u64().unwrap_or(0);
+            let those = match (did["nearest"].as_str(), of) {
+                (_, 0) => "nothing it does it to is done to by any other".to_string(),
+                (Some(nearest), _) => format!(
+                    "{like} of the {of} like it do, {} the most like",
+                    plain(nearest)
+                ),
+                (None, _) => format!("none of the {of} like it do"),
+            };
+            println!(
+                "      {}  {:<28} {:>5.1} bits, {:>4.1} by how few do; {those}",
+                when(&did["at"]),
+                plain(text(&did["did"])),
+                number(&did["bits"]),
+                number(&did["alone"]),
+            );
+        }
+        return;
+    }
     if example["model"] != "embedding" {
         println!(
             "  {about}: {:.1} bits a request over its worst run, beyond {under:.2}% of what was usual{too}",
@@ -254,7 +288,19 @@ pub async fn run(args: ModelArgs) -> Result<()> {
             );
             let texts = report["kind"] == "embedding";
             let like = report["against"] == "like";
+            let edge = &report["edge"];
             match (texts, like) {
+                (false, _) if edge.is_object() => println!(
+                    "read {} stretches of edges from {} to {} before it weighed any, to {} \
+                     different {}s\nweighs an edge that is new by how many of those like its {} \
+                     have it",
+                    count("fitted_on"),
+                    when(&report["from"]),
+                    when(&report["fitted_until"]),
+                    count("symbols"),
+                    text(&edge["object"]),
+                    text(&report["entity"]),
+                ),
                 (false, _) => println!(
                     "fitted on {} things done from {} to {}, which were {} different things",
                     count("fitted_on"),
@@ -292,6 +338,12 @@ pub async fn run(args: ModelArgs) -> Result<()> {
                         true => "are one of them",
                         false => "were never used before",
                     },
+                ),
+                Some(line) if edge.is_object() => println!(
+                    "its line is at {line:.2} bits, which {beyond}% of {} periods of what was \
+                     usual were under; its baseline's, which goes by how few have the edge at \
+                     all, is at {baseline_line:.2}",
+                    count("usual_periods"),
                 ),
                 Some(line) => println!(
                     "its line is at {line:.2} bits a thing done, which {beyond}% of {} periods of \

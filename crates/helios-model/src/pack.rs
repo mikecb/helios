@@ -42,7 +42,7 @@ use helios_derive::pack::CaseRecord;
 use helios_map::Pack;
 use serde::Deserialize;
 
-use crate::define::Definition;
+use crate::define::{Definition, Kind, OfEdge};
 use crate::judge::{Apart, Asked};
 use crate::read::{Calls, Reader};
 
@@ -215,18 +215,73 @@ pub fn load(pack: &Pack) -> Result<Vec<PackModel>, String> {
     Ok(models)
 }
 
-/// A model of a pack, read, with what reads its events: or why not.
-pub fn compile(pack: &Pack, kept: &PackModel) -> Result<(Definition, Reader), String> {
-    let definition = Definition::read(&kept.source)?;
+/// A model of a pack, read, with what reads its events: or why not. A
+/// link model reads no events, and comes back knowing which edges it
+/// weighs.
+pub fn compile(pack: &Pack, kept: &PackModel) -> Result<(Definition, Option<Reader>), String> {
+    let mut definition = Definition::read(&kept.source)?;
     let Some(dataset) = pack.datasets.iter().find(|d| d.name == definition.reads) else {
         return Err(format!(
             "it reads {}, and the pack has no such dataset",
             definition.reads
         ));
     };
+    if definition.kind == Kind::Link {
+        let (entity, of_edge) = edges_of(pack, &definition)?;
+        definition.entity.kind = entity;
+        definition.of_edge = Some(of_edge);
+        return Ok((definition, None));
+    }
     let described = helios_detect::pack::dataset(dataset);
     let reader = Reader::new(&kept.name(&pack.name), &definition, &described)?;
-    Ok((definition, reader))
+    Ok((definition, Some(reader)))
+}
+
+/// The derivation of the pack a link model names: the kind of entity its
+/// edges are from, and what they are.
+fn edges_of(pack: &Pack, definition: &Definition) -> Result<(String, OfEdge), String> {
+    let named = definition.edge.as_deref().unwrap_or_default();
+    let derivations = helios_derive::pack::load(pack)?;
+    let stem = |file: &str| {
+        Path::new(file)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(file)
+            .to_string()
+    };
+    let Some(kept) = derivations.iter().find(|kept| stem(&kept.file) == named) else {
+        return Err(format!(
+            "its edge is {named}, and the pack has no derivation of that name"
+        ));
+    };
+    let derivation = match &kept.of_rule {
+        Some(definition) => definition.clone(),
+        None => helios_derive::Definition::read(&kept.source)
+            .map_err(|why| format!("its edge is {named}, which cannot be read: {why}"))?,
+    };
+    let Some(edge) = &derivation.edge else {
+        return Err(format!(
+            "its edge is {named}, which is a derivation that makes no edges: one of kind \
+             interaction does"
+        ));
+    };
+    // Whoever may read the model's dataset may read all its edges are
+    // made of.
+    if derivation.reads.all() != [definition.reads.as_str()] {
+        return Err(format!(
+            "its edge is {named}, which reads {}, and the model says it reads {}",
+            derivation.reads.all().join(" and "),
+            definition.reads
+        ));
+    }
+    Ok((
+        edge.subject.as_str().to_string(),
+        OfEdge {
+            derivation: kept.name(&pack.name),
+            predicate: edge.predicate.as_str().to_string(),
+            object: edge.object.as_str().to_string(),
+        },
+    ))
 }
 
 /// Runs every model of a pack over its own cases.
@@ -250,7 +305,7 @@ pub fn test(pack: &Pack, models: &[PackModel]) -> Vec<ModelResult> {
             result.title = definition.title.clone();
             for case in &kept.cases {
                 let failures = match (&case.reads, case.then.is_empty()) {
-                    (Some(reads), true) => read_as(pack, &definition, &reader, case, reads),
+                    (Some(reads), true) => read_as(pack, &definition, reader.as_ref(), case, reads),
                     (None, false) => judged_as(&definition, case),
                     _ => vec![
                         "a case gives records and what they are read as, or what is usual and \
@@ -289,24 +344,34 @@ pub fn test(pack: &Pack, models: &[PackModel]) -> Vec<ModelResult> {
 fn read_as(
     pack: &Pack,
     definition: &Definition,
-    reader: &Reader,
+    reader: Option<&Reader>,
     case: &Case,
     wanted: &[Reads],
 ) -> Vec<String> {
     if !case.usual.is_empty() || case.says.is_some() || case.baseline_says.is_some() {
         return vec!["a case of records says nothing of what is usual or who is found".to_string()];
     }
-    let events = match helios_derive::pack::events(pack, &case.records) {
-        Ok(events) => events,
-        Err(why) => return vec![why],
-    };
-    let mut calls = Calls::default();
-    for (dataset, events) in &events {
-        if dataset.name == definition.reads {
-            reader.read(events, &mut calls);
+    let read = match reader {
+        Some(reader) => {
+            let events = match helios_derive::pack::events(pack, &case.records) {
+                Ok(events) => events,
+                Err(why) => return vec![why],
+            };
+            let mut calls = Calls::default();
+            for (dataset, events) in &events {
+                if dataset.name == definition.reads {
+                    reader.read(events, &mut calls);
+                }
+            }
+            reader.sequences(calls)
         }
-    }
-    let read = reader.sequences(calls);
+        // A link model reads what the pack's derivations make of the
+        // records: the edges, as the graph would be told of them.
+        None => match edges_made(pack, definition, case) {
+            Ok(calls) => calls.sequences(None),
+            Err(why) => return vec![why],
+        },
+    };
     let mut failures = Vec::new();
     let mut found = BTreeSet::new();
     for sequence in &read.each {
@@ -334,6 +399,29 @@ fn read_as(
         }
     }
     failures
+}
+
+/// The edges a pack's derivations make of a case's records, as a link
+/// model reads them.
+fn edges_made(pack: &Pack, definition: &Definition, case: &Case) -> Result<Calls, String> {
+    let derivations = helios_derive::pack::load(pack)?;
+    let sources = helios_derive::pack::sources(pack, &derivations);
+    let (compiled, refused) = helios_derive::compile(&sources, &helios_derive::pack::mapped(pack));
+    if let Some(refused) = refused.first() {
+        return Err(format!(
+            "the derivation {} cannot be: {}",
+            refused.name, refused.why
+        ));
+    }
+    let made = helios_derive::pack::run(pack, &compiled, &case.records, None)?;
+    let mut calls = Calls::default();
+    for made in made
+        .iter()
+        .filter(|made| made.dataset == helios_graph::EDGES)
+    {
+        crate::read::edges(definition, &made.batch, &mut calls)?;
+    }
+    Ok(calls)
 }
 
 /// What is wrong with what a case's model and baseline said.

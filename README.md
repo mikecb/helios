@@ -2009,8 +2009,8 @@ A rule says what is wrong, and somebody had to know it to write it. A model is
 told what to watch and learns from what is stored what is usual
 ([DESIGN](DESIGN.md) 9.3). A pack keeps its models beside its rules, each with
 cases; [packs/README.md](packs/README.md#models) says how one is written.
-There are two kinds, `sequence` and `embedding`, and a model of each in the
-pack for an AI model's API:
+There are three kinds: `sequence` and `embedding`, with a model of each in
+the pack for an AI model's API, and `link`, with one in the pack for sshd:
 
 ```bash
 helios model list
@@ -2021,6 +2021,8 @@ off      ai-api/client_unlike_its_own             embedding  medium    An accoun
          reads ai.api by user, over 30d, asked every 1h
 off      ai-api/order_of_requests                 sequence   medium    An account's requests came in an order no account's do
          reads ai.api by user, over 30d, asked every 1h
+off      sshd/host_none_like_it_use               link       medium    An account logged in to a host that none like it use
+         reads the edges sshd/user_to_host makes, user authenticated_to host, over 30d, asked every 1h
 ```
 
 The second reads the last thirty days of requests and puts each account's in
@@ -2151,6 +2153,52 @@ API, as three hundred accounts of a few kinds might use one, to try the models
 on, and `--leaked 12` has twelve of their keys taken on its last day: see
 [Measured so far](#measured-so-far) for what the models made of them.
 
+**The third kind reads the graph.** `host_none_like_it_use` reads no events.
+It reads the edges the derivation `sshd/user_to_host` has made of them: which
+account logged in to which host, and when it first did. Most accounts log in
+to the same few hosts as the people they work with, and a host new to one of
+them is nearly always one the others use already. So each host that is new to
+an account is weighed by who else logs in there. The accounts like it are
+those that log in where it does, a host counting for less the more accounts
+use it; the new host is as surprising as little of that likeness lies with
+accounts that already use it; and an account's score for an hour is the
+surprise of all its new hosts of the hour added up. Its baseline goes only by
+how few accounts use the host at all.
+
+```text
+sshd/host_none_like_it_use, version 56f834374a19d306
+read 13931 stretches of edges from 2026-12-01T03:46:12Z to 2026-12-23T15:46:12Z before it weighed any, to 262 different hosts
+weighs an edge that is new by how many of those like its user have it
+its line is at 6.14 bits, which 99.9% of 4045 periods of what was usual were under; its baseline's, which goes by how few have the edge at all, is at 10.87
+since 2026-12-31T03:46:12Z: 1574 periods of an entity's judged
+the model says something of 13 entities, its baseline of 18, both of 12
+  user:u0189: new edges that come to 40.2 bits, beyond 100.00% of what was usual; its baseline says so too
+      2027-01-01T12:04:11Z  host:h022-02                  13.5 bits,  8.6 by how few do; none of the 150 like it do
+      2027-01-01T11:47:22Z  host:h009-00                   7.8 bits,  9.3 by how few do; 1 of the 150 like it do, user:u0097 the most like
+      2027-01-01T12:22:59Z  host:h007-01                   7.8 bits,  8.3 by how few do; 1 of the 150 like it do, user:u0079 the most like
+      2027-01-01T12:45:58Z  host:h010-02                   6.2 bits,  8.1 by how few do; 3 of the 150 like it do, user:u0007 the most like
+      2027-01-01T12:08:11Z  host:h005-04                   4.9 bits,  7.5 by how few do; 4 of the 150 like it do, user:u0057 the most like
+  ...
+The trial is kept. `helios model enable sshd/host_none_like_it_use` turns it on.
+```
+
+That is a made-up month of three hundred accounts in teams of ten, in which
+twelve were taken on the last day and used to get in to hosts of other teams.
+`u0189` is one of them. The 150 like it are mostly not its team: half of
+everybody comes in through the same gateway, which makes them all a little
+alike, and that little is why a host one of them uses scores 7.8 bits and a
+host none of them does scores 13.5.
+
+A model of this kind needs the edges to be there, and edges are made of
+events as they arrive. Where its derivation has not been running for as long
+as the model reads back, there is nothing for it to read: a month of old
+logs sent today makes no edges at all. So `helios bench --logins 300 --moved
+12 --into <dir>` does not send anything. It puts a made-up month of logins
+through the `sshd` pack's own mapping and derivations, as if each line
+arrived when it says it happened, and writes the edges into a new data
+directory for `helios serve --data-dir <dir>` to be started on. Whoever asks
+a model of this kind must be allowed to read its dataset and the graph both.
+
 What it does not do:
 
 - It knows nothing it was not shown. An account that does something for the
@@ -2183,7 +2231,18 @@ What it does not do:
 - A model that weighs texts weighs at most fifty thousand different ones at
   an asking. It is not for a column that is different in every event, which
   wants a search that does not compare every text with every other.
-- A model of the graph's edges is next (DESIGN 17, step 9).
+- A model of edges can be asked only of edges made as their events arrived,
+  so it has nothing to say of history that was loaded afterwards, and there
+  is no way to load history so that it has. What it is tried on here was
+  written into a store before Helios was started on it.
+- It goes by one derivation's edges, and by nothing else about who is like
+  whom. An account that logs in once to another team's host to help them is
+  weighed as one that was taken and did the same: on the made-up months the
+  one or two ordinary accounts it named were mostly those.
+- How it scores was changed once after it was first measured, on the month
+  it was measured on ([Measured so far](#measured-so-far)). That is fitting
+  a model to its test, and the months it was then run on unchanged were
+  made by the same hand.
 
 ### Feeds
 
@@ -2716,6 +2775,66 @@ builder or the flush; not yet profiled), not by the machine.
   and nothing else. Not measured: anything a real API logged, a month that
   has compacted (this one had ten small files an hour), the model asked hour
   after hour as it would be in use, or asked in S3.
+- **A model of the graph's edges, against how rare an edge is** (step 9).
+  `helios bench --logins 300 --moved 12 --into <dir>` makes up thirty days
+  of logins over SSH: accounts in teams of ten, each using three to five of
+  its team's six to ten hosts and, on half its days, one of two gateways;
+  one account in twenty-five looking after hosts of three other teams; an
+  account taking up another of its team's hosts now and then; teams getting
+  a new host or two, which some of them take up;
+  three accounts in a hundred starting mid-month; and, twice in a thousand
+  days of an account's, a single login to some other team's host. Twelve
+  accounts are then taken over the last day: a login to a host of their own
+  from a new address, and from there to two to six hosts of other teams, a
+  few minutes to half an hour apart. The lines go through the `sshd` pack's
+  mapping and derivations as if they arrived when they happened, and the
+  edges made are written to a store. Then `helios model try
+  sshd/host_none_like_it_use --back 2d`:
+
+  | Accounts | Taken | The model names | Its baseline names | Every account with a host new to it |
+  |---|---|---|---|---|
+  | 300 | 12 | 13: 12 taken, 1 other | 18: 12 taken, 6 others | 28: 12 taken, 16 others |
+  | 300, made up again | 12 | 14: 12 taken, 2 others | 22: 11 taken, 11 others | 29: 12 taken, 17 others |
+  | 300, and again | 12 | 14: 12 taken, 2 others | 14: 12 taken, 2 others | 20: 12 taken, 8 others |
+  | 3,000 | 120 | 131: 120 taken, 11 others | 153: 118 taken, 35 others | 280: 120 taken, 160 others |
+
+  The last column is asked of the table with no model: whoever logged in
+  somewhere for the first time in those two days. The model names every
+  taken account, and of the others between a sixteenth and a quarter as
+  many as that does. Its baseline, which goes by how few accounts use a host
+  and is held to a line drawn the same way, names three to six times as many
+  others as the model in three of the four and the same two in the other,
+  and misses three taken accounts between them. Of the five
+  ordinary accounts the model named at three hundred, three had logged in
+  once to another team's host, which the month has people do and which is
+  the thing looked for, and two had taken up a host of their own team's that
+  only one colleague yet used. They scored 5.7 to 6.6 bits against lines of
+  5.4 to 6.1. The taken accounts there scored 6.0 to 40, all but one over 9.
+  At three thousand the line was at 9.0, the taken scored 9.7 to 57, and the
+  eleven others 9.0 to 10.7 but for two at 19 and 20, which I did not look
+  into.
+
+  **The first row is not a fair one.** As first written, the model scored a
+  period by its single most surprising new host, and a host nobody had yet
+  logged in to was the most surprising of all. Run on the first row's month
+  it named 6 accounts, none of them taken: a new host's first login set the
+  line at 15.7 bits, above every taken account. I then changed two things: a
+  host new to everybody is not weighed, and a period's new hosts are added
+  up. Both can be argued for without the month, and the first row is what
+  they were fitted to all the same. The other three rows were run once,
+  after, with nothing changed for them; but the same hand made all four
+  months, and made the takers go to several hosts, which is what adding up
+  rewards. Somebody who takes an account and gets in to one host of another
+  team is not told from the colleague who does that to help, here or
+  anywhere: at three hundred accounts both score about six bits.
+
+  The trial took 0.5 to 0.8 s and the server at most 290 MB, at 3,000
+  accounts and 206,000 logins; making the month's edges took 24 s. Not
+  measured: any real host's logins, where accounts are shared, named
+  differently on each host, or used by programs; a month in which teams are
+  not so tidy; a month of edges made by a running Helios and not written
+  beside it (a test has it read one such edge among those written); the
+  model asked hour after hour; more than one derivation's edges at once.
 - **A model that weighs texts, against counting them** (step 9). The same
   made-up month, now with clients: each account's program says what it is,
   one in four goes over to its next version within the month, one in fifty is

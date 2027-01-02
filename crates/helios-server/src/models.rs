@@ -165,6 +165,11 @@ fn rfc3339(micros: i64) -> Option<String> {
         .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
 }
 
+/// A text as SQL writes one.
+fn literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
 fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
@@ -197,7 +202,7 @@ impl Models {
             .map(|kept| {
                 let id = kept.model.name(&kept.pack);
                 let text = match kept.definition.kind {
-                    Kind::Sequence => format!("{id}\n{}", kept.model.source),
+                    Kind::Sequence | Kind::Link => format!("{id}\n{}", kept.model.source),
                     Kind::Embedding => {
                         format!("{id}\n{}\n{}", kept.model.source, self.embedder)
                     }
@@ -253,6 +258,7 @@ impl Models {
             "level": one.detection.level.as_str(),
             "techniques": one.detection.techniques,
             "reads": of.reads,
+            "edge": edge(one),
             "entity": of.entity.kind,
             "over": of.over.to_string(),
             "every": of.every.to_string(),
@@ -411,10 +417,21 @@ impl Models {
     }
 }
 
+/// The edges a model of the graph weighs: what is done, and to what.
+fn edge(one: &One) -> Option<Value> {
+    let of = one.definition.of_edge.as_ref()?;
+    Some(json!({
+        "derivation": of.derivation,
+        "predicate": of.predicate,
+        "object": of.object,
+        "outcome": one.definition.outcome,
+    }))
+}
+
 /// What a model that weighs texts weighs them against.
 fn example_against(one: &One) -> Option<&'static str> {
     match one.definition.kind {
-        Kind::Sequence => None,
+        Kind::Sequence | Kind::Link => None,
         Kind::Embedding if !one.definition.like.is_empty() => Some("like"),
         Kind::Embedding => Some(one.definition.against.as_str()),
     }
@@ -430,6 +447,12 @@ pub fn event(one: &One, judged: &Judged, found: &Found, now: i64) -> Value {
         // weighed: what the entity used before, what anybody did, or what
         // the model is to find likenesses of.
         "against": example_against(one),
+        // What is done to what, where it is the graph's edges that are
+        // weighed: then each thing in `run` is an object the entity had
+        // not done it to, `followed_this` of `of` is how many of those
+        // like the entity had, and `nearest` is the one of them most
+        // like it.
+        "edge": edge(one),
         "over": one.definition.over.to_string(),
         // The mean surprise of its worst run, in bits a thing done, the
         // line it is beyond, and how much of what was usual was under it.
@@ -511,6 +534,9 @@ impl Core {
         apart: Apart,
     ) -> Result<Judged> {
         let of = &one.definition;
+        if of.kind == Kind::Link {
+            return self.judge_edges(one, since, now, apart).await;
+        }
         let routes = self.routes.read().unwrap().clone();
         let Some(target) = routes
             .for_dataset(&of.reads)
@@ -560,7 +586,7 @@ impl Core {
             .await
             .context("putting what a model read in order")?;
         let vectors = match of.kind {
-            Kind::Sequence => None,
+            Kind::Sequence | Kind::Link => None,
             Kind::Embedding => {
                 if sequences.symbols.len() > crate::embedder::MOST_TEXTS {
                     bail!(
@@ -580,6 +606,67 @@ impl Core {
         let one = one.clone();
         tokio::task::spawn_blocking(move || {
             helios_model::ask(&one.definition, &sequences, vectors.as_ref(), asked, &apart)
+        })
+        .await
+        .context("asking a model")
+    }
+
+    /// Asks a model of the graph's edges: reads the rows its derivation
+    /// made from as far back as it reads, each a stretch of an edge.
+    async fn judge_edges(
+        self: &Arc<Self>,
+        one: &Arc<One>,
+        since: i64,
+        now: i64,
+        apart: Apart,
+    ) -> Result<Judged> {
+        let of = &one.definition;
+        let Some(edge) = &of.of_edge else {
+            bail!("it was not read with its pack, and does not know its edges");
+        };
+        let asked = Asked {
+            from: since - of.over.0,
+            since,
+        };
+        let outcome = match &of.outcome {
+            Some(outcome) => format!(" AND outcome = {}", literal(outcome)),
+            None => String::new(),
+        };
+        // A stretch is read by when its first event was. It began no
+        // later than that, and no more than the longest a stretch is
+        // before it.
+        let sql = format!(
+            "SELECT * FROM {} WHERE derivation = {}{outcome} AND first_time >= \
+             to_timestamp_micros({}) AND first_time < to_timestamp_micros({now}) AND time < \
+             to_timestamp_micros({now}) LIMIT {}",
+            quoted(helios_graph::EDGES),
+            literal(&edge.derivation),
+            asked.from,
+            MOST_READ + 1,
+        );
+        let limits = helios_query::Limits {
+            memory_bytes: Some(self.model_memory_bytes),
+        };
+        let mut stream = helios_query::query(&self.store, &self.every_event, &sql, &limits).await?;
+        let mut calls = Calls::default();
+        let mut read = 0;
+        while let Some(rows) = stream.next().await {
+            let rows = rows?;
+            read += rows.num_rows();
+            if read > MOST_READ {
+                bail!(
+                    "{} made more than {MOST_READ} rows of edges over {}, which is the most a \
+                     model reads: it says nothing until it reads over less",
+                    edge.derivation,
+                    of.over
+                );
+            }
+            helios_model::read::edges(of, &rows, &mut calls).map_err(|why| anyhow::anyhow!(why))?;
+        }
+        let one = one.clone();
+        tokio::task::spawn_blocking(move || {
+            let sequences = calls.sequences(None);
+            helios_model::ask(&one.definition, &sequences, None, asked, &apart)
         })
         .await
         .context("asking a model")
@@ -619,8 +706,10 @@ impl Core {
             "version": one.detection.version,
             "kind": one.definition.kind.as_str(),
             "against": example_against(one),
+            "edge": edge(one),
+            "entity": one.definition.entity.kind,
             "embedder": match one.definition.kind {
-                Kind::Sequence => None,
+                Kind::Sequence | Kind::Link => None,
                 Kind::Embedding => Some(self.embedder.name()),
             },
             "from": rfc3339(since - one.definition.over.0),

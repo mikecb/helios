@@ -10,7 +10,8 @@
 //! - **Its baseline.** Every model has beside it the simplest thing that
 //!   could do its work: for the order of things done, how rare each is by
 //!   itself; for what a text is like, whether it is the same as one seen
-//!   before or not. Both are run on the same events, each with a line drawn the
+//!   before or not; for a new edge of the graph, how few have it at all.
+//!   Both are run on the same events, each with a line drawn the
 //!   same way, and what each says is told of side by side. A model that
 //!   says only what its baseline says is not worth what it costs.
 //! - **Its line.** A score means nothing alone. Each model scores a
@@ -28,11 +29,12 @@ pub mod calibrate;
 pub mod define;
 pub mod embed;
 pub mod judge;
+pub mod link;
 pub mod pack;
 pub mod read;
 pub mod sequence;
 
-pub use define::{Against, Definition, Kind};
+pub use define::{Against, Definition, Kind, OfEdge};
 pub use embed::Vectors;
 pub use judge::{Apart, Asked, Did, Found, Judged, judge};
 pub use pack::{ModelResult, PackModel};
@@ -60,5 +62,6 @@ pub fn ask(
                 apart,
             ),
         },
+        Kind::Link => link::judge(definition, sequences, asked, apart),
     }
 }

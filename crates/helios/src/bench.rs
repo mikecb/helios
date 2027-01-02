@@ -57,6 +57,26 @@ pub struct Bench {
     /// by another program. Which they were is printed.
     #[arg(long, default_value_t = 0)]
     leaked: u64,
+    /// Measure nothing, and send nothing: write into `--into` the edges
+    /// that a made-up month of logins over SSH would have made, as so
+    /// many accounts in teams of ten might log in to their teams' hosts.
+    /// The lines are put through the `sshd` pack under `--packs` as if
+    /// each were received when it says it happened. It is for trying that
+    /// pack's model on, and takes `--days` and `--seed`.
+    #[arg(long, value_name = "ACCOUNTS")]
+    logins: Option<u64>,
+    /// With `--logins`: the data directory to write, which is to be empty
+    /// or not there. Start Helios on it afterwards.
+    #[arg(long, value_name = "DIR")]
+    into: Option<std::path::PathBuf>,
+    /// With `--logins`: where the packs are.
+    #[arg(long, value_name = "DIR", default_value = "packs")]
+    packs: std::path::PathBuf,
+    /// With `--logins`: how many of the accounts are taken over the last
+    /// day and used to log in to hosts of other teams. Which they were is
+    /// printed.
+    #[arg(long, default_value_t = 0)]
+    moved: u64,
 }
 
 #[derive(Clone)]
@@ -97,6 +117,9 @@ impl Target {
 }
 
 pub async fn run(args: Bench) -> Result<()> {
+    if let Some(accounts) = args.logins {
+        return made_up_logins(&args, accounts).await;
+    }
     let target = Target {
         url: args.url.trim_end_matches('/').into(),
         token: args.token.filter(|t| !t.is_empty()).map(Into::into),
@@ -521,6 +544,89 @@ async fn made_up_ai_api(
             .collect();
         println!(
             "and {taken} more with the keys of {} of them, as if taken, over the last day: {}",
+            names.len(),
+            names.join(" ")
+        );
+    }
+    Ok(())
+}
+
+/// Writes what a made-up month of logins over SSH would have made of
+/// the graph into a data directory no Helios is running on.
+///
+/// Edges are made of events as they arrive, and a month sent today is a
+/// month late: nothing would be made of it. So the lines are put through
+/// the pack's own mapping and derivations here, each as if received when
+/// it says it happened, and the rows of edges that makes are written
+/// where a Helios started on the directory finds them.
+async fn made_up_logins(args: &Bench, accounts: u64) -> Result<()> {
+    let Some(into) = &args.into else {
+        bail!("--logins writes a data directory: say which with --into");
+    };
+    if std::fs::read_dir(into).is_ok_and(|mut entries| entries.next().is_some()) {
+        bail!("{} has something in it already", into.display());
+    }
+    let until = micros_now();
+    let from = until - args.days.min(366) as i64 * 86_400_000_000;
+    let started = Instant::now();
+    let month = crate::madeup::Logins::new(args.seed, accounts, from, until);
+    let mut lines = Vec::new();
+    for account in 0..accounts {
+        month.account(account, &mut lines);
+    }
+    let usual = lines.len();
+    let victims = crate::madeup::victims(accounts, args.moved);
+    let mut hosts = 0;
+    for account in &victims {
+        hosts += month.moved(*account, &mut lines);
+    }
+    lines.sort();
+
+    let pack = helios_map::Pack::load(&args.packs.join("sshd"))?;
+    let derivations = helios_derive::pack::load(&pack).map_err(|why| anyhow::anyhow!(why))?;
+    let sources = helios_derive::pack::sources(&pack, &derivations);
+    let (compiled, refused) = helios_derive::compile(&sources, &helios_derive::pack::mapped(&pack));
+    if let Some(refused) = refused.first() {
+        bail!("the derivation {} cannot be: {}", refused.name, refused.why);
+    }
+    let records: Vec<(i64, helios_derive::pack::CaseRecord)> = lines
+        .into_iter()
+        .map(|(at, line)| {
+            let record = helios_derive::pack::CaseRecord {
+                dataset: None,
+                record: Value::String(line),
+                format: None,
+                received_at: None,
+            };
+            (at, record)
+        })
+        .collect();
+    let made = tokio::task::spawn_blocking(move || {
+        helios_derive::pack::run_as_it_happened(&pack, &compiled, &records, 5_000)
+    })
+    .await?
+    .map_err(|why| anyhow::anyhow!(why))?;
+    let edges: Vec<_> = made
+        .into_iter()
+        .filter(|made| made.dataset == helios_graph::EDGES)
+        .map(|made| made.batch)
+        .collect();
+    let rows = helios_server::write_edges(into, edges).await?;
+    println!(
+        "made {rows} rows of edges of {usual} made-up logins of {accounts} accounts over {} \
+         days, and wrote them to {}, in {:.1} s",
+        args.days,
+        into.display(),
+        started.elapsed().as_secs_f64()
+    );
+    if !victims.is_empty() {
+        let names: Vec<String> = victims
+            .iter()
+            .map(|account| format!("u{account:04}"))
+            .collect();
+        println!(
+            "and {} of them were taken and used to log in to {hosts} hosts of other teams \
+             between them, over the last day: {}",
             names.len(),
             names.join(" ")
         );

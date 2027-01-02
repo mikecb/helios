@@ -1548,8 +1548,14 @@ fn model_for(
             &format!("no pack has a model {id}"),
         ));
     };
-    if !who.may_read(&one.definition.reads) {
-        let read = vec![one.definition.reads.clone()];
+    // A model of the graph's edges reads the graph too.
+    let mut reads = vec![one.definition.reads.clone()];
+    if one.definition.kind == helios_model::Kind::Link {
+        reads.push(helios_query::GRAPH.to_string());
+    }
+    if let Some(kept) = reads.iter().find(|read| !who.may_read(read)) {
+        let kept = kept.clone();
+        let read = reads;
         Asker::by(who, crate::queries::HTTP).note(
             api,
             &format!("models/{id}/{asked}"),
@@ -1558,10 +1564,7 @@ fn model_for(
             (crate::queries::REFUSED, None),
             std::time::Instant::now(),
         );
-        return Err(error(
-            StatusCode::FORBIDDEN,
-            &kept_from(who, &one.definition.reads),
-        ));
+        return Err(error(StatusCode::FORBIDDEN, &kept_from(who, &kept)));
     }
     Ok(one)
 }
