@@ -2022,8 +2022,8 @@ schedules one, and CI runs the kit and the two commands with no model.
 
 Run once, on 2027-01-02, by Claude Code agents standing in for the API: twelve of
 fifteen, and on reading them the three failures were the cases' and not the model's
-(`crates/helios-agents/EVALS-FIRST-RUN.md`). One check is mended; the two `schema`
-cases about a door wait for a decision. Not built, and not known: a run on the API
+(`crates/helios-agents/EVALS-FIRST-RUN.md`). One check is mended and the two `schema`
+cases about a door now say what happened; none of the three is run again. Not built, and not known: a run on the API
 itself. No bar is set and no result is kept by Helios. Drafting has not been run on the real model either.
 The drafter is shown the proposal and not the task its run was given, which Helios
 does not tie to a proposal outside the `agent-work` feed. `helios eval-confirm` has no

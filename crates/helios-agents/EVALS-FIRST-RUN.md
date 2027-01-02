@@ -44,10 +44,12 @@ not say what happened (a badge accepted, refused, a door opened), the nearest cl
 Authentication, and calling these logins would mislead every detection that counts
 logins. The role's instructions say that a record forced into a class that misdescribes
 it is worse than a Base Event, and that proposing nothing is a sound end. So the cases
-ask for what the instructions advise against. **Not changed here, because which is
-right is a decision**: either the records should say what happened (an `event` field
-such as `badge_accepted`), so that a mapping is plainly right, or the expectation should
-become "proposes nothing, or a mapping Helios does not refuse".
+ask for what the instructions advise against. **Changed in this pull request, after the run**: each door record now
+says what happened (`"event": "badge_accepted"`), so that a mapping is plainly right.
+The other way to mend them is to accept "proposes nothing" as a pass.
+
+The result above is the run as it was: twelve of fifteen. The two changed cases and
+the changed check have **not** been run on a model since.
 
 ## How it was run, and what that does not show
 
