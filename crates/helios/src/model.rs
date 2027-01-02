@@ -147,25 +147,64 @@ fn line(one: &Value) -> String {
 }
 
 /// What was found of one entity, in a few lines.
+/// What a text was weighed against, in words, by what the model says.
+fn against(of: &Value) -> &'static str {
+    match of.as_str() {
+        Some("all") => "anything anybody had used",
+        _ => "anything it had used",
+    }
+}
+
 fn found(example: &Value) {
     let number = |of: &Value| of.as_f64().unwrap_or(0.0);
-    println!(
-        "  {}: {:.1} bits a request over its worst run, beyond {:.2}% of what was usual{}",
-        plain(text(&example["about"])),
-        number(&example["score"]),
-        number(&example["under"]) * 100.0,
-        match example["baseline"]["says"] == true {
-            true => "; its baseline says so too",
-            false => "",
-        },
-    );
-    for did in example["run"].as_array().into_iter().flatten() {
+    let too = match example["baseline"]["says"] == true {
+        true => "; its baseline says so too",
+        false => "",
+    };
+    let about = plain(text(&example["about"]));
+    let under = number(&example["under"]) * 100.0;
+    if example["model"] != "embedding" {
         println!(
-            "      {}  {:<52} {:>5.1} bits, {:>4.1} by itself; followed this {} times of {}",
+            "  {about}: {:.1} bits a request over its worst run, beyond {under:.2}% of what was usual{too}",
+            number(&example["score"]),
+        );
+        for did in example["run"].as_array().into_iter().flatten() {
+            println!(
+                "      {}  {:<52} {:>5.1} bits, {:>4.1} by itself; followed this {} times of {}",
+                when(&did["at"]),
+                plain(text(&did["did"])),
+                number(&did["bits"]),
+                number(&did["alone"]),
+                did["followed_this"].as_u64().unwrap_or(0),
+                did["of"].as_u64().unwrap_or(0),
+            );
+        }
+        return;
+    }
+    let like = example["against"] == "like";
+    match like {
+        true => println!(
+            "  {about}: a text {:.2} like one it is to find, beyond {under:.2}% of what was usual{too}",
+            number(&example["score"]),
+        ),
+        false => println!(
+            "  {about}: a text {:.2} from {}, beyond {under:.2}% of what was usual{too}",
+            number(&example["score"]),
+            against(&example["against"]),
+        ),
+    }
+    for did in example["run"].as_array().into_iter().flatten() {
+        let score = number(&did["bits"]);
+        let weighed = match (did["nearest"].as_str(), like) {
+            (Some(nearest), true) => format!("{score:.2} like {}", plain(nearest)),
+            (Some(nearest), false) => format!("{score:.2} from {}", plain(nearest)),
+            (None, true) => "like none of them".to_string(),
+            (None, false) => "used before".to_string(),
+        };
+        println!(
+            "      {}  {:<44} {weighed}; in {} of its {} events of the period",
             when(&did["at"]),
             plain(text(&did["did"])),
-            number(&did["bits"]),
-            number(&did["alone"]),
             did["followed_this"].as_u64().unwrap_or(0),
             did["of"].as_u64().unwrap_or(0),
         );
@@ -209,21 +248,55 @@ pub async fn run(args: ModelArgs) -> Result<()> {
             }
             let count = |name: &str| report[name].as_u64().unwrap_or(0);
             println!(
-                "{}, version {}\nfitted on {} things done from {} to {}, which were {} different things",
+                "{}, version {}",
                 plain(text(&report["model"])),
-                text(&report["version"]),
-                count("fitted_on"),
-                when(&report["from"]),
-                when(&report["fitted_until"]),
-                count("symbols"),
+                text(&report["version"])
             );
+            let texts = report["kind"] == "embedding";
+            let like = report["against"] == "like";
+            match (texts, like) {
+                (false, _) => println!(
+                    "fitted on {} things done from {} to {}, which were {} different things",
+                    count("fitted_on"),
+                    when(&report["from"]),
+                    when(&report["fitted_until"]),
+                    count("symbols"),
+                ),
+                (true, false) => println!(
+                    "read {} events from {} to {} before it weighed any, in which were {} \
+                     different texts\nweighs a text by how far it is from {}, by {}",
+                    count("fitted_on"),
+                    when(&report["from"]),
+                    when(&report["fitted_until"]),
+                    count("symbols"),
+                    against(&report["against"]),
+                    plain(text(&report["embedder"])),
+                ),
+                (true, true) => println!(
+                    "weighs a text by how like it is to the nearest of {} it is to find, from {}, \
+                     by {}",
+                    count("symbols"),
+                    when(&report["from"]),
+                    plain(text(&report["embedder"])),
+                ),
+            }
+            let beyond = report["beyond"].as_f64().unwrap_or(0.0) * 100.0;
+            let baseline_line = report["baseline_line"].as_f64().unwrap_or(0.0);
             match report["line"].as_f64() {
-                Some(line) => println!(
-                    "its line is at {line:.2} bits a thing done, which {}% of {} periods of what \
-                     was usual were under; its baseline's is at {:.2}",
-                    report["beyond"].as_f64().unwrap_or(0.0) * 100.0,
+                Some(line) if texts => println!(
+                    "its line is at {line:.2}, which {beyond}% of {} periods of what was usual \
+                     were under; its baseline's, which counts the texts of a period that {}, is \
+                     at {baseline_line:.0}",
                     count("usual_periods"),
-                    report["baseline_line"].as_f64().unwrap_or(0.0),
+                    match like {
+                        true => "are one of them",
+                        false => "were never used before",
+                    },
+                ),
+                Some(line) => println!(
+                    "its line is at {line:.2} bits a thing done, which {beyond}% of {} periods of \
+                     what was usual were under; its baseline's is at {baseline_line:.2}",
+                    count("usual_periods"),
                 ),
                 None => println!(
                     "it has no line: {} periods of what was usual are fewer than the {} it wants, \

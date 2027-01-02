@@ -19,6 +19,7 @@ mod follow;
 mod said;
 
 pub use helios_types::Share;
+pub mod embedder;
 pub mod graph;
 pub mod indicators;
 pub mod lookback;
@@ -119,6 +120,9 @@ pub struct Config {
     /// Where Nomos is, for reading what the estate is (DESIGN 13.1).
     /// `None`: it is not read, and what was read before is still held.
     pub nomos: Option<nomos::Settings>,
+    /// The embedder that models which weigh texts are asked by. Nothing,
+    /// and it is the one that is here (DESIGN 9.3).
+    pub embedder: Option<embedder::Settings>,
     /// What alerts are judged by (DESIGN 9.5).
     pub alerts: cases::Settings,
     pub http: SocketAddr,
@@ -208,6 +212,7 @@ impl Config {
             pattern_data: None,
             nudge: Vec::new(),
             nomos: None,
+            embedder: None,
             alerts: cases::Settings::default(),
             http: SocketAddr::from(([127, 0, 0, 1], 8760)),
             syslog_udp: None,
@@ -433,7 +438,8 @@ pub async fn start(mut config: Config) -> Result<Running> {
     let detections = detect::Detections::open(&config.data_dir)?;
     let patterns = patterns::Patterns::open(&config.data_dir, config.pattern_data.as_deref())?;
     patterns.take_up(kept_patterns)?;
-    let models = models::Models::open(&config.data_dir)?;
+    let embedder = embedder::Embedder::open(config.embedder.clone())?;
+    let models = models::Models::open(&config.data_dir, embedder.name())?;
     models.take_up(kept_models);
     // First the tables there are, each taking what it took: the log is
     // replayed by the routes its records were first sent by.
@@ -467,6 +473,7 @@ pub async fn start(mut config: Config) -> Result<Running> {
         detections,
         patterns,
         models,
+        embedder,
         model_memory_bytes: config.query.memory_bytes,
         derivations,
         feeds: Arc::new(feeds::Feeds::open(&config.data_dir).await?),

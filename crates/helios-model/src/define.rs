@@ -22,6 +22,21 @@
 //! over: 30d
 //! every: 1h
 //! ```
+//!
+//! And one of the other kind, which weighs a text by what it is like:
+//!
+//! ```yaml
+//! title: An account was used by a client unlike any it has used
+//! kind: embedding
+//! reads: ai.api
+//! entity:
+//!   kind: user
+//!   is: actor.user.uid
+//! value: http_request.user_agent
+//! against: own
+//! over: 30d
+//! every: 1h
+//! ```
 
 use helios_derive::Span;
 use serde::Deserialize;
@@ -36,15 +51,51 @@ pub enum Kind {
     /// The order an entity does things in, against the order everybody
     /// did them in. Its baseline is how rare each thing is by itself.
     Sequence,
+    /// A text an entity used, by how unlike it is to every text used
+    /// before, or how like it is to texts that are known. Its baseline is
+    /// whether the text is the same as one of them or not.
+    Embedding,
 }
 
 impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Sequence => "sequence",
+            Kind::Embedding => "embedding",
+        }
+    }
+
+    /// The settings that are this kind's and no other's.
+    fn own(self) -> &'static [&'static str] {
+        match self {
+            Kind::Sequence => &["symbol", "order", "run"],
+            Kind::Embedding => &["value", "against", "like"],
         }
     }
 }
+
+/// Whose past a text is unlike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Against {
+    /// What the entity itself used before.
+    #[default]
+    Own,
+    /// What anybody used before.
+    All,
+}
+
+impl Against {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Against::Own => "own",
+            Against::All => "all",
+        }
+    }
+}
+
+/// The most texts a model may be told to find likenesses of.
+pub const MOST_LIKE: usize = 1_000;
 
 /// Whose doings a model reads, and where an event says who.
 #[derive(Debug, Clone, Deserialize)]
@@ -112,8 +163,21 @@ pub struct Definition {
     pub entity: Entity,
     /// What a thing done is called: its parts, which are put together with
     /// a space between. Two events with the same parts are the same thing
-    /// done.
+    /// done. Of a sequence model.
+    #[serde(default)]
     pub symbol: Vec<Part>,
+    /// The column whose text is weighed. Of an embedding model.
+    #[serde(default)]
+    pub value: Option<String>,
+    /// Whose past a text is to be unlike: the entity's own, where this is
+    /// left out.
+    #[serde(default)]
+    pub against: Against,
+    /// Texts that are known, to find those like them: with these a text
+    /// is weighed by how like the nearest of them it is, and nobody's past
+    /// comes into it.
+    #[serde(default)]
+    pub like: Vec<String>,
     /// How many things back the model looks to say how likely the next is.
     #[serde(default = "two")]
     pub order: usize,
@@ -157,8 +221,54 @@ impl Definition {
                 kinds.join(", ")
             ));
         }
-        if read.symbol.is_empty() {
-            return Err("symbol says nothing of what a thing done is called".to_string());
+        // What was written, to tell a setting that was left out from one
+        // that was given: a setting of another kind is a mistake, and is
+        // not passed over.
+        let written: serde_yaml_ng::Mapping =
+            serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
+        for other in [Kind::Sequence, Kind::Embedding] {
+            if other == read.kind {
+                continue;
+            }
+            if let Some(setting) = other.own().iter().find(|s| written.contains_key(**s)) {
+                return Err(format!(
+                    "{setting} is of a model of kind {}, and this is of kind {}",
+                    other.as_str(),
+                    read.kind.as_str()
+                ));
+            }
+        }
+        match read.kind {
+            Kind::Sequence => {
+                if read.symbol.is_empty() {
+                    return Err("symbol says nothing of what a thing done is called".to_string());
+                }
+            }
+            Kind::Embedding => {
+                if read
+                    .value
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty())
+                {
+                    return Err("value does not say which column's text is weighed".to_string());
+                }
+                if read.like.len() > MOST_LIKE {
+                    return Err(format!(
+                        "like has {} texts, and {MOST_LIKE} is the most",
+                        read.like.len()
+                    ));
+                }
+                if read.like.iter().any(|text| text.trim().is_empty()) {
+                    return Err("like has a text with nothing in it".to_string());
+                }
+                if !read.like.is_empty() && written.contains_key("against") {
+                    return Err(
+                        "against says whose past a text is to be unlike, and like says what it \
+                         is to be like: it is one or the other"
+                            .to_string(),
+                    );
+                }
+            }
         }
         for part in &read.symbol {
             match part {
@@ -288,5 +398,48 @@ every: 1h
             "  - since_last: [1s, 1m]\n  - since_last: [1h]\n",
             "more than once",
         );
+        // What is another kind's is not passed over.
+        refused(
+            "over: 30d",
+            "over: 30d\nvalue: x",
+            "of a model of kind embedding",
+        );
+        refused("over: 30d", "over: 30d\nlike: [x]", "of kind embedding");
+    }
+
+    const TEXT: &str = "\
+title: An account was used by a client unlike any it has used
+kind: embedding
+reads: ai.api
+entity:
+  kind: user
+  is: actor.user.uid
+value: http_request.user_agent
+over: 30d
+every: 1h
+";
+
+    #[test]
+    fn one_that_weighs_a_text_says_which_and_against_what() {
+        let read = Definition::read(TEXT).unwrap();
+        assert_eq!(read.kind, Kind::Embedding);
+        assert_eq!(read.value.as_deref(), Some("http_request.user_agent"));
+        assert_eq!((read.against, read.like.len()), (Against::Own, 0));
+        let with = |more: &str| Definition::read(&format!("{TEXT}{more}"));
+        assert_eq!(with("against: all\n").unwrap().against, Against::All);
+        assert_eq!(with("like: [sqlmap, nikto]\n").unwrap().like.len(), 2);
+        let refused = |more: &str, why: &str| {
+            let said = with(more).unwrap_err();
+            assert!(said.contains(why), "{said}");
+        };
+        refused("against: peers\n", "unknown variant");
+        refused("like: ['  ']\n", "nothing in it");
+        refused("like: [x]\nagainst: own\n", "one or the other");
+        refused("order: 2\n", "of a model of kind sequence");
+        refused("symbol: [x]\n", "of a model of kind sequence");
+        refused("run: 5\n", "of a model of kind sequence");
+        let said =
+            Definition::read(&TEXT.replace("value: http_request.user_agent\n", "")).unwrap_err();
+        assert!(said.contains("which column's text"), "{said}");
     }
 }

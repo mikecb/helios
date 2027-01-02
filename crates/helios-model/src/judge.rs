@@ -55,6 +55,12 @@ pub struct Did {
     /// that was seen.
     pub seen: u64,
     pub of: u64,
+    /// Of an embedding model, where `did` is a text, `bits` is how unlike
+    /// or how like it is and `alone` is whether the baseline counted it:
+    /// the text it was weighed against, and `seen` of `of` is how many of
+    /// the entity's events of the period had it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nearest: Option<String>,
 }
 
 /// What was found of one entity.
@@ -226,6 +232,7 @@ pub fn judge(
                 alone: seen.steps[at].alone,
                 seen: seen.steps[at].seen,
                 of: seen.steps[at].of,
+                nearest: None,
             })
             .collect();
         judged.found.push(Found {

@@ -43,7 +43,7 @@ use helios_map::Pack;
 use serde::Deserialize;
 
 use crate::define::Definition;
-use crate::judge::{Apart, Asked, judge};
+use crate::judge::{Apart, Asked};
 use crate::read::{Calls, Reader};
 
 /// The directory of a pack its models are in.
@@ -77,6 +77,11 @@ pub struct Usually {
     /// so that what it then does follows what it did.
     #[serde(default)]
     pub entity: Option<String>,
+    /// Or what the many are called, each with its number after: two
+    /// things usual of the same name are done by the same entities, so
+    /// that some can be said to do one thing and lately another.
+    #[serde(default)]
+    pub named: Option<String>,
     /// What each does, in order, each time.
     pub did: Vec<String>,
     /// How often each does it. As often as the model is asked, where this
@@ -87,6 +92,10 @@ pub struct Usually {
     /// left out.
     #[serde(default)]
     pub apart: Option<Span>,
+    /// Only for so long before what is then done, and not for as far back
+    /// as the model reads: something that became usual lately.
+    #[serde(default)]
+    pub for_last: Option<Span>,
 }
 
 /// What an entity then does, once, after everything usual.
@@ -356,12 +365,19 @@ fn judged_as(definition: &Definition, case: &Case) -> Vec<String> {
             usual.entities
         };
         for entity in 0..entities {
-            let name = match &usual.entity {
-                Some(name) => name.clone(),
-                None => definition.entity_named(&format!("usual-{}-{}", number + 1, entity + 1)),
+            let name = match (&usual.entity, &usual.named) {
+                (Some(name), _) => name.clone(),
+                (None, Some(named)) => definition.entity_named(&format!("{named}-{}", entity + 1)),
+                (None, None) => {
+                    definition.entity_named(&format!("usual-{}-{}", number + 1, entity + 1))
+                }
             };
             // Not all at the same instant: each a little after the last.
-            let mut at = asked.from + (entity as i64 * 37 * SECOND) % each;
+            let begins = match usual.for_last {
+                Some(last) => (asked.since - last.0).max(asked.from),
+                None => asked.from,
+            };
+            let mut at = begins + (entity as i64 * 37 * SECOND) % each;
             while at < asked.since {
                 for (step, did) in usual.did.iter().enumerate() {
                     let time = at + step as i64 * apart;
@@ -383,7 +399,15 @@ fn judged_as(definition: &Definition, case: &Case) -> Vec<String> {
             );
         }
     }
-    let judged = judge(definition, &calls.sequences(None), asked, &Apart::default());
+    // An embedding model is run by the embedder that is here, whatever a
+    // server would ask it by: a case is to come out the same everywhere.
+    let judged = crate::ask(
+        definition,
+        &calls.sequences(None),
+        None,
+        asked,
+        &Apart::default(),
+    );
     let mut failures = Vec::new();
     if judged.line.is_none() && !(says.is_empty() && baseline_says.is_empty()) {
         failures.push(format!(

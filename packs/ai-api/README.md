@@ -62,6 +62,7 @@ and nothing its number could be had from.
 | Edges | `account_called_model` | What an account asked of each model, and how it went |
 | Rules | four | One on each of the first three derivations, and `revoked_key_used` |
 | Pattern | `ring_draws_together` | Accounts that share a card or an address and between them ask around the clock, none of them for most of it |
+| Model | `client_unlike_its_own` | An account used by a client far from any it has used: what its requests say they were sent by, weighed against what that account's said before |
 | Model | `order_of_requests` | An account whose last few requests followed each other as almost no account's do, by what was asked of which model, how it went, how much came back and how long after the last |
 
 ## What it does not catch
@@ -83,6 +84,18 @@ been learned, and beside the planted accounts it named a handful of ordinary
 ones. Nothing here weighs the accounts against each other by what they ask
 and when, which is what would tell a campaign from four customers with
 timers (DESIGN 7.2).
+
+`client_unlike_its_own` is for a key that has got out and is used by
+somebody else's program. `key_from_many_addresses` sees that only when the
+key is passed around; this sees one taker at one address, so long as their
+program does not say it is the account's own. The planted
+`attacks/published_key.json` cannot show it, and the pack's test does not run
+models over planted attacks: the file is an hour of one account, and a model
+says nothing until it has weeks of what is usual. On a made-up month with
+twelve keys taken it named eleven or twelve of them, and as many as nine
+accounts that had only gone over to a new version of something. The scores
+tell those apart where the names do not (the README at the root, *Measured
+so far*).
 
 Every number here (five addresses, three accounts, twenty refusals, twenty
 hours) is a first guess. `helios rule measure` and `helios rule try` say what

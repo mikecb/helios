@@ -36,7 +36,7 @@ fn every_model_of_every_pack_passes_its_own_cases() {
             models += 1;
         }
     }
-    assert!(models >= 1, "{models} models");
+    assert!(models >= 2, "{models} models");
 }
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -68,9 +68,12 @@ fn with(
     std::fs::write(&beside, serde_json::to_vec(&cases(kept)).unwrap()).unwrap();
     let pack = Pack::load(dir.path()).unwrap();
     let kept = pack::load(&pack)?;
-    let mut results = pack::test(&pack, &kept);
-    assert_eq!(results.len(), 1);
-    Ok(results.remove(0).failures)
+    let results = pack::test(&pack, &kept);
+    let of_it = results
+        .into_iter()
+        .find(|result| result.file == "order_of_requests.yml")
+        .expect("the model that was changed");
+    Ok(of_it.failures)
 }
 
 fn as_it_is<T>(it: T) -> T {
@@ -177,4 +180,44 @@ fn a_model_that_cannot_be_is_refused_with_why() {
         why.contains("order_of_requests.json") && why.contains("unknown field"),
         "{why}"
     );
+}
+
+#[test]
+fn a_model_that_weighs_texts_is_refused_with_why() {
+    let model = |text: &dyn Fn(String) -> String| {
+        let dir = tempfile::tempdir().unwrap();
+        copy_dir(&packs_dir().join("ai-api"), dir.path());
+        let path = dir.path().join("models/client_unlike_its_own.yml");
+        std::fs::write(&path, text(std::fs::read_to_string(&path).unwrap())).unwrap();
+        let pack = Pack::load(dir.path()).unwrap();
+        let kept = pack::load(&pack).unwrap();
+        pack::test(&pack, &kept)
+            .into_iter()
+            .find(|result| result.file == "client_unlike_its_own.yml")
+            .unwrap()
+            .failures
+    };
+    assert_eq!(model(&|text| text), [] as [&str; 0]);
+    let swapped = |from: &'static str, to: &'static str| {
+        let failures = model(&move |text: String| {
+            assert!(text.contains(from), "{from}");
+            text.replace(from, to)
+        });
+        assert!(!failures.is_empty());
+        failures.join("\n")
+    };
+    let why = swapped(
+        "value: http_request.user_agent\n",
+        "value: http_request.nothing\n",
+    );
+    assert!(
+        why.contains("its value") && why.contains("http_request.nothing"),
+        "{why}"
+    );
+    let why = swapped("against: own\n", "against: own\norder: 3\n");
+    assert!(why.contains("of a model of kind sequence"), "{why}");
+    // Against everybody's past an account nobody has seen is weighed too,
+    // and its cases no longer hold.
+    let why = swapped("against: own\n", "against: all\n");
+    assert!(why.contains("says something of"), "{why}");
 }

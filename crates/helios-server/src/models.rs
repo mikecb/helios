@@ -31,7 +31,7 @@ use futures::StreamExt;
 use helios_detect::sigma::Level;
 use helios_detect::signal::{self, Detection};
 use helios_model::read::{Calls, Reader};
-use helios_model::{Apart, Asked, Definition, Found, Judged, PackModel, judge};
+use helios_model::{Apart, Asked, Definition, Found, Judged, Kind, PackModel};
 use helios_store::SIGNALS;
 use helios_types::now_micros;
 use serde::{Deserialize, Serialize};
@@ -144,6 +144,9 @@ struct State {
 
 pub struct Models {
     path: PathBuf,
+    /// What the embedder is called: a model that weighs texts is another
+    /// model by another embedder.
+    embedder: String,
     state: Mutex<State>,
 }
 
@@ -168,7 +171,7 @@ fn quoted(name: &str) -> String {
 
 impl Models {
     /// What was decided before: a file of JSON, or nothing.
-    pub fn open(dir: &Path) -> Result<Models> {
+    pub fn open(dir: &Path, embedder: String) -> Result<Models> {
         let path = dir.join("models.json");
         let saved = match std::fs::read(&path) {
             Ok(kept) => serde_json::from_slice(&kept).with_context(|| {
@@ -179,6 +182,7 @@ impl Models {
         };
         Ok(Models {
             path,
+            embedder,
             state: Mutex::new(State {
                 known: Vec::new(),
                 saved,
@@ -192,8 +196,14 @@ impl Models {
             .into_iter()
             .map(|kept| {
                 let id = kept.model.name(&kept.pack);
+                let text = match kept.definition.kind {
+                    Kind::Sequence => format!("{id}\n{}", kept.model.source),
+                    Kind::Embedding => {
+                        format!("{id}\n{}\n{}", kept.model.source, self.embedder)
+                    }
+                };
                 let detection = Detection {
-                    version: signal::version(&format!("{id}\n{}", kept.model.source)),
+                    version: signal::version(&text),
                     title: kept.definition.title.clone(),
                     level: level(&kept.definition.severity),
                     techniques: kept.definition.techniques.clone(),
@@ -238,6 +248,7 @@ impl Models {
             "title": one.detection.title,
             "description": of.description,
             "kind": of.kind.as_str(),
+            "against": example_against(one),
             "version": one.detection.version,
             "level": one.detection.level.as_str(),
             "techniques": one.detection.techniques,
@@ -400,12 +411,25 @@ impl Models {
     }
 }
 
+/// What a model that weighs texts weighs them against.
+fn example_against(one: &One) -> Option<&'static str> {
+    match one.definition.kind {
+        Kind::Sequence => None,
+        Kind::Embedding if !one.definition.like.is_empty() => Some("like"),
+        Kind::Embedding => Some(one.definition.against.as_str()),
+    }
+}
+
 /// What a model says of an entity, as what a signal says.
 pub fn event(one: &One, judged: &Judged, found: &Found, now: i64) -> Value {
     json!({
         "about": found.entity,
         "asked_at": rfc3339(now),
         "model": one.definition.kind.as_str(),
+        // What a text was weighed against, where it is texts that are
+        // weighed: what the entity used before, what anybody did, or what
+        // the model is to find likenesses of.
+        "against": example_against(one),
         "over": one.definition.over.to_string(),
         // The mean surprise of its worst run, in bits a thing done, the
         // line it is beyond, and how much of what was usual was under it.
@@ -426,6 +450,7 @@ pub fn event(one: &One, judged: &Judged, found: &Found, now: i64) -> Value {
             "alone": did.alone,
             "followed_this": did.seen,
             "of": did.of,
+            "nearest": did.nearest,
         })).collect::<Vec<_>>(),
     })
 }
@@ -531,10 +556,30 @@ impl Core {
             }
             reader.read(&events, &mut calls);
         }
+        let sequences = tokio::task::spawn_blocking(move || reader.sequences(calls))
+            .await
+            .context("putting what a model read in order")?;
+        let vectors = match of.kind {
+            Kind::Sequence => None,
+            Kind::Embedding => {
+                if sequences.symbols.len() > crate::embedder::MOST_TEXTS {
+                    bail!(
+                        "{} is {} different texts in {} over {}, and {} is the most a model \
+                         weighs: it is for what a source has thousands of, and says nothing \
+                         of a column that is different in every event",
+                        of.value.as_deref().unwrap_or_default(),
+                        sequences.symbols.len(),
+                        of.reads,
+                        of.over,
+                        crate::embedder::MOST_TEXTS,
+                    );
+                }
+                self.embedder.vectors(of, &sequences).await?
+            }
+        };
         let one = one.clone();
         tokio::task::spawn_blocking(move || {
-            let sequences = reader.sequences(calls);
-            judge(&one.definition, &sequences, asked, &apart)
+            helios_model::ask(&one.definition, &sequences, vectors.as_ref(), asked, &apart)
         })
         .await
         .context("asking a model")
@@ -573,6 +618,11 @@ impl Core {
             "model": one.detection.id,
             "version": one.detection.version,
             "kind": one.definition.kind.as_str(),
+            "against": example_against(one),
+            "embedder": match one.definition.kind {
+                Kind::Sequence => None,
+                Kind::Embedding => Some(self.embedder.name()),
+            },
             "from": rfc3339(since - one.definition.over.0),
             "fitted_until": rfc3339(judged.fitted_until),
             "since": rfc3339(since),

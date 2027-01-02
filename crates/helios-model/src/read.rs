@@ -6,7 +6,7 @@ use arrow::array::RecordBatch;
 use helios_derive::read;
 use helios_detect::{Dataset, Matcher, Place};
 
-use crate::define::{Definition, Part};
+use crate::define::{Definition, Kind, Part};
 
 /// The column every event's time is in.
 pub const TIME: &str = "time";
@@ -14,6 +14,9 @@ pub const TIME: &str = "time";
 pub const NOTHING: &str = "-";
 /// What `since_last` is for the first thing of an entity that was read.
 pub const FIRST: &str = "first";
+/// The most of a text an embedding model weighs, in characters: what is
+/// past that is left off.
+pub const MOST_OF_A_TEXT: usize = 512;
 
 /// Texts, each kept once and known by a number.
 #[derive(Debug, Default, Clone)]
@@ -44,6 +47,11 @@ impl Names {
     pub fn is_empty(&self) -> bool {
         self.names.is_empty()
     }
+
+    /// Every one of them, each where its number says.
+    pub fn all(&self) -> &[String] {
+        &self.names
+    }
 }
 
 enum Read {
@@ -59,6 +67,9 @@ pub struct Reader {
     entity: Vec<String>,
     kind: String,
     parts: Vec<Read>,
+    /// Where the text an embedding model weighs is. With it, an event is
+    /// what that text is, and one without it is not read.
+    value: Option<Vec<String>>,
     since_last: Option<Vec<i64>>,
     columns: BTreeSet<String>,
 }
@@ -106,6 +117,15 @@ impl Reader {
         let mut needed: BTreeSet<String> = [TIME.to_string(), entity[0].clone()].into();
         let mut parts = Vec::new();
         let mut since_last = None;
+        let value = match (definition.kind, &definition.value) {
+            (Kind::Embedding, Some(column)) => {
+                let place =
+                    read::place(columns, column).map_err(|why| format!("its value: {why}"))?;
+                needed.insert(place[0].clone());
+                Some(place)
+            }
+            _ => None,
+        };
         for part in &definition.symbol {
             parts.push(match part {
                 Part::Column(column) => {
@@ -159,6 +179,7 @@ impl Reader {
             entity,
             kind: definition.entity.kind.clone(),
             parts,
+            value,
             since_last,
             columns: needed,
         })
@@ -181,6 +202,24 @@ impl Reader {
         }
         let entities = read::texts(batch, &self.entity, &rows);
         let times = read::instants(batch, &[TIME.to_string()], &rows);
+        if let Some(place) = &self.value {
+            let values = read::texts(batch, place, &rows);
+            for ((entity, time), value) in entities.iter().zip(&times).zip(&values) {
+                let (Some(entity), Some(time), Some(value)) = (entity, time, value) else {
+                    continue;
+                };
+                let value = value.trim();
+                if value.is_empty() {
+                    continue;
+                }
+                let end = value
+                    .char_indices()
+                    .nth(MOST_OF_A_TEXT)
+                    .map_or(value.len(), |(at, _)| at);
+                into.push(&format!("{}:{entity}", self.kind), *time, &value[..end]);
+            }
+            return;
+        }
         let parts: Vec<Vec<String>> = self
             .parts
             .iter()
