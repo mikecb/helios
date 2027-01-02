@@ -128,6 +128,12 @@ impl Derivations {
     /// tables there are, makes or widens its table, and carries on from
     /// what the same derivation held before. Only for when no table has
     /// rows waiting to be written.
+    ///
+    /// Which of them cannot run is not said here, but by
+    /// `say_which_cannot_run`, once the tables are those Helios will run
+    /// with: at a start whose log holds records, the derivations are
+    /// taken up for the replay before the packs' new tables can be made,
+    /// and again after.
     pub async fn take_up(
         &self,
         store: &Store,
@@ -209,18 +215,6 @@ impl Derivations {
                 }),
             }
         }
-        for refused in &refused {
-            tracing::error!(
-                derivation = refused.name,
-                "a derivation cannot run: {}",
-                refused.why
-            );
-        }
-        for derivation in &running {
-            for warning in &derivation.warnings {
-                tracing::warn!(derivation = derivation.name, "{warning}");
-            }
-        }
 
         let mut engine = Engine::new(running);
         let (share, leads) = *self.sharing.lock().unwrap();
@@ -236,6 +230,24 @@ impl Derivations {
         inner.refused = refused;
         inner.kept = kept.to_vec();
         Ok(())
+    }
+
+    /// Says in the log which derivations cannot run, and why, and what
+    /// those that run warn of: as they were last taken up.
+    pub fn say_which_cannot_run(&self) {
+        let inner = self.inner.lock().unwrap();
+        for refused in &inner.refused {
+            tracing::error!(
+                derivation = refused.name,
+                "a derivation cannot run: {}",
+                refused.why
+            );
+        }
+        for running in inner.engine.running() {
+            for warning in &running.derivation.warnings {
+                tracing::warn!(derivation = running.derivation.name, "{warning}");
+            }
+        }
     }
 
     /// Whether anything is running.
