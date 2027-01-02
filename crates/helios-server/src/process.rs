@@ -166,6 +166,10 @@ pub struct Core {
     pub follow_slack: i64,
     /// Whether other nodes write the store, as last looked.
     pub others: std::sync::atomic::AtomicBool,
+    /// A time everything this node received by has been taken: made
+    /// events of, and looked through. The search backwards for an
+    /// indicator waits for it to pass when the indicator took effect.
+    pub taken_through: std::sync::atomic::AtomicI64,
 }
 
 impl Core {
@@ -248,6 +252,12 @@ impl Core {
                 biased;
                 segment = segments.recv() => segment,
                 _ = idle.tick() => {
+                    // Nothing waits, and a record received is in a
+                    // segment within the log writer's linger of that.
+                    self.taken_through.fetch_max(
+                        now_micros() - IDLE_SLACK.as_micros() as i64,
+                        Ordering::Relaxed,
+                    );
                     self.close_windows().await;
                     continue;
                 }
@@ -256,6 +266,7 @@ impl Core {
                 return;
             };
             let seq = segment.seq;
+            let oldest = segment.records.iter().map(|r| r.received_at).min();
             let held = self.gate.lock().await;
             if let Err(e) = self.append(segment, None).await {
                 // Going on would let a later commit cover this segment and
@@ -265,6 +276,13 @@ impl Core {
             }
             *self.routed.lock().unwrap() = Some(seq);
             drop(held);
+            // Segments are taken in the order they were written, so what
+            // was received a while before this one's oldest is in it or
+            // in one before.
+            if let Some(oldest) = oldest {
+                self.taken_through
+                    .fetch_max(oldest - IDLE_SLACK.as_micros() as i64, Ordering::Relaxed);
+            }
             let buffered = self.store.buffered().bytes;
             if buffered >= self.flush_bytes.saturating_mul(2) {
                 let _ = self.flush().await;
@@ -372,7 +390,7 @@ impl Core {
     }
 
     /// How far the derivations' clock is held back just now.
-    fn slack(&self) -> i64 {
+    pub(crate) fn slack(&self) -> i64 {
         if self.others.load(Ordering::Relaxed) {
             self.follow_slack
         } else {
@@ -1183,7 +1201,7 @@ impl Core {
     /// stops nothing: the events the lines are of are kept all the same.
     /// Hands signals that have been kept to the alerts: after the graph
     /// has the edges kept with them, which is what joins alerts.
-    async fn alert(&self, signals: &[RecordBatch]) {
+    pub(crate) async fn alert(&self, signals: &[RecordBatch]) {
         if signals.is_empty() {
             return;
         }

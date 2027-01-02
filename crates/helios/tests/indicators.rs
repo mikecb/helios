@@ -223,7 +223,26 @@ async fn an_event_that_names_what_an_indicator_marks_is_told_of_as_it_arrives() 
     assert_eq!(joined[0]["who"], "root");
     assert_eq!(joined[0]["source"], "another");
     assert_eq!(joined[0]["after"], true);
-    assert_eq!(rows(&server, NAMED).await.len(), 1);
+    // And Helios goes back for it itself: the event that was here before
+    // it knew makes a signal that says it was found later.
+    wait_rows(&server, "signals WHERE kind = 'indicator'", 2).await;
+    let named = rows(&server, NAMED).await;
+    let event: Value = serde_json::from_str(named[1]["event"].as_str().unwrap()).unwrap();
+    assert_eq!(event["src_endpoint"]["ip"], "192.0.2.5");
+    let marks = event["helios"]["indicators"].as_array().unwrap();
+    assert_eq!(marks.len(), 1, "{event:#}");
+    assert_eq!(marks[0]["source"], "another");
+    assert_eq!(marks[0]["found"], "later");
+    let first: Value = serde_json::from_str(named[0]["event"].as_str().unwrap()).unwrap();
+    assert!(first["helios"]["indicators"][0].get("found").is_none());
+    // Told of it again, nothing is found again.
+    let (ok, out, _) = helios(
+        &server,
+        &["add", late.to_str().unwrap(), "--source", "another"],
+    )
+    .await;
+    assert!(ok);
+    assert!(out.contains("0 new, 0 changed, 1 as they were"), "{out}");
 
     // What marks a value, and what is held.
     let (ok, out, _) = helios(&server, &["check", "203.0.113.77"]).await;
@@ -258,7 +277,7 @@ async fn an_event_that_names_what_an_indicator_marks_is_told_of_as_it_arrives() 
     assert!(err.contains("no indicator that is still held"), "{err}");
     send(&server, &[failed("root", "203.0.113.10")]).await;
     wait_rows(&server, "sshd", 5).await;
-    assert_eq!(rows(&server, NAMED).await.len(), 1);
+    assert_eq!(rows(&server, NAMED).await.len(), 2);
 
     let stats: Value = reqwest::get(format!("http://{}/v1/stats", server.http))
         .await
@@ -269,6 +288,8 @@ async fn an_event_that_names_what_an_indicator_marks_is_told_of_as_it_arrives() 
     assert_eq!(stats["indicators"]["indicators"], 4, "{stats:#}");
     assert_eq!(stats["indicators"]["held_now"], 2, "{stats:#}");
     assert_eq!(stats["indicators"]["signals"], 1, "{stats:#}");
+    assert_eq!(stats["indicators"]["found_later"], 1, "{stats:#}");
+    assert_eq!(stats["indicators"]["to_search_for"], 0, "{stats:#}");
     server.shutdown().await.unwrap();
 
     // They are kept across a stop, and looked for again after it.
@@ -280,7 +301,151 @@ async fn an_event_that_names_what_an_indicator_marks_is_told_of_as_it_arrives() 
     send(&server, &[failed("jo", "192.0.2.5")]).await;
     wait_rows(&server, "sshd", 6).await;
     let named = rows(&server, NAMED).await;
-    assert_eq!(named.len(), 2, "{named:#?}");
-    assert_eq!(named[1]["severity"], "Medium");
+    assert_eq!(named.len(), 3, "{named:#?}");
+    assert_eq!(named[2]["severity"], "Medium");
+    server.shutdown().await.unwrap();
+}
+
+/// How many signals name an address, and how many of them were found
+/// later.
+async fn named(server: &Running, address: &str) -> (usize, usize) {
+    let found = rows(
+        server,
+        &format!(
+            "SELECT json_get(event, 'helios.indicators') AS named FROM signals \
+             WHERE kind = 'indicator' AND json_get(event, 'src_endpoint.ip') = '{address}'"
+        ),
+    )
+    .await;
+    let later = found
+        .iter()
+        .filter(|row| {
+            row["named"]
+                .as_str()
+                .is_some_and(|named| named.contains("\"found\":\"later\""))
+        })
+        .count();
+    (found.len(), later)
+}
+
+async fn learn(server: &Running, lines: &str) -> Value {
+    let response = reqwest::Client::new()
+        .post(format!(
+            "http://{}/v1/indicators?source=a-feed",
+            server.http
+        ))
+        .body(lines.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    response.json().await.unwrap()
+}
+
+async fn searched(server: &Running) {
+    for _ in 0..1500 {
+        let stats: Value = reqwest::get(format!("http://{}/v1/stats", server.http))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if stats["indicators"]["to_search_for"] == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("what is stored was not searched");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_stored_before_an_indicator_was_learned_of_is_searched_for_it_once() {
+    let data = tempfile::tempdir().unwrap();
+    let server = start(config(data.path())).await.unwrap();
+
+    // Events while indicators are being learned of: every one of them is
+    // named once, as it arrived or found later, whichever side of the
+    // moment it fell on.
+    let sender = {
+        let http = server.http;
+        tokio::spawn(async move {
+            for n in 0..120 {
+                let line = failed("root", &format!("203.0.113.{}", n % 4));
+                let response = reqwest::Client::new()
+                    .post(format!("http://{http}/v1/ingest/sshd?format=text"))
+                    .body(format!("{line}\n"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 200);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let learned = learn(&server, "203.0.113.0\n203.0.113.1\n").await;
+    assert_eq!(learned["new"], 2, "{learned}");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let learned = learn(&server, "203.0.113.2\n").await;
+    assert_eq!(learned["new"], 1, "{learned}");
+    sender.await.unwrap();
+    wait_rows(&server, "sshd", 120).await;
+    searched(&server).await;
+    wait_rows(&server, "signals WHERE kind = 'indicator'", 90).await;
+    for address in ["203.0.113.0", "203.0.113.1", "203.0.113.2"] {
+        let (all, later) = named(&server, address).await;
+        assert_eq!(all, 30, "{address}");
+        // Some were here first, and some came after.
+        assert!(later > 0 && later < 30, "{address}: {later}");
+    }
+    assert_eq!(named(&server, "203.0.113.3").await, (0, 0));
+
+    // An indicator that says since when: what is older is not named, and
+    // one that does not say is taken to go back as far as Helios looks.
+    let hour_ago = (chrono::Utc::now() - chrono::Duration::hours(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let soon = (chrono::Utc::now() + chrono::Duration::hours(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let learned = learn(
+        &server,
+        &format!("{{\"value\": \"203.0.113.3\", \"from\": \"{soon}\"}}\n"),
+    )
+    .await;
+    assert_eq!(learned["new"], 1, "{learned}");
+    searched(&server).await;
+    assert_eq!(named(&server, "203.0.113.3").await, (0, 0));
+    // Made to cover more: the search is for what it did not cover before.
+    let learned = learn(
+        &server,
+        &format!("{{\"value\": \"203.0.113.3\", \"from\": \"{hour_ago}\"}}\n"),
+    )
+    .await;
+    assert_eq!(
+        (&learned["new"], &learned["changed"]),
+        (&0.into(), &1.into())
+    );
+    searched(&server).await;
+    wait_rows(&server, "signals WHERE kind = 'indicator'", 120).await;
+    assert_eq!(named(&server, "203.0.113.3").await, (30, 30));
+
+    // Stopped with one still to search for, it is searched for after.
+    send(&server, &[failed("jo", "198.51.100.9")]).await;
+    wait_rows(&server, "sshd", 121).await;
+    learn(&server, "198.51.100.9\n").await;
+    server.shutdown().await.unwrap();
+    let server = start(config(data.path())).await.unwrap();
+    searched(&server).await;
+    wait_rows(&server, "signals WHERE kind = 'indicator'", 121).await;
+    assert_eq!(named(&server, "198.51.100.9").await, (1, 1));
+    // And only once.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(rows(&server, NAMED).await.len(), 121);
+    let stats: Value = reqwest::get(format!("http://{}/v1/stats", server.http))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(stats["indicators"]["found_later"], 1, "{stats:#}");
     server.shutdown().await.unwrap();
 }

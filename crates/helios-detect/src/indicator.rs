@@ -100,12 +100,70 @@ pub struct Indicator {
     pub learned_at: i64,
     pub level: Level,
     pub note: String,
+    /// Events received after this are looked through for it as they
+    /// arrive, and those received at or before it are the search
+    /// backwards' to find (DESIGN 9.4): every event is one or the other,
+    /// whenever it is come to. Nothing, for one learned of before there
+    /// was such a search: it is looked for in everything as it arrives,
+    /// and in nothing that was here before it.
+    pub arrives_after: Option<i64>,
+    /// What its source held before it was last made to cover more. An
+    /// event received at or before `arrives_after` is judged by this as
+    /// it arrives, the rest being the search's.
+    pub before: Option<(i64, Option<i64>)>,
 }
 
 impl Indicator {
     /// Whether its source held it bad at a time.
     pub fn held_at(&self, time: i64) -> bool {
         self.since <= time && self.until.is_none_or(|until| time < until)
+    }
+
+    fn held_before(&self, time: i64) -> bool {
+        self.before
+            .is_some_and(|(since, until)| since <= time && until.is_none_or(|until| time < until))
+    }
+
+    /// Whether an event of a time, received when it was, names it as it
+    /// arrives.
+    pub fn names_on_arrival(&self, time: i64, received: Option<i64>) -> bool {
+        match (self.arrives_after, received) {
+            (Some(after), Some(received)) if received <= after => self.held_before(time),
+            _ => self.held_at(time),
+        }
+    }
+
+    /// Whether such an event is the search backwards' to find: one that
+    /// was here, or on its way, when Helios learned of this, and that
+    /// nothing said named it when it arrived.
+    pub fn names_looking_back(&self, time: i64, received: Option<i64>) -> bool {
+        let (Some(after), Some(received)) = (self.arrives_after, received) else {
+            return false;
+        };
+        received <= after && self.held_at(time) && !self.held_before(time)
+    }
+
+    /// Whether it holds bad any time that `was` did not.
+    pub fn covers_more_than(&self, was: &Indicator) -> bool {
+        let later = match (self.until, was.until) {
+            (None, Some(_)) => true,
+            (Some(now), Some(was)) => now > was,
+            (_, None) => false,
+        };
+        self.since < was.since || later
+    }
+
+    /// The same as another in everything its source says of it.
+    pub fn says_what(&self, other: &Indicator) -> bool {
+        (self.kind, &self.value, &self.source, self.since, self.until)
+            == (
+                other.kind,
+                &other.value,
+                &other.source,
+                other.since,
+                other.until,
+            )
+            && (self.level, &self.note) == (other.level, &other.note)
     }
 
     pub fn as_json(&self) -> Value {
@@ -330,6 +388,8 @@ fn one(line: Line, defaults: &Defaults) -> Result<Indicator, String> {
         learned_at: defaults.now,
         level,
         note,
+        arrives_after: None,
+        before: None,
     })
 }
 
@@ -643,10 +703,71 @@ impl Indicators {
         places: &[Place],
         detected_at: i64,
     ) -> Result<Option<Vec<ArrayRef>>, String> {
-        if self.is_empty() || places.is_empty() || events.num_rows() == 0 {
-            return Ok(None);
+        self.signals_as(events, dataset, places, detected_at, false)
+    }
+
+    /// Says when some of them take effect on what arrives: those that a
+    /// time stood for until it was known.
+    pub fn take_effect(&mut self, stood_for: i64, after: i64) {
+        for one in &mut self.all {
+            if one.arrives_after == Some(stood_for) {
+                one.arrives_after = Some(after);
+            }
         }
+    }
+
+    /// The same of events that were stored before these indicators were
+    /// learned of: a row for each event that is the search backwards' to
+    /// find ([`Indicator::names_looking_back`]). What it named says on
+    /// the signal that it was found later.
+    pub fn found_later(
+        &self,
+        events: &RecordBatch,
+        dataset: &str,
+        places: &[Place],
+        detected_at: i64,
+    ) -> Result<Option<Vec<ArrayRef>>, String> {
+        self.signals_as(events, dataset, places, detected_at, true)
+    }
+
+    /// When each event of some that were stored before these indicators
+    /// were learned of happened, for those that are the search
+    /// backwards' to find. `events` need hold no more than their time,
+    /// `metadata` and the columns of `places`.
+    pub fn times_found_later(
+        &self,
+        events: &RecordBatch,
+        places: &[Place],
+    ) -> Result<Vec<i64>, String> {
+        if self.is_empty() || places.is_empty() || events.num_rows() == 0 {
+            return Ok(Vec::new());
+        }
+        let (times, named) = self.named(events, places, true)?;
+        let mut rows: Vec<u32> = named.keys().copied().collect();
+        rows.sort_unstable();
+        Ok(rows
+            .into_iter()
+            .map(|row| times.value(row as usize))
+            .collect())
+    }
+
+    /// What each event of a batch names, by its row, and the events'
+    /// times.
+    #[allow(clippy::type_complexity)]
+    fn named(
+        &self,
+        events: &RecordBatch,
+        places: &[Place],
+        later: bool,
+    ) -> Result<(TimestampMicrosecondArray, HashMap<u32, Vec<Named>>), String> {
         let said = |e: arrow::error::ArrowError| e.to_string();
+        let received = received(events);
+        let received = |row: usize| {
+            received
+                .as_ref()
+                .filter(|times| times.is_valid(row))
+                .map(|times| times.value(row))
+        };
         let times = events
             .column_by_name("time")
             .ok_or("events have no time column")?;
@@ -654,7 +775,8 @@ impl Indicators {
         let times = times
             .as_any()
             .downcast_ref::<TimestampMicrosecondArray>()
-            .ok_or("the time of an event is not a time")?;
+            .ok_or("the time of an event is not a time")?
+            .clone();
 
         let mut named: HashMap<u32, Vec<Named>> = HashMap::new();
         for (place_at, place) in places.iter().enumerate() {
@@ -675,7 +797,12 @@ impl Indicators {
                 let time = times.value(row as usize);
                 let value = values.value(at);
                 for indicator in self.of(place.kind, value) {
-                    if !self.all[indicator as usize].held_at(time) {
+                    let one = &self.all[indicator as usize];
+                    let names = match later {
+                        false => one.names_on_arrival(time, received(row as usize)),
+                        true => one.names_looking_back(time, received(row as usize)),
+                    };
+                    if !names {
                         continue;
                     }
                     let of_row = named.entry(row).or_default();
@@ -690,6 +817,22 @@ impl Indicators {
                 }
             }
         }
+        Ok((times, named))
+    }
+
+    fn signals_as(
+        &self,
+        events: &RecordBatch,
+        dataset: &str,
+        places: &[Place],
+        detected_at: i64,
+        later: bool,
+    ) -> Result<Option<Vec<ArrayRef>>, String> {
+        if self.is_empty() || places.is_empty() || events.num_rows() == 0 {
+            return Ok(None);
+        }
+        let said = |e: arrow::error::ArrowError| e.to_string();
+        let (times, named) = self.named(events, places, later)?;
         if named.is_empty() {
             return Ok(None);
         }
@@ -733,6 +876,9 @@ impl Indicators {
                     let mut said = self.all[one.indicator as usize].as_json();
                     said["seen_in"] = Value::String(places[one.place as usize].name());
                     said["seen_as"] = Value::String(one.seen.clone());
+                    if later {
+                        said["found"] = Value::String("later".to_string());
+                    }
                     said
                 })
                 .collect();
@@ -771,6 +917,18 @@ impl Indicators {
     }
 }
 
+/// When each event was received, which Helios writes on every one.
+fn received(events: &RecordBatch) -> Option<TimestampMicrosecondArray> {
+    let metadata = events.column_by_name("metadata")?;
+    let metadata = metadata.as_any().downcast_ref::<StructArray>()?;
+    let times = metadata.column_by_name("logged_time")?;
+    let times = cast(times, &DataType::Timestamp(TimeUnit::Microsecond, None)).ok()?;
+    times
+        .as_any()
+        .downcast_ref::<TimestampMicrosecondArray>()
+        .cloned()
+}
+
 /// The name of Helios's own object on an event, which is where what an
 /// event named is written on the copy of it a signal carries.
 const EXTENSION: &str = "helios";
@@ -802,6 +960,8 @@ mod tests {
             learned_at: 0,
             level: Level::Medium,
             note: String::new(),
+            arrives_after: None,
+            before: None,
         }
     }
 
@@ -1078,5 +1238,115 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn an_event_is_named_as_it_arrives_or_by_the_search_backwards_and_never_both() {
+        // Every time an event could be of and be received at, against an
+        // indicator new, one made wider, and one from before any search.
+        let mut new = indicator(Kind::Address, "203.0.113.9");
+        new.arrives_after = Some(10);
+        let mut wider = new.clone();
+        wider.before = Some((4, Some(6)));
+        let old = indicator(Kind::Address, "203.0.113.9");
+        for one in [&new, &wider, &old] {
+            for time in 0..12 {
+                for received in 0..20 {
+                    let arriving = one.names_on_arrival(time, Some(received));
+                    let back = one.names_looking_back(time, Some(received));
+                    assert!(!(arriving && back), "{time} {received}");
+                    // Held at the event's time, it is named one way or
+                    // the other; not held, neither.
+                    match one.arrives_after {
+                        Some(_) => assert_eq!(arriving || back, one.held_at(time)),
+                        None => assert_eq!((arriving, back), (one.held_at(time), false)),
+                    }
+                }
+            }
+        }
+        // Received before it was learned of: the search's. After: as it
+        // arrives. What the wider one held before was named on arrival
+        // all along, and is not found again.
+        assert!(new.names_looking_back(5, Some(10)) && !new.names_on_arrival(5, Some(10)));
+        assert!(new.names_on_arrival(5, Some(11)) && !new.names_looking_back(5, Some(11)));
+        assert!(wider.names_on_arrival(5, Some(3)) && !wider.names_looking_back(5, Some(3)));
+        assert!(wider.names_looking_back(7, Some(3)) && !wider.names_on_arrival(7, Some(3)));
+        // An event that does not say when it was received is looked at as
+        // it arrives, and is never the search's.
+        assert!(new.names_on_arrival(5, None) && !new.names_looking_back(5, None));
+
+        let mut ended = indicator(Kind::Address, "203.0.113.9");
+        ended.until = Some(8);
+        let mut sooner = ended.clone();
+        sooner.since = -1;
+        assert!(old.covers_more_than(&ended) && !ended.covers_more_than(&old));
+        assert!(sooner.covers_more_than(&ended) && !ended.covers_more_than(&ended));
+        let mut louder = old.clone();
+        louder.level = Level::High;
+        assert!(old.says_what(&new) && !old.says_what(&louder));
+
+        // And in a batch: the three events were received a day, three
+        // days and five days in. Two indicators were learned of on the
+        // second day, and the third is from before any search.
+        let (batch, places) = events();
+        let mut fields: Vec<Arc<Field>> = batch.schema().fields().iter().cloned().collect();
+        let logged = Fields::from(vec![Field::new(
+            "logged_time",
+            DataType::Timestamp(TimeUnit::Microsecond, None),
+            true,
+        )]);
+        fields.push(Arc::new(Field::new(
+            "metadata",
+            DataType::Struct(logged.clone()),
+            true,
+        )));
+        let mut columns = batch.columns().to_vec();
+        columns.push(Arc::new(StructArray::new(
+            logged,
+            vec![Arc::new(TimestampMicrosecondArray::from(vec![
+                DAY,
+                3 * DAY,
+                5 * DAY,
+            ]))],
+            None,
+        )));
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+        let mut network = indicator(Kind::Address, "203.0.113.0/24");
+        network.arrives_after = Some(2 * DAY);
+        let mut domain = indicator(Kind::Domain, "evil.example");
+        domain.arrives_after = Some(2 * DAY);
+        let all = Indicators::new(vec![
+            network,
+            domain,
+            indicator(Kind::Hash, "d41d8cd98f00b204e9800998ecf8427e"),
+        ]);
+        let fields = signal::fields();
+        let named = |made: Vec<ArrayRef>| -> Vec<Value> {
+            let column = made[fields.find("event").unwrap().0].clone();
+            let column = column.as_any().downcast_ref::<StringArray>().unwrap();
+            column
+                .iter()
+                .map(|event| serde_json::from_str::<Value>(event.unwrap()).unwrap())
+                .map(|event| event["helios"]["indicators"][0].clone())
+                .collect()
+        };
+        let arriving = named(
+            all.signals(&batch, "things", &places, 6 * DAY)
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(arriving.len(), 2);
+        assert_eq!(arriving[0]["value"], "evil.example");
+        assert_eq!(arriving[1]["kind"], "hash");
+        assert!(arriving.iter().all(|one| one.get("found").is_none()));
+        let back = named(
+            all.found_later(&batch, "things", &places, 6 * DAY)
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0]["value"], "203.0.113.0/24");
+        assert_eq!(back[0]["found"], "later");
+        assert_eq!(all.times_found_later(&batch, &places).unwrap(), [2 * DAY]);
     }
 }

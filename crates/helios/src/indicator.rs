@@ -144,6 +144,13 @@ pub async fn run(args: IndicatorArgs) -> Result<()> {
                 "read {}: {} new, {} changed, {} as they were; {} held",
                 taken["read"], taken["new"], taken["changed"], taken["same"], taken["held"]
             );
+            let to_search_for = taken["to_search_for"].as_u64().unwrap_or(0);
+            if to_search_for > 0 {
+                println!(
+                    "what is stored is being searched for {to_search_for} of them: \
+                     what it finds are signals that say they were found later"
+                );
+            }
             let not_read = taken["not_read"].as_u64().unwrap_or(0);
             if not_read > 0 {
                 println!("{not_read} lines could not be read:");
