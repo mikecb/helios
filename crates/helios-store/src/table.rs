@@ -26,7 +26,7 @@ use iceberg::writer::file_writer::location_generator::{
 };
 use iceberg::writer::file_writer::rolling_writer::RollingFileWriterBuilder;
 use iceberg::writer::partitioning::PartitioningWriter;
-use iceberg::writer::partitioning::fanout_writer::FanoutWriter;
+use iceberg::writer::partitioning::clustered_writer::ClusteredWriter;
 use iceberg::{Catalog, CatalogBuilder, NamespaceIdent, TableCreation, TableIdent};
 use iceberg_catalog_sql::{
     SQL_CATALOG_PROP_BIND_STYLE, SQL_CATALOG_PROP_URI, SQL_CATALOG_PROP_WAREHOUSE, SqlBindStyle,
@@ -479,6 +479,11 @@ pub fn writer_properties(table: &Table) -> WriterProperties {
 /// Writes batches as Parquet data files, one or more for each hour of event
 /// time they hold. Nothing is visible to readers until [`commit`].
 ///
+/// One hour's file is open at a time, whatever order the rows come in. A
+/// writer holds buffers and filters for every column, and rows that arrive
+/// late may be of any hour: a month of them told at once is seven hundred
+/// hours, and as many writers open together was more memory than there is.
+///
 /// `schema` is the table's columns as the batches have them. That is the
 /// table's own unless another node has added columns since this one looked,
 /// and then it is what the table had: the numbers of its columns are the
@@ -499,14 +504,28 @@ pub async fn write_files(
             DataFileFormat::Parquet,
         ),
     );
-    let mut writer = FanoutWriter::new(DataFileWriterBuilder::new(rolling));
+    let mut writer = ClusteredWriter::new(DataFileWriterBuilder::new(rolling));
     let splitter = RecordBatchPartitionSplitter::try_new_with_computed_values(
         schema,
         metadata.default_partition_spec().clone(),
     )?;
+    // Each hour's rows together, the hours in the order they first appear
+    // and the rows of each in the order they came.
+    let mut hours = Vec::new();
+    let mut place: HashMap<iceberg::spec::Struct, usize> = HashMap::new();
     for batch in &batches {
         for (key, part) in splitter.split(batch)? {
-            writer.write(key, part).await?;
+            let at = *place.entry(key.data().clone()).or_insert_with(|| {
+                hours.push((key.clone(), Vec::new()));
+                hours.len() - 1
+            });
+            hours[at].1.push(part);
+        }
+    }
+    drop(batches);
+    for (key, parts) in hours {
+        for part in parts {
+            writer.write(key.clone(), part).await?;
         }
     }
     Ok(writer.close().await?)

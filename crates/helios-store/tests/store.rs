@@ -289,6 +289,44 @@ async fn one_file_per_hour_of_event_time_sorted_within() {
 }
 
 #[tokio::test]
+async fn rows_of_many_hours_told_at_once_are_a_file_for_each_hour() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path()).await.unwrap();
+    // Two datasets, each with a row in each of two hundred hours, told
+    // newest first: sorted by dataset and then time, every hour comes
+    // round twice.
+    let mut records = Vec::new();
+    for back in 0..200 {
+        for dataset in ["a", "b"] {
+            let at = NOON - back * HOUR + 7_000_000;
+            records.push(json(
+                dataset,
+                NOON + HOUR,
+                &format!(r#"{{"ts":{}}}"#, at / 1_000_000),
+            ));
+        }
+    }
+    append(&store, &records, Some(1));
+    let flushed: Flushed = store.flush().await.unwrap().unwrap();
+    assert_eq!(flushed.files, 200);
+    assert_eq!(flushed.rows, 400);
+
+    let all = committed(&store).await;
+    let mut seen: Vec<(i64, String)> = times(&all, "time")
+        .into_iter()
+        .zip(strings(&all, "dataset").into_iter().map(Option::unwrap))
+        .collect();
+    seen.sort();
+    let mut told: Vec<(i64, String)> = (0..200)
+        .flat_map(|back| {
+            ["a", "b"].map(|dataset| (NOON - back * HOUR + 7_000_000, dataset.to_string()))
+        })
+        .collect();
+    told.sort();
+    assert_eq!(seen, told);
+}
+
+#[tokio::test]
 async fn a_time_out_of_range_is_not_used_and_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path()).await.unwrap();
