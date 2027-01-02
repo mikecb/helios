@@ -1428,9 +1428,10 @@ detections named `<pack>/<name>`.
 
 A rule says what is wrong. A model is told what to watch and learns from what
 is stored what is usual, and says something of whoever does otherwise. It is a
-file under `models/`. Helios has two kinds: `sequence`, the order an entity
-does things in, and `embedding`, what a text an entity used is like. This is
-a `sequence`; an `embedding` has a part of its own below.
+file under `models/`. Helios has three kinds: `sequence`, the order an entity
+does things in; `embedding`, what a text an entity used is like; and `link`,
+who an entity has to do with in the graph. This is a `sequence`; the other
+two have parts of their own below.
 
 ```yaml
 title: An account's requests came in an order no account's do
@@ -1463,14 +1464,15 @@ least: 100
 | Key | |
 |---|---|
 | `title`, `description`, `severity`, `techniques` | As a rule's |
-| `kind` | `sequence` or `embedding` |
+| `kind` | `sequence`, `embedding` or `link` |
 | `reads` | The dataset whose events it reads, one of the pack's |
-| `where` | Which of them, written as a Sigma rule's `detection`. Left out, all of them |
-| `entity` | Whose doings are put in order: the `kind` of entity, and the column that names it (`is`). An event with nothing there is left out |
+| `where` | Which of them, written as a Sigma rule's `detection`. Left out, all of them. Not of a `link` |
+| `entity` | Whose doings are put in order: the `kind` of entity, and the column that names it (`is`). An event with nothing there is left out. Not of a `link`, whose entity is the subject of its edges |
 | `symbol` | Of a `sequence`. What one event is called, from these parts in turn. A column's name is its value. A `column` with `under` is a number, called by the first bound it is under (`<256`, `<1024`, `<4000`, `4000+`). `since_last` is how long since the same entity's last event, called the same way (`<1s` … `1d+`, and `first`). A part with nothing in it is `-` |
 | `order` | Of a `sequence`. How many events back what came before is remembered: 1 to 4, 2 unless given |
 | `run` | Of a `sequence`. How many events in a row are judged together: 2 to 50, 5 unless given |
 | `value`, `against`, `like` | Of an `embedding`: see below |
+| `edge`, `outcome` | Of a `link`: see below |
 | `over` | How far back it reads |
 | `every` | How often it is asked, and how long one period of an entity's is. `over` is at least eight of these |
 | `beyond` | How much of what was usual a run must be more surprising than, to be said: above 0.5, 0.999 unless given |
@@ -1566,6 +1568,65 @@ Not for a column that is different in every event. A model of this kind
 weighs at most fifty thousand different texts at an asking, and says so and
 nothing else where there are more.
 
+### A model of the graph's edges
+
+```yaml
+title: An account logged in to a host that none like it use
+kind: link
+severity: medium
+techniques: [T1021.004]
+reads: sshd
+edge: user_to_host
+outcome: succeeded
+over: 30d
+every: 1h
+```
+
+| Key | |
+|---|---|
+| `edge` | The derivation whose edges it reads, by its file's name: one of the pack's, of kind `interaction`, that reads the dataset under `reads` and nothing else |
+| `outcome` | Which of its edges: those that `succeeded`, `failed`, were `denied`, or whose outcome is `unknown`. Left out, all of them |
+
+A model of this kind reads no events. It reads what its derivation has made
+of them: each subject, the objects it did the thing to, and when it first
+did. So it has no `entity` and no `where`. Its entity is the subject of the
+edges, and which events count was the derivation's to say.
+
+Each time it is asked, it goes through the periods in order, and in each one
+looks at every edge that is new to its subject: an object the subject had
+not done this to in anything the model read. It weighs that edge by asking
+who else has it. Those like a subject are those that share its objects, and
+an object shared counts for less the more subjects have it: two accounts on
+the same three hosts of one team are much alike, and two that both pass
+through the gateway everybody uses are hardly alike at all. The chance the
+subject would come to have the new object is the share of that likeness that
+lies with those who already have it. A small part is left for how common the
+object is among everybody, so that nothing is impossible. The surprise of
+the edge is the bits of that chance, and a subject's score for a period is
+the bits of all its new edges of the period added up: one host none like it
+use may be a favour done for another team, and four in an hour are somebody
+going from host to host. The line is drawn as for the other kinds.
+
+Three things are not weighed. An edge that is not new: what a subject does
+every day says nothing here. A subject's first period, when it has no
+objects to be like anybody by. And an object new to everybody: there is
+nobody to be like or unlike in having it, and the first login to a host set
+up yesterday is not news of whoever made it.
+
+**Its baseline** goes by how few have the object at all, and nothing of who
+the subject is. It is surprised by a host only three people use, even when
+they are the subject's own team, and at ease with a host another team all
+use. The pack `sshd` has a case of each way round.
+
+**The edges have to be there.** Edges are made of events as they arrive. A
+model of them can be tried only where its derivation has been running for as
+long as the model reads back; a month of history loaded today makes no
+edges, and such a model says nothing of it. `helios model try` says how many
+stretches of edges it read, and with too few it draws no line.
+
+Whoever asks a model of this kind must be allowed to read its dataset and
+the graph both.
+
 ### A model's cases
 
 What is usual is weeks of events, too many to write down as records. So a case
@@ -1584,9 +1645,13 @@ as, which tests the mapping and the model's reading of it together:
 }
 ```
 
+For a `link` the records are put through the pack's mapping and then the
+derivation, and `did` is the objects of the edges made, each with its kind
+(`host:web-1`), in the order they were first done.
+
 The other gives what is usual and what is then done, in what the model calls
-things (for an `embedding`, the texts themselves), and who the model and its
-baseline are each to say something of:
+things (for an `embedding`, the texts themselves; for a `link`, the
+objects), and who the model and its baseline are each to say something of:
 
 ```json
 {
@@ -1644,6 +1709,12 @@ usual, and whoever joined it later would not be seen.
 - A model that weighs texts is told what a text says, and whoever sends the
   text chooses that. It finds those who did not think to say what the
   account's own programs say, and nobody who did.
+- A model of edges knows one derivation's edges and nothing else: not what
+  kind of thing an object is beyond its name, not who reports to whom, not
+  any other way two accounts are alike. An edge is new to it once in as far
+  back as it reads, so something done every other month is new every time.
+  And it cannot tell why: somebody who logs in once to another team's host
+  to help them is weighed as whoever took an account and did the same.
 
 ## Planted attacks
 

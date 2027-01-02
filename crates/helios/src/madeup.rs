@@ -447,6 +447,212 @@ pub fn account(seed: u64, account: u64, from: i64, until: i64, out: &mut String)
     number - started
 }
 
+/// How many accounts a team has.
+const TEAM: u64 = 10;
+
+/// A made-up month of logins over SSH, for measuring the `sshd` pack's
+/// model of the graph's edges on: who logs in to which hosts.
+///
+/// It is made up, and what it assumes is what the model is good at, so it
+/// is worth saying what that is. Accounts come in teams of ten, and a team
+/// has its own hosts, of which each of its accounts uses a few every
+/// working day. Everybody uses one of two hosts to jump through. One
+/// account in twenty-five looks after the hosts of three other teams too.
+/// What changes is what makes a new edge that is nothing: an account
+/// takes up another of its team's hosts, a team gets a new host and some
+/// of its accounts come to use it, an account starts in the middle of the
+/// month, and now and then somebody logs in once to a host of another
+/// team's, to help.
+pub struct Logins {
+    seed: u64,
+    accounts: u64,
+    from: i64,
+    until: i64,
+}
+
+/// A host a team got after the month began: its number, and from which
+/// day it is there.
+struct Later {
+    host: u64,
+    day: i64,
+}
+
+impl Logins {
+    pub fn new(seed: u64, accounts: u64, from: i64, until: i64) -> Logins {
+        Logins {
+            seed,
+            accounts: accounts.max(2 * TEAM),
+            from,
+            until,
+        }
+    }
+
+    fn teams(&self) -> u64 {
+        self.accounts.div_ceil(TEAM)
+    }
+
+    fn days(&self) -> i64 {
+        (self.until - self.from) / DAY
+    }
+
+    /// How many hosts a team had from the start, and those it got since.
+    fn hosts(&self, team: u64) -> (u64, Vec<Later>) {
+        let mut rng = Rng::of(self.seed ^ 0x7465_616d, team);
+        let had = rng.between(6, 11) as u64;
+        let later = (0..rng.between(0, 3) as u64)
+            .map(|one| Later {
+                host: had + one,
+                day: rng.between(4, self.days().max(5)),
+            })
+            .collect();
+        (had, later)
+    }
+
+    fn host(team: u64, host: u64) -> String {
+        format!("h{team:03}-{host:02}")
+    }
+
+    fn line(out: &mut Vec<(i64, String)>, at: i64, host: &str, account: u64, from: &str) {
+        let r = at as u64 ^ account.wrapping_mul(0x9E37_79B9);
+        out.push((
+            at,
+            format!(
+                "<38>1 {} {host} sshd {} - - Accepted publickey for u{account:04} from {from} \
+                 port {} ssh2",
+                crate::bench::rfc3339(at),
+                1_000 + r % 60_000,
+                1_024 + (r >> 16) % 60_000,
+            ),
+        ));
+    }
+
+    /// The month of one account: each login with when it was.
+    pub fn account(&self, account: u64, out: &mut Vec<(i64, String)>) {
+        let mut rng = Rng::of(self.seed ^ 0x6c6f_6769_6e73, account);
+        let team = account / TEAM;
+        let (had, later) = self.hosts(team);
+        let address = format!(
+            "10.{}.{}.{}",
+            team % 250,
+            account % TEAM,
+            rng.between(2, 250)
+        );
+        // The hosts of its team it uses: three to five of them, by their
+        // numbers.
+        let mut usual: Vec<(u64, u64)> = Vec::new();
+        while usual.len() < rng.between(3, 6) as usize {
+            let host = (team, rng.next() % had);
+            if !usual.contains(&host) {
+                usual.push(host);
+            }
+        }
+        // One in twenty-five looks after three hosts of each of three
+        // other teams as well.
+        if account % 25 == 7 {
+            for _ in 0..3 {
+                let other = (team + 1 + rng.next() % (self.teams() - 1)) % self.teams();
+                let (theirs, _) = self.hosts(other);
+                for _ in 0..3 {
+                    let host = (other, rng.next() % theirs);
+                    if !usual.contains(&host) {
+                        usual.push(host);
+                    }
+                }
+            }
+        }
+        let jump = format!("jump-{}", 1 + rng.next() % 2);
+        // Three in a hundred start in the middle of the month.
+        let starts = match account % 33 == 5 {
+            true => rng.between(8, (self.days() - 3).max(9)),
+            false => 0,
+        };
+        // Which of the hosts its team gets it comes to use, and how many
+        // days after the host is there.
+        let takes_up: Vec<(u64, i64)> = later
+            .iter()
+            .filter_map(|later| {
+                let after = rng.between(0, 7);
+                rng.in_a_thousand(400)
+                    .then_some((later.host, later.day + after))
+            })
+            .collect();
+        for day in starts..self.days() {
+            let morning = self.from + day * DAY;
+            // Little is done at the end of a week.
+            let weekend = (morning / DAY).rem_euclid(7) >= 5;
+            if weekend && !rng.in_a_thousand(150) {
+                continue;
+            }
+            for (host, from_day) in &takes_up {
+                if *from_day == day && !usual.contains(&(team, *host)) {
+                    usual.push((team, *host));
+                }
+            }
+            // Now and then it takes up another of its team's hosts.
+            if rng.in_a_thousand(15) {
+                let host = (team, rng.next() % had);
+                if !usual.contains(&host) {
+                    usual.push(host);
+                }
+            }
+            let mut at = morning + rng.between(8 * HOUR, 11 * HOUR);
+            if rng.in_a_thousand(500) {
+                Self::line(out, at, &jump, account, &address);
+            }
+            for _ in 0..rng.between(1, 5) {
+                at += rng.between(2 * 60 * SECOND, 2 * HOUR);
+                let (of, host) = usual[(rng.next() % usual.len() as u64) as usize];
+                if at < self.until {
+                    Self::line(out, at, &Self::host(of, host), account, &address);
+                }
+            }
+            // And seldom it logs in once to a host of another team's.
+            if rng.in_a_thousand(2) {
+                let other = (team + 1 + rng.next() % (self.teams() - 1)) % self.teams();
+                let (theirs, _) = self.hosts(other);
+                at += rng.between(60 * SECOND, HOUR);
+                if at < self.until {
+                    let host = Self::host(other, rng.next() % theirs);
+                    Self::line(out, at, &host, account, &address);
+                }
+            }
+        }
+    }
+
+    /// What whoever took an account did with it over the day before the
+    /// month ends: got in to a host it uses, and from there to hosts of
+    /// other teams, one after another, from an address of their own. How
+    /// many hosts of other teams that was.
+    pub fn moved(&self, account: u64, out: &mut Vec<(i64, String)>) -> u64 {
+        let mut rng = Rng::of(self.seed ^ 0x006d_6f76_6564, account);
+        let team = account / TEAM;
+        let (had, _) = self.hosts(team);
+        let address = format!("203.0.113.{}", 1 + account % 250);
+        let mut at = self.until - rng.between(3 * HOUR, 20 * HOUR);
+        Self::line(
+            out,
+            at,
+            &Self::host(team, rng.next() % had),
+            account,
+            &address,
+        );
+        let hosts = rng.between(2, 7) as u64;
+        for _ in 0..hosts {
+            at += rng.between(3 * 60 * SECOND, 25 * 60 * SECOND);
+            let other = (team + 1 + rng.next() % (self.teams() - 1)) % self.teams();
+            let (theirs, _) = self.hosts(other);
+            Self::line(
+                out,
+                at,
+                &Self::host(other, rng.next() % theirs),
+                account,
+                &address,
+            );
+        }
+        hosts
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -529,5 +735,54 @@ mod tests {
             );
             assert!(TAKERS.contains(&record["user_agent"].as_str().unwrap()));
         }
+    }
+
+    #[test]
+    fn made_up_logins_are_the_same_each_time_and_keep_to_their_teams() {
+        let until = 1_767_225_600 * SECOND;
+        let from = until - 30 * DAY;
+        let month = Logins::new(1, 60, from, until);
+        let mut lines = Vec::new();
+        for account in 0..60 {
+            month.account(account, &mut lines);
+        }
+        let mut again = Vec::new();
+        for account in 0..60 {
+            Logins::new(1, 60, from, until).account(account, &mut again);
+        }
+        assert_eq!(lines, again);
+        assert!(lines.len() > 2_000, "{}", lines.len());
+        // Who logged in to a host of which team's: the third word of a
+        // line is the host, and the account follows "for".
+        let mut away = 0;
+        for (at, line) in &lines {
+            assert!((from..until).contains(at), "{line}");
+            let words: Vec<&str> = line.split(' ').collect();
+            let host = words[2];
+            let account: u64 = words[words.iter().position(|word| *word == "for").unwrap() + 1]
+                .trim_start_matches('u')
+                .parse()
+                .unwrap();
+            let own = format!("h{:03}-", account / TEAM);
+            let looks_after_others = account % 25 == 7;
+            if !host.starts_with(&own) && !host.starts_with("jump-") && !looks_after_others {
+                away += 1;
+            }
+        }
+        // Seldom: about two in a thousand days of an account's.
+        assert!(away < 12, "{away}");
+
+        // Whoever took one went to hosts that are none of its team's, from
+        // elsewhere, within the last day.
+        let mut moved = Vec::new();
+        let hosts = month.moved(0, &mut moved);
+        assert!((2..=6).contains(&hosts));
+        assert_eq!(moved.len() as u64, hosts + 1);
+        for (at, line) in &moved {
+            assert!((until - DAY..until).contains(at), "{line}");
+            assert!(line.contains(" for u0000 from 203.0.113."), "{line}");
+        }
+        let others = moved.iter().filter(|(_, line)| !line.contains(" h000-"));
+        assert_eq!(others.count() as u64, hosts);
     }
 }

@@ -1511,7 +1511,51 @@ version at 0.14. So a finding carries its score, and what is done with a
 signal of kind `model` should go by that and not by its being there (9.5
 does not yet).
 
-What is not built of this section: graph models, which are next; a sequence
+The third kind is `link`, the table's graph model, and it reads no events.
+It reads the stretches of edges one derivation of its pack makes (7.1), and
+weighs each edge that is new to its subject by how likely that subject was to
+come to have it, going by who else has it. Those like a subject are those
+that share its objects, each shared object counting for less the more
+subjects have it (Adamic and Adar's measure); the chance of a new edge is the
+share of that likeness held by those who already have the object, with a
+small part left for how common the object is among everybody, so that
+nothing is impossible. Its surprise is the bits of that chance, and a
+subject's score for a period is the bits of all its new edges of the period
+added up. Its baseline is how few have the object at all, with nothing of
+who the subject is. The first model of it is of the hosts an account logs in
+to over SSH (`packs/sshd`): an account that comes to a host its own team
+uses is hardly weighed, and one that comes to another team's is.
+
+Two things in it were settled by its first measurement and not before it,
+which is to say on a month its author made up, and they should be read so.
+As first written a period scored its single most surprising edge, and an
+object nobody yet had was the most surprising there could be. On the made-up
+month that named none of twelve accounts that were taken and used to reach
+other teams' hosts: a new host's first login, which happens in any month,
+set the line above all of them. An object new to everybody is now not
+weighed, there being nobody to be like or unlike in having it (the baseline
+still counts it, as the rarest there is). And a period's edges are added up,
+since what marks an account going from host to host is not any one of them.
+With both, it named all twelve, and all twelve again on two other made-up
+months and 120 of 120 on a larger one that it was not changed for (README,
+Measured so far). A real month may well want something else.
+
+The graph a link model reads is only as old as its derivation has run. Edges
+are made of events as they arrive, and an event received after its window
+has closed is late and left out of them (6.6); so a month of history loaded
+today makes no edges, and deriving again compares and writes none (6.6). A link
+model can be tried only where its derivation has been running for as long
+as the model reads back. `helios bench --logins` gets round this for a
+made-up month by putting the lines through the pack's mapping and
+derivations itself, as if each arrived when it happened, and writing the
+edges where a Helios not yet started finds them. There is no such door for
+real history, and the want of one is the want of taking history in as it
+happened, which the graph's patterns (9.2) and profiles (7.2) have as well.
+
+What is not built of this section: a graph model of more than who shares
+what with whom (none that learns a vector for each entity, none that knows
+one kind of edge from another or reads more than one derivation's, none of
+paths); a way to take in history so that edges are made of it; a sequence
 model that is loaded or reached over the network; sequences of anything but
 one entity's events of one dataset (a process tree is not that); embeddings
 of a column that is different in every event, which want a search that does
@@ -2956,7 +3000,13 @@ Licence: MIT, as the siblings.
    account's requests say they were sent by: on a made-up month it names 11
    or 12 of 12 accounts whose keys were taken and some that were not, which
    is hardly fewer than counting first uses would, and scores the two far
-   apart. To come: a model of the graph's edges.*
+   apart. Models of the graph's edges, which weigh an edge new to its subject
+   by how many of those like it have it, and the first, of the hosts an
+   account logs in to (`packs/sshd`): on made-up months it names every
+   account that was taken and used to reach other teams' hosts, and of those
+   that were not between a sixteenth and a quarter as many as there are
+   accounts with any host new to them. Not built: see the end of 9.3; and nothing here has read a real
+   month of anything.*
 
 Steps 1 to 3 need nothing from the siblings and are useful alone.
 

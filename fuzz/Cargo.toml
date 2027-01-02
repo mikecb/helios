@@ -251,3 +251,10 @@ path = "fuzz_targets/model_embedding.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "model_link"
+path = "fuzz_targets/model_link.rs"
+test = false
+doc = false
+bench = false

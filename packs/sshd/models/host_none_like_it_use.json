@@ -1,0 +1,530 @@
+[
+  {
+    "name": "only a login that worked is an edge it reads",
+    "records": [
+      {
+        "record": "<38>Dec 29 00:10:00 web-1 sshd[1000]: Failed password for root from 203.0.113.1 port 5000 ssh2"
+      },
+      {
+        "record": "<38>Dec 29 00:10:40 web-1 sshd[1002]: Accepted password for deploy from 203.0.113.1 port 5002 ssh2"
+      },
+      {
+        "record": "<38>Dec 29 00:11:40 db-1 sshd[1003]: Accepted publickey for deploy from 203.0.113.1 port 5003 ssh2"
+      }
+    ],
+    "reads": [
+      {
+        "entity": "user:deploy",
+        "did": [
+          "host:web-1",
+          "host:db-1"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a host of another team's, which all of that team use: only the model says so",
+    "usual": [
+      {
+        "named": "a",
+        "entities": 8,
+        "did": [
+          "host:a-1",
+          "host:a-2",
+          "host:a-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "b",
+        "entities": 8,
+        "did": [
+          "host:b-1",
+          "host:b-2",
+          "host:b-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "a",
+        "entities": 2,
+        "did": [
+          "host:a-old"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "a",
+        "entities": 4,
+        "for_last": "5d",
+        "did": [
+          "host:a-old"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "c",
+        "entities": 2,
+        "did": [
+          "host:c-1",
+          "host:c-2",
+          "host:c-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "c",
+        "entities": 1,
+        "did": [
+          "host:c-own"
+        ],
+        "each": "6h"
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:a-5",
+        "did": [
+          "host:b-1"
+        ]
+      }
+    ],
+    "says": [
+      "user:a-5"
+    ],
+    "baseline_says": []
+  },
+  {
+    "name": "three hosts of another team's within the hour: the model says so, and so does its baseline, of what they come to together",
+    "usual": [
+      {
+        "named": "a",
+        "entities": 8,
+        "did": [
+          "host:a-1",
+          "host:a-2",
+          "host:a-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "b",
+        "entities": 8,
+        "did": [
+          "host:b-1",
+          "host:b-2",
+          "host:b-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "a",
+        "entities": 2,
+        "did": [
+          "host:a-old"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "a",
+        "entities": 4,
+        "for_last": "5d",
+        "did": [
+          "host:a-old"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "c",
+        "entities": 2,
+        "did": [
+          "host:c-1",
+          "host:c-2",
+          "host:c-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "c",
+        "entities": 1,
+        "did": [
+          "host:c-own"
+        ],
+        "each": "6h"
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:a-8",
+        "did": [
+          "host:b-1",
+          "host:b-2",
+          "host:b-3"
+        ]
+      }
+    ],
+    "says": [
+      "user:a-8"
+    ],
+    "baseline_says": [
+      "user:a-8"
+    ]
+  },
+  {
+    "name": "a host half of its own team have come to use: neither says anything",
+    "usual": [
+      {
+        "named": "a",
+        "entities": 8,
+        "did": [
+          "host:a-1",
+          "host:a-2",
+          "host:a-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "b",
+        "entities": 8,
+        "did": [
+          "host:b-1",
+          "host:b-2",
+          "host:b-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "a",
+        "entities": 2,
+        "did": [
+          "host:a-old"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "a",
+        "entities": 4,
+        "for_last": "5d",
+        "did": [
+          "host:a-old"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "c",
+        "entities": 2,
+        "did": [
+          "host:c-1",
+          "host:c-2",
+          "host:c-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "c",
+        "entities": 1,
+        "did": [
+          "host:c-own"
+        ],
+        "each": "6h"
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:a-6",
+        "did": [
+          "host:a-old"
+        ]
+      }
+    ],
+    "says": [],
+    "baseline_says": []
+  },
+  {
+    "name": "a host nobody has logged in to is new to everybody: only its baseline says so",
+    "usual": [
+      {
+        "named": "a",
+        "entities": 8,
+        "did": [
+          "host:a-1",
+          "host:a-2",
+          "host:a-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "b",
+        "entities": 8,
+        "did": [
+          "host:b-1",
+          "host:b-2",
+          "host:b-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "a",
+        "entities": 2,
+        "did": [
+          "host:a-old"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "a",
+        "entities": 4,
+        "for_last": "5d",
+        "did": [
+          "host:a-old"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "c",
+        "entities": 2,
+        "did": [
+          "host:c-1",
+          "host:c-2",
+          "host:c-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "c",
+        "entities": 1,
+        "did": [
+          "host:c-own"
+        ],
+        "each": "6h"
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:a-7",
+        "did": [
+          "host:new-1"
+        ]
+      }
+    ],
+    "says": [],
+    "baseline_says": [
+      "user:a-7"
+    ]
+  },
+  {
+    "name": "a host only the one it works with uses: rare, so its baseline says so, and the model does not",
+    "usual": [
+      {
+        "named": "a",
+        "entities": 8,
+        "did": [
+          "host:a-1",
+          "host:a-2",
+          "host:a-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "b",
+        "entities": 8,
+        "did": [
+          "host:b-1",
+          "host:b-2",
+          "host:b-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "a",
+        "entities": 2,
+        "did": [
+          "host:a-old"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "a",
+        "entities": 4,
+        "for_last": "5d",
+        "did": [
+          "host:a-old"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "c",
+        "entities": 2,
+        "did": [
+          "host:c-1",
+          "host:c-2",
+          "host:c-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "c",
+        "entities": 1,
+        "did": [
+          "host:c-own"
+        ],
+        "each": "6h"
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:c-2",
+        "did": [
+          "host:c-own"
+        ]
+      }
+    ],
+    "says": [],
+    "baseline_says": [
+      "user:c-2"
+    ]
+  },
+  {
+    "name": "an account never seen has nothing to be unlike, wherever it goes",
+    "usual": [
+      {
+        "named": "a",
+        "entities": 8,
+        "did": [
+          "host:a-1",
+          "host:a-2",
+          "host:a-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "b",
+        "entities": 8,
+        "did": [
+          "host:b-1",
+          "host:b-2",
+          "host:b-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "a",
+        "entities": 2,
+        "did": [
+          "host:a-old"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "a",
+        "entities": 4,
+        "for_last": "5d",
+        "did": [
+          "host:a-old"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "c",
+        "entities": 2,
+        "did": [
+          "host:c-1",
+          "host:c-2",
+          "host:c-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "c",
+        "entities": 1,
+        "did": [
+          "host:c-own"
+        ],
+        "each": "6h"
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:new",
+        "did": [
+          "host:a-1",
+          "host:b-1",
+          "host:c-own"
+        ]
+      }
+    ],
+    "says": [],
+    "baseline_says": []
+  },
+  {
+    "name": "a host it logs in to every hour is not new",
+    "usual": [
+      {
+        "named": "a",
+        "entities": 8,
+        "did": [
+          "host:a-1",
+          "host:a-2",
+          "host:a-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "b",
+        "entities": 8,
+        "did": [
+          "host:b-1",
+          "host:b-2",
+          "host:b-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "a",
+        "entities": 2,
+        "did": [
+          "host:a-old"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "a",
+        "entities": 4,
+        "for_last": "5d",
+        "did": [
+          "host:a-old"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "c",
+        "entities": 2,
+        "did": [
+          "host:c-1",
+          "host:c-2",
+          "host:c-3"
+        ],
+        "each": "6h"
+      },
+      {
+        "named": "c",
+        "entities": 1,
+        "did": [
+          "host:c-own"
+        ],
+        "each": "6h"
+      }
+    ],
+    "then": [
+      {
+        "entity": "user:b-3",
+        "did": [
+          "host:b-1",
+          "host:b-2"
+        ]
+      }
+    ],
+    "says": [],
+    "baseline_says": []
+  }
+]

@@ -98,6 +98,34 @@ pub struct Sequence {
     pub symbols: Vec<u32>,
 }
 
+/// Reads rows of the table of edges for a link model: each of its
+/// derivation's, and of the outcome it asks for, is something its subject
+/// did, called by its object. Says how many rows were not edges at all.
+pub fn edges(
+    definition: &Definition,
+    rows: &RecordBatch,
+    calls: &mut Calls,
+) -> Result<u64, String> {
+    let Some(of) = &definition.of_edge else {
+        return Err("it was not read with its pack, and does not know its edges".to_string());
+    };
+    let (rows, not_edges) = helios_graph::rows(rows)?;
+    for row in rows {
+        if row.derivation != of.derivation {
+            continue;
+        }
+        if definition
+            .outcome
+            .as_deref()
+            .is_some_and(|outcome| outcome != row.outcome.as_str())
+        {
+            continue;
+        }
+        calls.push(&row.subject.to_string(), row.first, &row.object.to_string());
+    }
+    Ok(not_edges)
+}
+
 fn under(value: f64, lines: &[f64]) -> String {
     match lines.iter().find(|line| value < **line) {
         Some(line) => format!("<{line}"),

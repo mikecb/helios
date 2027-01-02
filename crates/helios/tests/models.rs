@@ -213,7 +213,7 @@ async fn a_model_is_tried_and_turned_on_and_what_it_finds_is_said_once() {
     assert_eq!(one["ran"]["found"], 1, "{listed}");
     assert_eq!(one["ran"]["apart"], 1, "{listed}");
     let stats = get(&server, "/v1/stats").await;
-    assert_eq!(stats["models"], json!({"models": 2, "on": 1}));
+    assert_eq!(stats["models"], json!({"models": 3, "on": 1}));
 
     // Off, it is not asked.
     let (status, off) = post(&server, &format!("{MODEL}/disable"), decision).await;
@@ -524,4 +524,244 @@ async fn a_model_that_weighs_texts_is_asked_by_the_embedder_helios_is_given() {
         assert!(failed["error"].as_str().unwrap().contains(why), "{failed}");
         server.shutdown().await.unwrap();
     }
+}
+
+const LINK: &str = "/v1/models/sshd/host_none_like_it_use";
+
+/// One stretch of an edge as the derivation `sshd/user_to_host` makes it,
+/// or as another does.
+fn logged_in(
+    at: i64,
+    user: &str,
+    host: &str,
+    outcome: helios_graph::Outcome,
+    derivation: &str,
+) -> helios_graph::Row {
+    use helios_graph::{Entity, Kind, Predicate};
+    let minute = at.div_euclid(MINUTE) * MINUTE;
+    helios_graph::Row {
+        time: minute,
+        within: MINUTE,
+        subject: Entity::new(Kind::User, user).unwrap(),
+        predicate: Predicate::AuthenticatedTo,
+        object: Entity::new(Kind::Host, host).unwrap(),
+        outcome,
+        count: 1,
+        first: at,
+        last: at,
+        derivation: derivation.to_string(),
+        version: "test".to_string(),
+        reads: "[\"sshd\"]".to_string(),
+        uid: format!("{derivation}:{user}:{host}:{at}:{}", outcome.as_str()),
+        subject_was: None,
+        object_was: None,
+    }
+}
+
+/// What a month of two teams of eight would have made of the graph, each
+/// account logging in to its team's three hosts four times a day; and one
+/// of them that ten minutes ago got in to two hosts of the other team's.
+fn a_month_of_logins(now: i64) -> Vec<helios_graph::Row> {
+    use helios_graph::Outcome::{Failed, Succeeded};
+    let made = "sshd/user_to_host";
+    let mut rows = Vec::new();
+    for quarter in 1..=120 {
+        for team in ["a", "b"] {
+            for member in 0..8 {
+                let at = now - quarter * DAY / 4 - member * 7 * MINUTE - 30 * MINUTE;
+                for host in 0..3 {
+                    rows.push(logged_in(
+                        at + host * MINUTE,
+                        &format!("{team}{member}"),
+                        &format!("{team}-{host}"),
+                        Succeeded,
+                        made,
+                    ));
+                }
+            }
+        }
+    }
+    rows.push(logged_in(now - 10 * MINUTE, "a0", "b-1", Succeeded, made));
+    rows.push(logged_in(now - 8 * MINUTE, "a0", "b-2", Succeeded, made));
+    // Tried and turned away is not what the model reads, and nor is what
+    // another derivation says.
+    rows.push(logged_in(now - 9 * MINUTE, "a1", "b-1", Failed, made));
+    let other = "sshd/somebody_elses";
+    rows.push(logged_in(now - 9 * MINUTE, "a2", "b-1", Succeeded, other));
+    rows
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// The sshd pack, with its edges in stretches of a second that are told
+/// two seconds on, and not of a minute: so that a test need not wait one.
+fn packs_with_edges_told_soon(dir: &Path) -> std::path::PathBuf {
+    let packs = dir.join("packs");
+    let sshd = packs.join("sshd");
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/sshd"),
+        &sshd,
+    );
+    let path = sshd.join("derivations/user_to_host.yml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("kind: interaction"));
+    std::fs::write(&path, format!("{text}within: 1s\nwait: 2s\n")).unwrap();
+    packs
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_of_the_graphs_edges_reads_them_and_wants_the_graph_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let now = chrono::Utc::now().timestamp_micros();
+    let rows = a_month_of_logins(now);
+    let wrote = helios_server::write_edges(&data, vec![helios_graph::batch(&rows).unwrap()])
+        .await
+        .unwrap();
+    assert_eq!(wrote, rows.len() as u64);
+
+    let people = dir.path().join("people.json");
+    std::fs::write(
+        &people,
+        r#"{"people": [
+          {"name": "ana", "token_sha256": "4d9fb633a40bd967e2bd2f53eda8e8dd37ee6d079f10a73ee6f9f1c2b1f32238"},
+          {"name": "ben", "token_sha256": "756581d42b75df83b36d39dc2634fff3d368bb318b08826b8fe8d56d9f7fdbce"}
+         ],
+         "datasets": {"sshd": ["ana", "ben"], "graph": ["ben"]}}"#,
+    )
+    .unwrap();
+    let mut config = config(&data);
+    config.token = Some(OPERATOR.to_string());
+    config.people = Some(people);
+    config.packs = Some(packs_with_edges_told_soon(dir.path()));
+    let server = start(config).await.unwrap();
+    let as_operator = |path: &str, body: String| {
+        let path = path.to_string();
+        let server = &server;
+        async move { post_as(server, Some(OPERATOR), &path, body).await }
+    };
+
+    let listed: Value = {
+        let response = reqwest::Client::new()
+            .get(format!("http://{}/v1/models", server.http))
+            .bearer_auth(OPERATOR)
+            .send()
+            .await
+            .unwrap();
+        response.json().await.unwrap()
+    };
+    let one = listed_as(&listed, "sshd/host_none_like_it_use");
+    assert_eq!(one["kind"], "link");
+    assert_eq!(one["entity"], "user");
+    assert_eq!(
+        one["edge"],
+        json!({
+            "derivation": "sshd/user_to_host",
+            "predicate": "authenticated_to",
+            "object": "host",
+            "outcome": "succeeded",
+        })
+    );
+
+    // Whoever may read the dataset and not the graph may not ask it.
+    let asked = json!({"by": "test", "back_seconds": 3600}).to_string();
+    let (status, refused) =
+        post_as(&server, Some(ANA), &format!("{LINK}/try"), asked.clone()).await;
+    assert_eq!(status, 403, "{refused}");
+    assert_eq!(refused["error"], "ana may not read graph");
+    let (status, tried) = post_as(&server, Some(BEN), &format!("{LINK}/try"), asked).await;
+    assert_eq!(status, 200, "{tried}");
+
+    // Sixteen accounts, four times a day for the last quarter of thirty
+    // days, none with anything new: and one with two hosts none like it
+    // use.
+    assert!(tried["usual_periods"].as_u64().unwrap() >= 400, "{tried}");
+    assert_eq!(tried["line"], 0.0);
+    assert_eq!(
+        tried["entities"],
+        json!({"model": 1, "baseline": 1, "both": 1}),
+        "{tried}"
+    );
+    let example = &tried["examples"][0];
+    assert_eq!(example["about"], "user:a0");
+    assert_eq!(example["model"], "link");
+    assert_eq!(example["edge"]["predicate"], "authenticated_to");
+    let run = example["run"].as_array().unwrap();
+    let hosts: Vec<&str> = run.iter().map(|did| did["did"].as_str().unwrap()).collect();
+    assert_eq!(hosts, ["host:b-1", "host:b-2"]);
+    for did in run {
+        // None of the seven like it had logged in there.
+        assert_eq!((&did["followed_this"], &did["of"]), (&json!(0), &json!(7)));
+        assert!(did["bits"].as_f64().unwrap() > did["alone"].as_f64().unwrap());
+    }
+    let score = example["score"].as_f64().unwrap();
+    let added: f64 = run.iter().map(|did| did["bits"].as_f64().unwrap()).sum();
+    assert!((score - added).abs() < 1e-9, "{example}");
+
+    // And it reads what a running Helios makes of a login as it arrives,
+    // beside what was there: the account gets in to a third host of the
+    // other team's, now.
+    let now = chrono::Utc::now().format("%b %e %H:%M:%S");
+    let line = format!(
+        "<38>{now} b-0 sshd[814]: Accepted publickey for a0 from 10.0.0.7 port 4242 ssh2\n"
+    );
+    let (status, took) = as_operator("/v1/ingest/sshd?source=test", line).await;
+    assert_eq!(status, 200, "{took}");
+    let made = "SELECT uid FROM edges WHERE derivation = 'sshd/user_to_host' \
+                AND subject = 'a0' AND object = 'b-0'";
+    let started = std::time::Instant::now();
+    loop {
+        let (status, found) = as_operator("/v1/query", made.to_string()).await;
+        assert_eq!(status, 200, "{found}");
+        if found.get("uid").is_some() {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "no edge was made of the login: {found}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let asked = json!({"by": "test", "back_seconds": 3600}).to_string();
+    let (status, tried) = post_as(&server, Some(BEN), &format!("{LINK}/try"), asked).await;
+    assert_eq!(status, 200, "{tried}");
+    let run = tried["examples"][0]["run"].as_array().unwrap();
+    let mut hosts: Vec<&str> = run.iter().map(|did| did["did"].as_str().unwrap()).collect();
+    hosts.sort_unstable();
+    assert_eq!(hosts, ["host:b-0", "host:b-1", "host:b-2"], "{tried}");
+
+    // On, and asked: a signal of the account, with the edges it rests on.
+    let decision = json!({"by": "ada", "note": "tried"}).to_string();
+    let (status, on) = as_operator(&format!("{LINK}/enable"), decision).await;
+    assert_eq!(status, 200, "{on}");
+    let (status, ran) = as_operator(&format!("{LINK}/run"), String::new()).await;
+    assert_eq!(status, 200, "{ran}");
+    assert_eq!(
+        (&ran["found"], &ran["new"]),
+        (&json!(1), &json!(1)),
+        "{ran}"
+    );
+    let (status, _) = as_operator("/v1/flush", String::new()).await;
+    assert_eq!(status, 200);
+    let sql = "SELECT detection, dataset, entities, event FROM signals WHERE kind = 'model'";
+    let (status, found) = as_operator("/v1/query", sql.to_string()).await;
+    assert_eq!(status, 200, "{found}");
+    assert_eq!(found["detection"], "sshd/host_none_like_it_use", "{found}");
+    assert_eq!(found["dataset"], "sshd");
+    assert_eq!(found["entities"], json!(["user:a0"]));
+    let event: Value = serde_json::from_str(found["event"].as_str().unwrap()).unwrap();
+    assert_eq!(event["edge"]["derivation"], "sshd/user_to_host");
+    assert_eq!(event["run"].as_array().unwrap().len(), 3);
+    server.shutdown().await.unwrap();
 }

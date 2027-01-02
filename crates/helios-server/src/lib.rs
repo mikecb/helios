@@ -314,6 +314,30 @@ pub struct Running {
     retention: Retention,
 }
 
+/// Writes rows of the table of edges into a data directory that no
+/// Helios is running on, and says how many. For what is made up to try
+/// a model of the graph on: edges are made of events as they arrive, so
+/// a month of them cannot be had by sending a month of events today.
+pub async fn write_edges(
+    data_dir: &std::path::Path,
+    batches: Vec<arrow::array::RecordBatch>,
+) -> Result<u64> {
+    let store = Store::open(data_dir).await?;
+    let fields = helios_graph::fields();
+    let schema = store
+        .ensure_edges(&fields)
+        .await
+        .context("the table of edges")?;
+    let mut rows = 0;
+    for batch in batches {
+        let batch = helios_store::conform(&fields, batch.columns(), &schema)?;
+        rows += batch.num_rows() as u64;
+        store.append(None, vec![(helios_graph::EDGES.to_string(), batch)])?;
+    }
+    store.flush().await?;
+    Ok(rows)
+}
+
 /// Opens the data directory, replays whatever the log holds that the table
 /// does not, and starts listening.
 pub async fn start(mut config: Config) -> Result<Running> {

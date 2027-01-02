@@ -221,3 +221,34 @@ fn a_model_that_weighs_texts_is_refused_with_why() {
     let why = swapped("against: own\n", "against: all\n");
     assert!(why.contains("says something of"), "{why}");
 }
+
+#[test]
+fn a_model_of_edges_is_refused_with_why() {
+    let model = |text: &dyn Fn(String) -> String| {
+        let dir = tempfile::tempdir().unwrap();
+        copy_dir(&packs_dir().join("sshd"), dir.path());
+        let path = dir.path().join("models/host_none_like_it_use.yml");
+        std::fs::write(&path, text(std::fs::read_to_string(&path).unwrap())).unwrap();
+        let pack = Pack::load(dir.path()).unwrap();
+        let kept = pack::load(&pack).unwrap();
+        pack::test(&pack, &kept).remove(0).failures
+    };
+    assert_eq!(model(&|text| text), [] as [&str; 0]);
+    let swapped = |from: &'static str, to: &'static str| {
+        let failures = model(&move |text: String| {
+            assert!(text.contains(from), "{from}");
+            text.replace(from, to)
+        });
+        assert!(!failures.is_empty());
+        failures.join("\n")
+    };
+    let why = swapped("edge: user_to_host\n", "edge: user_to_moon\n");
+    assert!(why.contains("no derivation of that name"), "{why}");
+    // A derivation that counts, and makes no edges.
+    let why = swapped("edge: user_to_host\n", "edge: names_tried\n");
+    assert!(why.contains("makes no edges"), "{why}");
+    // With those that were turned away read too, its cases no longer
+    // hold: a name tried and refused is an edge like any other.
+    let why = swapped("outcome: succeeded\n", "outcome: failed\n");
+    assert!(why.contains("was read"), "{why}");
+}

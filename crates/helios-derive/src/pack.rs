@@ -326,6 +326,33 @@ pub fn run(
     Ok(made)
 }
 
+/// Runs a long history through a pack's mappings and derivations as it
+/// would have gone had it arrived as it happened: records in the order
+/// of their times, so many at a time, and what is over closed as time
+/// goes by, so that no more is held at once than would have been.
+/// Returns everything made.
+pub fn run_as_it_happened(
+    pack: &Pack,
+    compiled: &[std::sync::Arc<crate::derivation::Derivation>],
+    records: &[(i64, CaseRecord)],
+    at_a_time: usize,
+) -> Result<Vec<crate::engine::Made>, String> {
+    let bounds = TimeBounds::default();
+    let mut engine = Engine::new(compiled.to_vec());
+    let mut made = Vec::new();
+    for some in records.chunks(at_a_time.max(1)) {
+        let these: Vec<CaseRecord> = some.iter().map(|(_, record)| record.clone()).collect();
+        for (dataset, events) in events(pack, &these)? {
+            made.extend(engine.take(&dataset.name, &events, bounds));
+        }
+        if let Some((last, _)) = some.last() {
+            made.extend(engine.close(*last, bounds));
+        }
+    }
+    made.extend(engine.close(i64::MAX, bounds));
+    Ok(made)
+}
+
 /// A case's records as the events the pack's mappings make of them, those
 /// of each dataset together and the datasets in the order they first come.
 pub fn events<'a>(

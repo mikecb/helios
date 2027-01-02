@@ -1,0 +1,23 @@
+title: An account logged in to a host that none like it use
+description: >
+  Most accounts log in to the same few hosts as the people they work with,
+  and a host that is new to one of them is nearly always one the others use
+  already. This weighs each host an account gets in to for the first time
+  by that: the accounts like it are those that log in where it does, and the
+  new host is as surprising as few of them use it. A host its whole team
+  uses is no surprise. A host none of them uses is one however many other
+  people do, and several such in an hour add up, which is what an account
+  that is being used to move about looks like (T1021.004). A host nobody
+  has logged in to yet is not weighed, there being nobody to go by. Only
+  logins that worked are read: a name that is tried everywhere is sshd's
+  everyday weather, and the rules have it.
+kind: link
+severity: medium
+techniques: [T1021.004]
+reads: sshd
+edge: user_to_host
+outcome: succeeded
+over: 30d
+every: 1h
+beyond: 0.999
+least: 100

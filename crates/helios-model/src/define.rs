@@ -37,6 +37,19 @@
 //! over: 30d
 //! every: 1h
 //! ```
+//!
+//! And one of the third, which reads no events: it reads the edges a
+//! derivation of its pack makes, and weighs each that is new.
+//!
+//! ```yaml
+//! title: An account logged in to a host that none like it use
+//! kind: link
+//! reads: sshd
+//! edge: user_to_host
+//! outcome: succeeded
+//! over: 30d
+//! every: 1h
+//! ```
 
 use helios_derive::Span;
 use serde::Deserialize;
@@ -55,6 +68,9 @@ pub enum Kind {
     /// before, or how like it is to texts that are known. Its baseline is
     /// whether the text is the same as one of them or not.
     Embedding,
+    /// An edge of the graph that is new, by whether those that are like
+    /// its subject have it. Its baseline is how few have it at all.
+    Link,
 }
 
 impl Kind {
@@ -62,6 +78,7 @@ impl Kind {
         match self {
             Kind::Sequence => "sequence",
             Kind::Embedding => "embedding",
+            Kind::Link => "link",
         }
     }
 
@@ -70,6 +87,7 @@ impl Kind {
         match self {
             Kind::Sequence => &["symbol", "order", "run"],
             Kind::Embedding => &["value", "against", "like"],
+            Kind::Link => &["edge", "outcome"],
         }
     }
 }
@@ -97,8 +115,20 @@ impl Against {
 /// The most texts a model may be told to find likenesses of.
 pub const MOST_LIKE: usize = 1_000;
 
+/// The edges a link model reads, as the derivation that makes them says
+/// they are. Not written in the model: found in its pack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfEdge {
+    /// The derivation, as the rows of the table of edges name it:
+    /// `sshd/user_to_host`.
+    pub derivation: String,
+    pub predicate: String,
+    /// The kind of entity at the other end.
+    pub object: String,
+}
+
 /// Whose doings a model reads, and where an event says who.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entity {
     /// The kind of entity, as the graph has them: `user`, `address`.
@@ -160,6 +190,9 @@ pub struct Definition {
     /// derivation's is. Without one, all of them.
     #[serde(default, rename = "where")]
     pub picks: Option<serde_yaml_ng::Value>,
+    /// Whose doings they are. Of a link model it is not written: it is
+    /// the subject of its edges.
+    #[serde(default)]
     pub entity: Entity,
     /// What a thing done is called: its parts, which are put together with
     /// a space between. Two events with the same parts are the same thing
@@ -178,6 +211,17 @@ pub struct Definition {
     /// comes into it.
     #[serde(default)]
     pub like: Vec<String>,
+    /// The derivation of the pack whose edges are weighed. Of a link
+    /// model.
+    #[serde(default)]
+    pub edge: Option<String>,
+    /// Which of its edges, by how what was done went: `succeeded`,
+    /// `failed`, `denied` or `unknown`. Without it, all of them.
+    #[serde(default)]
+    pub outcome: Option<String>,
+    /// What those edges are: put in when the model is read with its pack.
+    #[serde(skip)]
+    pub of_edge: Option<OfEdge>,
     /// How many things back the model looks to say how likely the next is.
     #[serde(default = "two")]
     pub order: usize,
@@ -213,7 +257,29 @@ impl Definition {
                 SEVERITIES.join(", ")
             ));
         }
-        if helios_graph::Kind::named(&read.entity.kind).is_none() {
+        // What was written, to tell a setting that was left out from one
+        // that was given: a setting of another kind is a mistake, and is
+        // not passed over.
+        let written: serde_yaml_ng::Mapping =
+            serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
+        if read.kind == Kind::Link {
+            for (setting, why) in [
+                (
+                    "entity",
+                    "whose doings it weighs is the subject of its edges",
+                ),
+                (
+                    "where",
+                    "it reads edges and no events: outcome says which of them",
+                ),
+            ] {
+                if written.contains_key(setting) {
+                    return Err(format!("{setting} is not of a model of kind link: {why}"));
+                }
+            }
+        } else if !written.contains_key("entity") {
+            return Err("entity does not say whose doings it reads".to_string());
+        } else if helios_graph::Kind::named(&read.entity.kind).is_none() {
             let kinds: Vec<&str> = helios_graph::Kind::ALL.iter().map(|k| k.as_str()).collect();
             return Err(format!(
                 "its entity is a {:?}, which is not a kind of entity: the kinds are {}",
@@ -221,12 +287,7 @@ impl Definition {
                 kinds.join(", ")
             ));
         }
-        // What was written, to tell a setting that was left out from one
-        // that was given: a setting of another kind is a mistake, and is
-        // not passed over.
-        let written: serde_yaml_ng::Mapping =
-            serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
-        for other in [Kind::Sequence, Kind::Embedding] {
+        for other in [Kind::Sequence, Kind::Embedding, Kind::Link] {
             if other == read.kind {
                 continue;
             }
@@ -267,6 +328,31 @@ impl Definition {
                          is to be like: it is one or the other"
                             .to_string(),
                     );
+                }
+            }
+            Kind::Link => {
+                if read
+                    .edge
+                    .as_deref()
+                    .is_none_or(|edge| edge.trim().is_empty())
+                {
+                    return Err(
+                        "edge does not say which derivation's edges are weighed".to_string()
+                    );
+                }
+                if let Some(outcome) = &read.outcome
+                    && !helios_graph::Outcome::ALL
+                        .iter()
+                        .any(|one| one.as_str() == outcome)
+                {
+                    let all: Vec<&str> = helios_graph::Outcome::ALL
+                        .iter()
+                        .map(|one| one.as_str())
+                        .collect();
+                    return Err(format!(
+                        "its outcome is {outcome:?}, and is one of {}",
+                        all.join(", ")
+                    ));
                 }
             }
         }
@@ -441,5 +527,52 @@ every: 1h
         let said =
             Definition::read(&TEXT.replace("value: http_request.user_agent\n", "")).unwrap_err();
         assert!(said.contains("which column's text"), "{said}");
+    }
+
+    const EDGES: &str = "title: An account logged in to a host that none like it use\n\
+                         kind: link\n\
+                         reads: sshd\n\
+                         edge: user_to_host\n\
+                         over: 30d\n\
+                         every: 1h\n";
+
+    #[test]
+    fn one_that_weighs_edges_says_whose_and_reads_no_events() {
+        let read = Definition::read(EDGES).unwrap();
+        assert_eq!(read.kind, Kind::Link);
+        assert_eq!(read.edge.as_deref(), Some("user_to_host"));
+        // What its edges are is not in its text: its pack says.
+        assert_eq!((read.outcome, read.of_edge), (None, None));
+        let with = |more: &str| Definition::read(&format!("{EDGES}{more}"));
+        let only = with("outcome: succeeded\n").unwrap();
+        assert_eq!(only.outcome.as_deref(), Some("succeeded"));
+        let refused = |more: &str, why: &str| {
+            let said = with(more).unwrap_err();
+            assert!(said.contains(why), "{said}");
+        };
+        refused(
+            "outcome: worked\n",
+            "is one of succeeded, failed, denied, unknown",
+        );
+        refused(
+            "entity: { kind: user, is: user.name }\n",
+            "the subject of its edges",
+        );
+        refused("where: { a: { b: 1 }, condition: a }\n", "no events");
+        refused("symbol: [x]\n", "of a model of kind sequence");
+        refused("value: x\n", "of a model of kind embedding");
+        let said = Definition::read(&EDGES.replace("edge: user_to_host\n", "")).unwrap_err();
+        assert!(said.contains("which derivation's edges"), "{said}");
+        // And the other kinds are not given what is this one's, and say
+        // whose doings they read.
+        let said = Definition::read(&format!("{TEXT}edge: user_to_host\n")).unwrap_err();
+        assert!(said.contains("of a model of kind link"), "{said}");
+        let said =
+            Definition::read(&TEXT.replace("entity:\n  kind: user\n  is: actor.user.uid\n", ""));
+        assert!(
+            said.as_ref()
+                .is_err_and(|said| said.contains("whose doings")),
+            "{said:?}"
+        );
     }
 }
