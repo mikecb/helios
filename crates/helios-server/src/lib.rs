@@ -8,6 +8,7 @@
 //! ```
 
 pub mod agents;
+pub mod agentwork;
 mod api;
 pub mod cases;
 pub mod coverage;

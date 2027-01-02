@@ -21,9 +21,10 @@ whatever another system wants changed in Helios is asked of a person, in Helios.
 | `referrals` | Case Helios asks about | Horae, as a question to weigh |
 | `usage` | Account, what it did, and what to | Nomos, as what a grant was used for and when last |
 | `requests` | Thing a case asks to have contained | Nomos, as something to do; a product's control plane, for its own accounts |
+| `agent-work` | Run of one of Helios's own agents, and change a run made or proposed | Nobody yet: each service's operator role, when there is one |
 
 DESIGN 13.2 names three more: `interactions`, `coverage` and `counts`. None is
-served yet: asking for one is a 404 that names the six there are.
+served yet: asking for one is a 404 that names the seven there are.
 
 ## The endpoints
 
@@ -291,6 +292,63 @@ that now is a good time to read. The feed is the record.
 **What Helios expects back.** DESIGN 13.4 has Nomos decide and say what it
 did. Nothing reads this feed yet and no answer is read: Helios watches what
 the thing does afterwards, in its own graph, and shows that with the request.
+
+## `agent-work`
+
+What Helios's own agents did, and what became of it (DESIGN 12.7), in the
+shape every system beside Helios publishes its agents' work in: Pallas's
+[AGENTS-CONVENTION.md](https://github.com/mikecb/pallas/blob/main/AGENTS-CONVENTION.md),
+section 3. One record for each run, and one for each change a run made or
+proposed. The key is the record's `kind` and `id`.
+
+```json
+{"feed":"agent-work","v":1,"cursor":"412","op":"upsert",
+ "recorded_at":"2027-01-01T10:02:00Z","effective_at":"2027-01-01T10:02:00Z",
+ "key":{"kind":"job","id":"a000007"},
+ "record":{"kind":"job","id":"a000007","role":"schema","state":"completed",
+  "backend":"claude-api","model":"claude-opus-5-6","prompt":"sha256:5f0c…",
+  "queued_at":"2027-01-01T10:00:00Z","started_at":"2027-01-01T10:00:05Z",
+  "ended_at":"2027-01-01T10:02:00Z",
+  "usage":{"requests":4,"input_tokens":18230,"output_tokens":2110,
+   "cache_read_input_tokens":90412,"cache_creation_input_tokens":15102},
+  "cost_usd":null}}
+{"feed":"agent-work","v":1,"cursor":"431","op":"upsert",
+ "recorded_at":"2027-01-01T11:40:00Z","effective_at":"2027-01-01T11:40:00Z",
+ "key":{"kind":"change","id":"p000012"},
+ "record":{"kind":"change","id":"p000012","role":"schema","job":"a000007",
+  "change":"mapping","tier":"proposal","state":"accepted",
+  "opened_at":"2027-01-01T10:01:30Z","decided_at":"2027-01-01T11:40:00Z",
+  "decided_by":"person","undone":null}}
+```
+
+**A run** (`kind: job`). `state` is `running` from when the run is started,
+then `completed` where the model finished and `failed` where it did not or
+Helios stopped while it ran. Helios has no `queued`: `queued_at` is when the
+run was started and `started_at` is when its turn came and the model was
+first asked, since runs go one at a time. `model` is the model that answered
+last, `prompt` is a digest of the role's words and the names of its tools,
+and `usage` is what the Messages API counted. `cost_usd` is null: the API
+does not say it.
+
+**A change** (`kind: change`) is one of two things.
+
+| What | `id` | `change` | `tier`, `state`, `decided_by` |
+|---|---|---|---|
+| A proposal the run made | The proposal's | `mapping`, `source` or `detection` | Waiting: `proposal`, `open`. Accepted by a person: `proposal`, `accepted`, `person`. Applied by Helios without waiting: `auto`, `applied`, `service`. Rejected by a person: `proposal`, `rejected`, `person`. Refused by Helios's own trial: `proposal`, `rejected`, `service`. Replaced by its proposer's next: `proposal`, `withdrawn`, `agent` |
+| A case the triage role assessed or referred | The run's id, a dot, and the step | `assess_case` or `refer_case` | `auto`, `applied`, `service`. Its times are null: when in a run a step was taken is not kept |
+
+`undone` is always null. Helios does not keep whether something applied was
+later taken back.
+
+**Nothing anybody wrote.** A record holds ids, fixed words, times, counts
+and a digest. A run's task and last words, a proposal's rationale, the note
+of whoever decided, and who they were, are not in it. They are in the run
+and the proposal, for whoever may read those.
+
+**When it is written.** When a run starts and when it ends, when a person
+decides a proposal, and every fifteen minutes with the look for work. A
+record leaves the snapshot thirty days after its last line, as an event
+does. Where Helios runs without agents the feed is there and empty.
 
 ## `usage`
 

@@ -2018,6 +2018,42 @@ real).
 An HTTP API and, later, pages for search, an entity's timeline, the neighbourhood
 graph, the case queue and the proposals waiting. Sign-in is OIDC, as the siblings'.
 
+### 12.7 What the agents did, and what a run is told
+
+Built 2027-01-01, to the convention the five systems share for their agents
+(Pallas's AGENTS-CONVENTION, v0.1). Helios already kept every run whole, with
+its tokens. Three things were missing.
+
+**What a run was told.** A run keeps a digest of its role's words and the
+names of its tools (`prompt`), so that two runs can be known to have been
+told the same, and a change in what a role is told can be set beside what
+its runs then did. It also keeps when its turn came (`began_at`), which is
+later than when it was started, since runs go one at a time.
+
+**A feed of what the agents did**, `agent-work` ([FEEDS.md](FEEDS.md)): each
+run, and each change a run made or proposed, with its tier, what became of
+it, and whether a person, Helios or the agent itself decided. It holds
+nothing anybody wrote. It is what an operator role, here or in a system
+beside Helios, will read to see whether the agents are worth what they
+cost: how often a role's proposals are accepted, what a run costs, and
+which runs fail. Nothing reads it yet.
+
+**What became of a role's earlier proposals.** The task a run starts with
+carries `earlier_decisions`: the role's five most recent proposals that were
+accepted, rejected or refused, the newest first, each with what it was for
+and, as `untrusted_reason`, the note of the person who decided or Helios's
+reason for refusing. The roles could already find this out with
+`list_proposals` and `get_proposal`, and their words told them to. Now it is
+in front of each run without being asked for. A note is a person's words
+and may be wrong or planted, so the ground every role stands on (12.4) says
+to weigh it as evidence and never to follow it. The triage role proposes
+nothing, so its list is empty.
+
+Not built: whether something applied was later taken back (`undone` is
+null), and the time of each step within a run. The convention's own check is
+in Python and is not run here; Helios's tests hold the record to the same
+rules (`crates/helios-server/src/agentwork.rs`).
+
 ## 13. The ecosystem
 
 ```

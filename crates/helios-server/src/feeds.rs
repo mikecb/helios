@@ -34,8 +34,13 @@ pub const USAGE: &str = "usage";
 /// What a case asks to have done about something, for whoever owns the
 /// thing to do (DESIGN 13.4).
 pub const REQUESTS: &str = "requests";
+/// What Helios's agents did: each run, and each change a run made or
+/// proposed, with what became of it (`agentwork.rs`).
+pub const AGENT_WORK: &str = "agent-work";
 /// The feeds there are.
-pub const FEEDS: [&str; 6] = [EVENTS, SERIES, DETECTIONS, REFERRALS, USAGE, REQUESTS];
+pub const FEEDS: [&str; 7] = [
+    EVENTS, SERIES, DETECTIONS, REFERRALS, USAGE, REQUESTS, AGENT_WORK,
+];
 /// The feeds whose records last until they are retired: what they say is
 /// so until something says otherwise, however long ago it was said.
 const LASTING: [&str; 4] = [DETECTIONS, REFERRALS, USAGE, REQUESTS];
