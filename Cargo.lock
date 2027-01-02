@@ -2971,6 +2971,7 @@ dependencies = [
  "helios-types",
  "iceberg",
  "iceberg-datafusion",
+ "object_store",
  "tempfile",
  "tokio",
  "url",

@@ -32,6 +32,9 @@ use datafusion::execution::context::SQLOptions;
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::prelude::{SessionConfig, SessionContext};
 use helios_store::Store;
+use object_store::limit::LimitStore;
+use object_store::local::LocalFileSystem;
+use url::Url;
 
 pub use access::{Access, GRAPH, NotAllowed};
 pub use reckoned::Reckoned;
@@ -130,6 +133,9 @@ pub async fn query_as(
     }
 }
 
+/// How many files here one query has open at once.
+const OPEN_AT_ONCE: usize = 64;
+
 /// What one query may use.
 #[derive(Debug, Clone, Default)]
 pub struct Limits {
@@ -165,8 +171,19 @@ async fn context(
     let ctx = SessionContext::new_with_config_rt(config, runtime.build_arc()?);
     // Where the tables' files are objects, they are read with the client
     // that wrote them.
-    if let Some((bucket, client)) = store.object_store() {
-        ctx.register_object_store(&bucket, client);
+    match store.object_store() {
+        Some((bucket, client)) => {
+            ctx.register_object_store(&bucket, client);
+        }
+        // Where they are files here, so many are open at once and no more.
+        // A scan looks at every file it is to read before it reads any, all
+        // together, and each look holds the file open until it is taken: a
+        // month of hours that late rows have left ten small files in is
+        // more files than a process may have open.
+        None => {
+            let files = LimitStore::new(LocalFileSystem::new(), OPEN_AT_ONCE);
+            ctx.register_object_store(&Url::parse("file://")?, Arc::new(files));
+        }
     }
     ctx.register_udf(functions::json_get());
     ctx.register_udf(functions::has_word());
