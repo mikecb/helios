@@ -475,7 +475,16 @@ pub async fn start(mut config: Config) -> Result<Running> {
             "a table has files missing that the log cannot give again; it is left as it is, takes rows as before, and a query that needs what is missing will fail"
         );
     }
-    let routes = route::of_tables(&store, &wanted).await?;
+    let mut routes = route::of_tables(&store, &wanted).await?;
+    // Then what the packs now ask for, if that differs. Where the log
+    // holds nothing, as at a first start and after any stop that wrote
+    // everything, nothing in it was sent by the old routes, and the new
+    // tables and routes are made here: before the derivations and the
+    // rules, which are then taken up once, against the tables they read.
+    // Where it holds something, that is replayed first (below).
+    if held.is_empty() && route::changes(&store, &wanted) {
+        routes = route::of_packs(&store, &routes, &wanted).await?;
+    }
     // The derivations that read the tables there are, each with what it
     // held when Helios stopped: the log is replayed into that.
     let derivations = Arc::new(derive::Derivations::open(&config.data_dir)?);
@@ -589,11 +598,11 @@ pub async fn start(mut config: Config) -> Result<Running> {
         .await
         .context("replaying the write-ahead log")?;
     core.derivations.resume(helios_types::now_micros());
-    // Then what the packs now ask for, if that differs, once nothing in the
-    // log was sent by the old routes. If the log cannot be emptied (a table
-    // that cannot be written to), Helios runs as it did, by the routes the
-    // tables record, and tries again at its next start: a new pack waiting
-    // is better than no records taken.
+    // Where the log held something and the packs ask for what differs:
+    // that now, once nothing in the log was sent by the old routes. If the
+    // log cannot be emptied (a table that cannot be written to), Helios
+    // runs as it did, by the routes the tables record, and tries again at
+    // its next start: a new pack waiting is better than no records taken.
     if route::changes(&core.store, &wanted) {
         match core.empty_the_log().await {
             Ok(()) => {
@@ -613,6 +622,9 @@ pub async fn start(mut config: Config) -> Result<Running> {
             ),
         }
     }
+    // Only now is it known which derivations cannot run: one whose dataset
+    // had no table when the log was given again may have one since.
+    core.derivations.say_which_cannot_run();
     for target in &core.routes.read().unwrap().targets {
         tracing::info!(
             dataset = target.dataset,

@@ -1087,6 +1087,184 @@ async fn a_pack_added_later_takes_what_comes_after_and_one_removed_keeps_its_tab
     server.shutdown().await.unwrap();
 }
 
+/// What Helios logs as errors from here on, each as its message and then
+/// its fields, for as long as what is returned with them is held. They are
+/// those logged on the thread that asks, which is where a test's Helios
+/// starts and where it takes what it is sent: other tests' are not among
+/// them.
+fn errors_logged() -> (Errors, tracing::subscriber::DefaultGuard) {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    struct Kept(Errors);
+
+    struct Said(String);
+
+    impl tracing::field::Visit for Said {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            use std::fmt::Write;
+            match field.name() {
+                "message" => write!(self.0, "{value:?}").unwrap(),
+                name => write!(self.0, " {name}={value:?}").unwrap(),
+            }
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Kept {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut said = Said(String::new());
+            event.record(&mut said);
+            self.0.0.lock().unwrap().push(said.0);
+        }
+    }
+
+    let errors = Errors::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(tracing_subscriber::filter::LevelFilter::ERROR)
+        .with(Kept(errors.clone()));
+    (errors, tracing::subscriber::set_default(subscriber))
+}
+
+#[derive(Clone, Default)]
+struct Errors(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Errors {
+    /// Those that say a derivation cannot run.
+    fn of_derivations(&self) -> Vec<String> {
+        let all = self.0.lock().unwrap();
+        all.iter()
+            .filter(|error| error.starts_with("a derivation cannot run"))
+            .cloned()
+            .collect()
+    }
+}
+
+/// The derivations `/v1/derivations` lists whose names begin so, each with
+/// whether it is running and, where it is not, why.
+async fn derivations_of(client: &Client, pack: &str) -> Vec<(String, bool, Value)> {
+    client.get("/v1/derivations").await["derivations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|one| one["name"].as_str().unwrap().starts_with(pack))
+        .map(|one| {
+            (
+                one["name"].as_str().unwrap().to_string(),
+                one["running"].as_bool().unwrap(),
+                one["why"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// The packs Helios ships with, and among sshd's derivations one that
+/// reads a dataset no pack has a mapping for.
+fn packs_with_one_that_reads_nowhere(dir: &Path) -> std::path::PathBuf {
+    copy_dir(&packs(), dir);
+    std::fs::write(
+        dir.join("sshd/derivations/from_nowhere.yml"),
+        "title: Addresses seen where nothing is\nkind: aggregate\n\
+         dataset: sshd.from_nowhere\nreads: nowhere\n\
+         key:\n  address: src_endpoint.ip\nwithin: 1h\nwait: 0s\n\
+         when:\n  count:\n    gte: 2\n\
+         emit: |\n  .class_uid = 3002\n  .activity_id = 1\n  .src_endpoint.ip = .record.key.address\n",
+    )
+    .unwrap();
+    dir.to_path_buf()
+}
+
+const READS_NOWHERE: &str = "a derivation cannot run: it reads nowhere, and there is no such \
+                             dataset derivation=\"sshd/from_nowhere\"";
+
+#[tokio::test]
+async fn a_first_start_runs_every_derivation_and_says_of_none_that_it_cannot() {
+    // Nothing is there yet: the tables the derivations read are made at
+    // this start, and made before the derivations are taken up.
+    let dir = tempfile::tempdir().unwrap();
+    let (errors, _held) = errors_logged();
+    let server = start(with_packs(dir.path())).await.unwrap();
+    let client = Client::new(&server);
+    // Each of sshd's is there to be asked about: those its pack keeps as
+    // derivations, and what it keeps as rules that count.
+    let sshd = derivations_of(&client, "sshd/").await;
+    for entry in std::fs::read_dir(packs().join("sshd/derivations")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "yml") {
+            let name = format!("sshd/{}", path.file_stem().unwrap().to_str().unwrap());
+            assert!(sshd.iter().any(|(listed, ..)| *listed == name), "{name}");
+        }
+    }
+    assert!(!sshd.is_empty());
+    // And so with every other pack's.
+    for (name, running, why) in derivations_of(&client, "").await {
+        assert!(running && why.is_null(), "{name}: {why}");
+    }
+    assert_eq!(errors.of_derivations(), Vec::<String>::new());
+    server.shutdown().await.unwrap();
+
+    // Nor at the next start, when the tables are there already.
+    let server = start(with_packs(dir.path())).await.unwrap();
+    for (name, running, why) in derivations_of(&Client::new(&server), "").await {
+        assert!(running && why.is_null(), "{name}: {why}");
+    }
+    assert_eq!(errors.of_derivations(), Vec::<String>::new());
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_derivation_that_reads_what_no_pack_has_is_said_once_not_to_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let packs = tempfile::tempdir().unwrap();
+    let mut config = with_packs(dir.path());
+    config.packs = Some(packs_with_one_that_reads_nowhere(packs.path()));
+    let (errors, _held) = errors_logged();
+    let server = start(config).await.unwrap();
+    for (name, running, why) in derivations_of(&Client::new(&server), "sshd/").await {
+        match name.as_str() {
+            "sshd/from_nowhere" => {
+                assert!(!running, "{name}");
+                assert_eq!(why, "it reads nowhere, and there is no such dataset");
+            }
+            _ => assert!(running && why.is_null(), "{name}: {why}"),
+        }
+    }
+    assert_eq!(errors.of_derivations(), [READS_NOWHERE]);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn derivations_of_a_pack_added_while_the_log_held_records_run_once_it_is_written() {
+    // No packs yet, and a record still in the log when Helios stops.
+    let dir = tempfile::tempdir().unwrap();
+    let packs = tempfile::tempdir().unwrap();
+    let mut plain = config(dir.path());
+    plain.syslog_tcp = Some("127.0.0.1:0".parse().unwrap());
+    let server = start(plain).await.unwrap();
+    let client = Client::new(&server);
+    client.syslog(&server, &[ACCEPTED]).await;
+    client.wait_for("", 1).await;
+    server.abort();
+
+    // Started again with the packs. The log is given again before their
+    // tables can be made, and while it is no derivation has anything to
+    // read. Which of them cannot run is said of them as they are after:
+    // of the one that never will, and of no other.
+    let mut config = with_packs(dir.path());
+    config.packs = Some(packs_with_one_that_reads_nowhere(packs.path()));
+    let (errors, _held) = errors_logged();
+    let server = start(config).await.unwrap();
+    let client = Client::new(&server);
+    assert_eq!(client.stats().await["replayed_segments"], 1);
+    for (name, running, why) in derivations_of(&client, "").await {
+        assert_eq!(running, name != "sshd/from_nowhere", "{name}: {why}");
+    }
+    assert_eq!(errors.of_derivations(), [READS_NOWHERE]);
+    server.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn packs_that_cannot_be_used_stop_helios_starting_and_say_why() {
     let write = |dir: &Path, name: &str, dataset: &str, mapping: &str| {

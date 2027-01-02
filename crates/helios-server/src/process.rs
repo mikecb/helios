@@ -1444,6 +1444,7 @@ impl Core {
         self.derivations
             .take_up(&self.store, &derivations, &renewed)
             .await?;
+        self.derivations.say_which_cannot_run();
         let made = self.derivations.places();
         self.detections.take_up(&rules, &attacks, &renewed, &made);
         self.patterns.take_up(patterns)?;
