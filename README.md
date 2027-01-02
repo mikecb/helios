@@ -47,7 +47,9 @@ those; signals on a ring's members add up on the ring, and a pattern can be
 asked by the clock, of every account or every ring, over months. A pack's
 models learn from what is stored what is usual and say who does otherwise,
 each beside the simplest thing that could be done in its place, and the first
-learns the order accounts do things in. Where Helios
+learns the order accounts do things in. Logs sent long after they happened
+are too late for all of that as they arrive, and their history is taken in
+afterwards. Where Helios
 is told who people are, a case about somebody is read by those it is assigned
 to and never by whoever it names, a dataset is read by those its rule names,
 and what anybody asks is kept.
@@ -1592,6 +1594,78 @@ What to know about it:
 - Interactions and bindings make rows of the graph's tables and not events, and
   are not run again.
 - One replay takes ten minutes at most and compares 200,000 events at most.
+- `--as-it-happened` takes the events in the order they happened and not the
+  order they were received, as history is taken in (below): what that would
+  make, beside what the table holds.
+
+### Taking history in
+
+Derived events and edges are made of events as they arrive, and an event that
+arrives after its window has closed is late and makes nothing. So the old logs
+of a source that has just been connected are kept, under the times they say,
+and nothing is made of them: no edges, no sessions, no counts. `helios
+derivation list` says so, as `received after their window had closed`.
+Taking their history in makes what they would have made (DESIGN 6.7):
+
+```bash
+./target/release/helios derivation backfill sshd/user_to_host --from 31d --to 2027-01-02T14:29:00Z --by ada --note "a made-up month"
+```
+
+```text
+interaction sshd/user_to_host: An account was logged in to on a host over SSH, or tried
+names mean what dhcp/lease said they did
+2026-12-02T14:29:00Z to 2026-12-03T14:29:00Z: read 0, made 0, 0 held already, 0 new in 0 rows, nothing to write
+2026-12-03T14:29:00Z to 2026-12-04T14:29:00Z: read 881, made 881, 0 held already, 881 new in 881 rows, written
+2026-12-04T14:29:00Z to 2026-12-05T14:29:00Z: read 893, made 893, 0 held already, 893 new in 893 rows, written
+...
+2027-01-01T14:29:00Z to 2027-01-02T14:29:00Z: read 936, made 936, 0 held already, 936 new in 936 rows, written
+in all: read 20637, made 20637, 0 held already, 20637 new in 20637 rows
+note: nothing is said of what was written: no rule, baseline or pattern was asked about it, it is not in the feeds, and what reads this dataset has not been given it
+```
+
+(From a run on a made-up month of logins, sent that day: `helios bench
+--logins 300 --moved 12`.)
+
+It runs the derivation over what is stored in the order it happened, each
+event as if Helios had received it then, starting with nothing held, and
+writes what it makes that the derivation's table does not hold: events to its
+own table, an interaction's rows to the table of edges, which the graph takes
+at once. It asks a day at a time (`--at-a-time`); each asking reads a little
+before and after its day, by as long as the derivation may hold anything.
+`--to` must be far enough back that the running derivation is done with that
+time: no later than now less its window and its wait. `--dry-run` says what
+would be written and writes nothing. `POST
+/v1/derivations/{pack}/{name}/backfill` with `{"from", "to", "by", "note",
+"write"}` is one asking.
+
+What to know about it:
+
+- What the table holds is left as it is. A derived event is known by its id,
+  which is the same whenever it is made, so asking twice writes once, and
+  history taken in never changes what was made as events arrived. It does
+  not correct either: send all the old logs first, then take their history
+  in. Logs of another source that arrive after a stretch was taken in are
+  not added to the events already made of it.
+- Nothing is said of what is written. No rule, baseline, pattern or ring is
+  asked about it, nothing of it is in the [feeds](#feeds), and no signal is
+  made. To ask a detection about history, [replay it](#detections-and-signals).
+- It runs one derivation. What reads another's events is taken in after it,
+  and reads what was written for it.
+- Names mean what they meant: the bindings that are running run beside it
+  over the same time, so an address in an old login is the interface it was
+  lent to then. Bindings themselves are not taken in, and `/v1/graph/meant`
+  does not learn from it what a name meant a month ago.
+- It believes the time an event says. What learns what is usual (`new`,
+  `silent`, a rate) begins with nothing at the start of what it reads.
+- Each asking that wrote anything is kept, with who asked: `helios derivation
+  backfills`, `GET /v1/backfills`. It is the only account of which rows were
+  not made as their events arrived. Whoever asks must be allowed to read what
+  the derivation reads and what it makes, which for edges is the graph.
+- One asking writes half a million rows at most and takes ten minutes at
+  most; it writes nothing unless it finishes. It is asked of the node that
+  keeps the store.
+- Sending the old logs is as it was: each is an event as it arrives, and a
+  detection that is on is asked about it then.
 
 ### The graph
 
@@ -2211,13 +2285,15 @@ host none of them does scores 13.5.
 
 A model of this kind needs the edges to be there, and edges are made of
 events as they arrive. Where its derivation has not been running for as long
-as the model reads back, there is nothing for it to read: a month of old
-logs sent today makes no edges at all. So `helios bench --logins 300 --moved
-12 --into <dir>` does not send anything. It puts a made-up month of logins
-through the `sshd` pack's own mapping and derivations, as if each line
-arrived when it says it happened, and writes the edges into a new data
-directory for `helios serve --data-dir <dir>` to be started on. Whoever asks
-a model of this kind must be allowed to read its dataset and the graph both.
+as the model reads back, a month of old logs sent today makes no edges at
+all until [their history is taken in](#taking-history-in). `helios bench
+--logins 300 --moved 12` sends a made-up month of logins that way, a month
+late, and `helios derivation backfill sshd/user_to_host` makes its edges.
+With `--into <dir>` it sends nothing: it puts the lines through the `sshd`
+pack's own mapping and derivations, as if each arrived when it says it
+happened, and writes the edges into a new data directory for `helios serve
+--data-dir <dir>` to be started on. Whoever asks a model of this kind must
+be allowed to read its dataset and the graph both.
 
 What it does not do:
 
@@ -2251,10 +2327,10 @@ What it does not do:
 - A model that weighs texts weighs at most fifty thousand different ones at
   an asking. It is not for a column that is different in every event, which
   wants a search that does not compare every text with every other.
-- A model of edges can be asked only of edges made as their events arrived,
-  so it has nothing to say of history that was loaded afterwards, and there
-  is no way to load history so that it has. What it is tried on here was
-  written into a store before Helios was started on it.
+- A model of edges reads the edges there are. Of old logs it has nothing to
+  say until [their history is taken in](#taking-history-in), which is a
+  thing a person does and not something a model asks for. It has been tried
+  only on made-up months.
 - It goes by one derivation's edges, and by nothing else about who is like
   whom. An account that logs in once to another team's host to help them is
   weighed as one that was taken and did the same: on the made-up months the
@@ -2329,9 +2405,10 @@ the changes after it. What to know about it:
   need a summary for each hour or day, asked first (DESIGN 8.2).
 - A proposal is for a pack of one dataset. A pack that defines several is
   changed by hand.
-- A pattern on a schedule looks back over what Helios watched as it
-  happened. An event that arrives after its minute is over makes no edge, so
-  old logs loaded today give it nothing to look back over. The two the sshd
+- A pattern on a schedule looks back over the edges there are. An event
+  that arrives after its minute is over makes no edge, so old logs sent
+  today give it nothing to look back over until [their history is taken
+  in](#taking-history-in). The two the sshd
   pack ships have been run over months only in their cases, which are made
   up. Each is asked of twenty thousand entities at most, and says when
   there were more.
@@ -2795,6 +2872,31 @@ builder or the flush; not yet profiled), not by the machine.
   and nothing else. Not measured: anything a real API logged, a month that
   has compacted (this one had ten small files an hour), the model asked hour
   after hour as it would be in use, or asked in S3.
+- **Taking history in** (after step 9). `helios bench --logins 300 --moved
+  12` sends the made-up month of logins described in the next entry to a
+  running Helios with the shipped packs, as old logs are sent: today, a
+  month late. Then `helios derivation backfill sshd/user_to_host --from 31d`,
+  a day at a time, and `helios model try sshd/host_none_like_it_use --back
+  2d`:
+
+  | Accounts | Logins sent | Edges made as they arrived | Rows of edges taken in | Taking in | Server's peak memory | The model names | Its baseline names |
+  |---|---|---|---|---|---|---|---|
+  | 300 | 20,637 | none: all late | 20,637 | 6.5 s | 275 MB | 13: 12 taken, 1 other | 18 |
+  | 3,000 | 206,214 | none: all late | 206,214 | 20 s | 559 MB | 131: 120 taken, 11 others | 153 |
+
+  The model's answers are those of the next entry's first and last rows,
+  where the same months' edges were written into a store before Helios
+  started: the months are made up again at each run and differ by the
+  seconds between runs, so the answers were compared and not the rows. Asked
+  again for the whole month at once at 300 accounts, it read the 20,637
+  logins, found all 20,637 rows held and wrote nothing. No signal was made.
+  A test does the same with a handful of lines sent three days late: an
+  aggregate, a sequence that reads it, two interactions, and a login from an
+  address a DHCP lease of an hour before gives to an interface. Not
+  measured: real logs of any kind; history beside events that did arrive in
+  time for the same windows, beyond one event in that test; a stretch
+  with more rows than one asking writes; a derivation that learns; more than
+  one node; S3.
 - **A model of the graph's edges, against how rare an edge is** (step 9).
   `helios bench --logins 300 --moved 12 --into <dir>` makes up thirty days
   of logins over SSH: accounts in teams of ten, each using three to five of
@@ -2852,9 +2954,10 @@ builder or the flush; not yet profiled), not by the machine.
   accounts and 206,000 logins; making the month's edges took 24 s. Not
   measured: any real host's logins, where accounts are shared, named
   differently on each host, or used by programs; a month in which teams are
-  not so tidy; a month of edges made by a running Helios and not written
-  beside it (a test has it read one such edge among those written); the
-  model asked hour after hour; more than one derivation's edges at once.
+  not so tidy; a month of edges made by a running Helios as the logins
+  arrived (the entry above has it make them of the month sent late, and a
+  test has the model read one edge made as it arrived among those written);
+  the model asked hour after hour; more than one derivation's edges at once.
 - **A model that weighs texts, against counting them** (step 9). The same
   made-up month, now with clients: each account's program says what it is,
   one in four goes over to its next version within the month, one in fifty is

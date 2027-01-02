@@ -49,9 +49,9 @@ const MOST_PLACES: usize = 12;
 /// come in time or too late.
 const STEP: i64 = 1_000_000;
 /// The longest before the time asked about that reading starts.
-const LONGEST_LEAD: i64 = 35 * MICROS_A_DAY;
+pub(crate) const LONGEST_LEAD: i64 = 35 * MICROS_A_DAY;
 
-const MICROS_A_DAY: i64 = 86_400_000_000;
+pub(crate) const MICROS_A_DAY: i64 = 86_400_000_000;
 
 /// What is not held against an event when two tellings of it are compared:
 /// when Helios said it, and which text of the derivation said it.
@@ -73,6 +73,9 @@ pub struct Report {
     pub version: String,
     /// Whether the text run is the one the pack has.
     pub as_the_pack_has_it: bool,
+    /// Whether events were taken as they happened, as history is taken
+    /// in, and not as they were received.
+    pub as_it_happened: bool,
     /// The texts the stored events were made by, and how many by each.
     pub stored_versions: BTreeMap<String, u64>,
     /// The events compared are those that began from this, to before that.
@@ -103,7 +106,7 @@ pub struct Report {
     pub seconds: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct Read {
     pub dataset: String,
     pub events: u64,
@@ -224,7 +227,7 @@ fn micros(text: &str) -> Option<i64> {
         })
 }
 
-fn rfc3339(micros: i64) -> String {
+pub(crate) fn rfc3339(micros: i64) -> String {
     chrono::DateTime::from_timestamp_micros(micros)
         .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
         .unwrap_or_else(|| micros.to_string())
@@ -336,17 +339,60 @@ fn logged(batch: &RecordBatch) -> Result<Vec<i64>> {
         .collect())
 }
 
+/// A batch of events with each said to have been received when it says
+/// it happened: history, taken as it happened (DESIGN 6.7).
+fn as_it_happened(batch: RecordBatch) -> Result<RecordBatch> {
+    let schema = batch.schema();
+    let at = schema
+        .index_of("metadata")
+        .context("events have no metadata")?;
+    let metadata = batch
+        .column(at)
+        .as_any()
+        .downcast_ref::<StructArray>()
+        .context("events have no metadata")?;
+    let time = batch
+        .column_by_name("time")
+        .context("events have no time")?;
+    let (fields, mut columns, nulls) = metadata.clone().into_parts();
+    let logged = fields
+        .iter()
+        .position(|field| field.name() == "logged_time")
+        .context("events do not say when they were received")?;
+    columns[logged] = cast(time, fields[logged].data_type())?;
+    let metadata = StructArray::try_new(fields, columns, nulls)?;
+    let mut all = batch.columns().to_vec();
+    all[at] = Arc::new(metadata);
+    Ok(RecordBatch::try_new(schema, all)?)
+}
+
 /// One dataset's events, in the order they were received.
-struct Feed {
-    dataset: String,
+pub(crate) struct Feed {
+    pub(crate) dataset: String,
     stream: SendableRecordBatchStream,
+    /// Whether each event is taken as received when it happened, whenever
+    /// it was in truth received.
+    happened: bool,
     /// The batch being taken from, when each of its rows was received,
     /// and the row to take next.
     at: Option<(RecordBatch, Vec<i64>, usize)>,
-    events: u64,
+    pub(crate) events: u64,
 }
 
 impl Feed {
+    /// A feed of what a query gives, which must give it in the order of
+    /// the clock it is taken by: when each was received, or, for history
+    /// taken as it happened, when each happened.
+    pub(crate) fn of(dataset: &str, stream: SendableRecordBatchStream, happened: bool) -> Feed {
+        Feed {
+            dataset: dataset.to_string(),
+            stream,
+            happened,
+            at: None,
+            events: 0,
+        }
+    }
+
     /// Has a row ready if there is one left. False at the end.
     async fn fill(&mut self) -> Result<bool> {
         loop {
@@ -361,7 +407,10 @@ impl Feed {
                     return Ok(false);
                 }
                 Some(batch) => {
-                    let batch = batch?;
+                    let batch = match self.happened {
+                        true => as_it_happened(batch?)?,
+                        false => batch?,
+                    };
                     let times = logged(&batch)?;
                     self.at = Some((batch, times, 0));
                 }
@@ -393,9 +442,112 @@ impl Feed {
     }
 }
 
+/// The events of one dataset that a derivation reads, from `span.0` to
+/// before `span.1`. A derived event is counted when it was told of, and
+/// is one event however often it was: the telling its reader takes. Any
+/// other is given in the order it was received, or, where `happened`, in
+/// the order it happened and as if it had been received then.
+pub(crate) async fn feed(
+    api: &Api,
+    tables: &HashMap<String, String>,
+    (dataset, takes): (&str, Takes),
+    (read_from, read_to): (i64, i64),
+    memory: &helios_query::Limits,
+    happened: bool,
+) -> Result<Feed> {
+    let table = tables
+        .get(dataset)
+        .with_context(|| format!("no table holds {dataset}"))?;
+    let is_derived = api.core.derivations.table(dataset).is_some();
+    let sql = if is_derived {
+        let telling = match takes {
+            Takes::Final => "helios.is_open = false",
+            Takes::First => "(helios.is_open = true OR helios.revision <= 1)",
+        };
+        format!(
+            "SELECT * FROM \"{table}\" WHERE metadata.logged_time >= \
+             to_timestamp_micros({read_from}) AND metadata.logged_time < \
+             to_timestamp_micros({read_to}) AND {telling} ORDER BY metadata.logged_time"
+        )
+    } else {
+        let order = match happened {
+            true => "time",
+            false => "metadata.logged_time",
+        };
+        format!(
+            "SELECT * FROM \"{table}\" WHERE time >= to_timestamp_micros({read_from}) \
+             AND time < to_timestamp_micros({read_to}) ORDER BY {order}"
+        )
+    };
+    let stream = helios_query::query(&api.core.store, &api.core.every_event, &sql, memory).await?;
+    Ok(Feed::of(dataset, stream, happened && !is_derived))
+}
+
+/// Gives what the feeds hold to an engine in the order of their clock,
+/// closing windows as the clock passes them and once more at `end`, and
+/// hands on what is made. `read` counts the events given.
+pub(crate) async fn run_through(
+    feeds: &mut [Feed],
+    mut engine: Engine,
+    bounds: helios_types::TimeBounds,
+    end: i64,
+    read: &mut u64,
+    mut made: impl FnMut(Vec<helios_derive::Made>) -> Result<()>,
+) -> Result<Engine> {
+    loop {
+        let mut first: Option<usize> = None;
+        for at in 0..feeds.len() {
+            if feeds[at].fill().await?
+                && first.is_none_or(|first| feeds[at].next_time() < feeds[first].next_time())
+            {
+                first = Some(at);
+            }
+        }
+        let Some(first) = first else {
+            break;
+        };
+        // As far as the next of any other, so that what was received
+        // first is taken first.
+        let until = feeds
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| *at != first)
+            .map(|(_, feed)| feed.next_time())
+            .min()
+            .unwrap_or(i64::MAX);
+        let (batch, first_at, last_at) = feeds[first].take(until);
+        *read += batch.num_rows() as u64;
+        let dataset = feeds[first].dataset.clone();
+        let (back, told) = tokio::task::spawn_blocking(move || {
+            // What the clock had closed before these came is closed
+            // first, as it was when they arrived.
+            let mut told = Vec::new();
+            if first_at != i64::MIN {
+                told.extend(engine.close(first_at.saturating_sub(1), bounds));
+            }
+            told.extend(engine.take(&dataset, &batch, bounds));
+            if last_at != i64::MIN {
+                told.extend(engine.close(last_at, bounds));
+            }
+            (engine, told)
+        })
+        .await?;
+        engine = back;
+        made(told)?;
+    }
+    // And what the clock has closed since, as it would have.
+    let (engine, told) = tokio::task::spawn_blocking(move || {
+        let told = engine.close(end, bounds);
+        (engine, told)
+    })
+    .await?;
+    made(told)?;
+    Ok(engine)
+}
+
 /// The derivation compiled alone, against every dataset there is but its
 /// own.
-fn compiled(
+pub(crate) fn compiled(
     api: &Api,
     name: &str,
     text: &str,
@@ -441,6 +593,7 @@ pub(crate) async fn rederive(
     who: &crate::people::Who,
     kept: &crate::derive::KeptDerivation,
     text: Option<&str>,
+    happened: bool,
     from: i64,
     to: i64,
 ) -> Result<Report, NotReplayed> {
@@ -547,88 +700,30 @@ pub(crate) async fn rederive(
         // What it reads, each dataset in the order it was received.
         let mut feeds: Vec<Feed> = Vec::new();
         for dataset in definition.reads.all() {
-            let table = tables
-                .get(dataset)
-                .with_context(|| format!("no table holds {dataset}"))?;
-            let is_derived = api.core.derivations.table(dataset).is_some();
-            // A derived event is counted when it was told of, and is one
-            // event however often it was: the telling its reader takes.
-            let sql = if is_derived {
-                let telling = match definition.takes {
-                    Takes::Final => "helios.is_open = false",
-                    Takes::First => "(helios.is_open = true OR helios.revision <= 1)",
-                };
-                format!(
-                    "SELECT * FROM \"{table}\" WHERE metadata.logged_time >= \
-                     to_timestamp_micros({read_from}) AND metadata.logged_time < \
-                     to_timestamp_micros({read_to}) AND {telling} ORDER BY metadata.logged_time"
+            let span = (read_from, read_to);
+            feeds.push(
+                feed(
+                    api,
+                    &tables,
+                    (dataset, definition.takes),
+                    span,
+                    &memory,
+                    happened,
                 )
-            } else {
-                format!(
-                    "SELECT * FROM \"{table}\" WHERE time >= to_timestamp_micros({read_from}) \
-                     AND time < to_timestamp_micros({read_to}) ORDER BY metadata.logged_time"
-                )
-            };
-            let stream =
-                helios_query::query(&api.core.store, &api.core.every_event, &sql, &memory).await?;
-            feeds.push(Feed {
-                dataset: dataset.to_string(),
-                stream,
-                at: None,
-                events: 0,
-            });
+                .await?,
+            );
         }
 
-        let bounds = api.core.time_bounds;
-        let mut engine = Engine::new(vec![derivation.clone()]);
-        loop {
-            let mut first: Option<usize> = None;
-            for at in 0..feeds.len() {
-                if feeds[at].fill().await?
-                    && first.is_none_or(|first| feeds[at].next_time() < feeds[first].next_time())
-                {
-                    first = Some(at);
-                }
-            }
-            let Some(first) = first else {
-                break;
-            };
-            // As far as the next of any other, so that what was received
-            // first is taken first.
-            let until = feeds
-                .iter()
-                .enumerate()
-                .filter(|(at, _)| *at != first)
-                .map(|(_, feed)| feed.next_time())
-                .min()
-                .unwrap_or(i64::MAX);
-            let (batch, first_at, last_at) = feeds[first].take(until);
-            read_so_far += batch.num_rows() as u64;
-            let dataset = feeds[first].dataset.clone();
-            let (back, told) = tokio::task::spawn_blocking(move || {
-                // What the clock had closed before these came is closed
-                // first, as it was when they arrived.
-                let mut told = Vec::new();
-                if first_at != i64::MIN {
-                    told.extend(engine.close(first_at.saturating_sub(1), bounds));
-                }
-                told.extend(engine.take(&dataset, &batch, bounds));
-                if last_at != i64::MIN {
-                    told.extend(engine.close(last_at, bounds));
-                }
-                (engine, told)
-            })
-            .await?;
-            engine = back;
-            take_made(&mut made, told, &shape, from, to)?;
-        }
-        // And what the clock has closed since, as it would have.
-        let (engine, told) = tokio::task::spawn_blocking(move || {
-            let told = engine.close(now, bounds);
-            (engine, told)
-        })
+        let engine = Engine::new(vec![derivation.clone()]);
+        let engine = run_through(
+            &mut feeds,
+            engine,
+            api.core.time_bounds,
+            now,
+            &mut read_so_far,
+            |told| take_made(&mut made, told, &shape, from, to),
+        )
         .await?;
-        take_made(&mut made, told, &shape, from, to)?;
         if let Some(running) = engine.running().first() {
             counts = running.counts().clone();
         }
@@ -787,7 +882,14 @@ pub(crate) async fn rederive(
             rfc3339(read_to)
         ));
     }
-    if counts.missed > 0 || counts.late > 0 {
+    if happened {
+        notes.push(
+            "events were taken in the order they happened, each as if it had been received \
+             then, as history is taken in: what was made as they arrived was made of those \
+             that came in time, and may differ for that alone"
+                .to_string(),
+        );
+    } else if counts.missed > 0 || counts.late > 0 {
         notes.push(
             "events are taken in the order they were received, as they were when they arrived; \
              which were too late for their window is judged the same way, and is counted below"
@@ -801,6 +903,7 @@ pub(crate) async fn rederive(
         kind: definition.kind.as_str().to_string(),
         dataset: definition.dataset.clone(),
         as_the_pack_has_it: version == helios_derive::derivation::version(&kept.derivation.source),
+        as_it_happened: happened,
         version,
         stored_versions,
         from: rfc3339(from),
@@ -908,6 +1011,52 @@ mod tests {
         let mut differs = Vec::new();
         places(&compared(&stored), &compared(&now), "", &mut differs);
         assert_eq!(differs, ["count", "helios.key.user", "severity_id"]);
+    }
+
+    #[test]
+    fn an_event_taken_as_it_happened_says_it_was_received_then() {
+        use arrow::array::{ArrayRef, StringArray};
+        use arrow::datatypes::{Field, Fields};
+        let time = DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()));
+        let inner = Fields::from(vec![
+            Field::new("logged_time", time.clone(), true),
+            Field::new("uid", DataType::Utf8, true),
+        ]);
+        let at = |micros: Vec<i64>| -> ArrayRef {
+            Arc::new(TimestampMicrosecondArray::from(micros).with_timezone("UTC"))
+        };
+        let metadata = StructArray::try_new(
+            inner.clone(),
+            vec![
+                at(vec![9_000_000_000, 9_000_000_001]),
+                Arc::new(StringArray::from(vec!["a", "b"])),
+            ],
+            None,
+        )
+        .unwrap();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("time", time, false),
+            Field::new("metadata", DataType::Struct(inner), false),
+        ]));
+        let batch = RecordBatch::try_new(schema, vec![at(vec![5, 70_000_000]), Arc::new(metadata)])
+            .unwrap();
+        // Both came a long time after they happened.
+        assert_eq!(logged(&batch).unwrap(), [9_000_000_000, 9_000_000_001]);
+        let happened = as_it_happened(batch.clone()).unwrap();
+        assert_eq!(logged(&happened).unwrap(), [5, 70_000_000]);
+        // And nothing else of them is changed.
+        assert_eq!(happened.schema(), batch.schema());
+        assert_eq!(happened.column(0), batch.column(0));
+        let metadata = happened.column(1).as_any().downcast_ref::<StructArray>();
+        assert_eq!(
+            metadata.unwrap().column(1),
+            batch
+                .column(1)
+                .as_any()
+                .downcast_ref::<StructArray>()
+                .unwrap()
+                .column(1)
+        );
     }
 
     #[test]

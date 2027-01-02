@@ -76,6 +76,8 @@ pub(crate) fn router(api: Api, config: &Config) -> Router {
         .route("/v1/attacks", get(attacks))
         .route("/v1/derivations", get(derivations))
         .route("/v1/derivations/{pack}/{name}/replay", post(rederive))
+        .route("/v1/derivations/{pack}/{name}/backfill", post(backfill))
+        .route("/v1/backfills", get(backfills))
         .route("/v1/graph/neighbours", get(graph_neighbours))
         .route("/v1/graph/between", get(graph_between))
         .route("/v1/graph/walk", get(graph_walk))
@@ -1298,10 +1300,91 @@ async fn rederive(
         );
     };
     let derivation = asked.derivation.as_deref();
-    match crate::rederive::rederive(&api, &who, &kept, derivation, from, to).await {
+    let happened = asked.as_it_happened;
+    match crate::rederive::rederive(&api, &who, &kept, derivation, happened, from, to).await {
         Ok(report) => Json(report).into_response(),
         Err(why) => not_replayed(why),
     }
+}
+
+/// What taking history in is asked with.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackfillAsked {
+    /// The event times to cover, as RFC 3339: from this, to before that.
+    from: String,
+    to: String,
+    /// Who asks. Whoever writes must say.
+    #[serde(default)]
+    by: String,
+    #[serde(default)]
+    note: String,
+    /// Whether to write what is made. Where not, it is only said.
+    #[serde(default = "yes")]
+    write: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// `POST /v1/derivations/{pack}/{name}/backfill`: the derivation run over
+/// what is stored as it happened, and what it makes that its table does
+/// not hold written there (DESIGN 6.7).
+async fn backfill(
+    State(api): State<Api>,
+    Extension(who): Extension<Who>,
+    Path((pack, name)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let expected = || {
+        error(
+            StatusCode::BAD_REQUEST,
+            r#"expected {"from": "2026-12-01T00:00:00Z", "to": "2026-12-02T00:00:00Z", "by": "who asks", "note": "why", "write": true}"#,
+        )
+    };
+    let Ok(asked) = serde_json::from_slice::<BackfillAsked>(&body) else {
+        return expected();
+    };
+    let micros = |text: &str| {
+        chrono::DateTime::parse_from_rfc3339(text)
+            .ok()
+            .map(|time| time.timestamp_micros())
+    };
+    let (Some(from), Some(to)) = (micros(&asked.from), micros(&asked.to)) else {
+        return expected();
+    };
+    if asked.write && asked.by.trim().is_empty() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "who takes history in must be said: it is written, and kept that it was",
+        );
+    }
+    let id = format!("{pack}/{name}");
+    let Some(kept) = api.core.derivations.kept(&id) else {
+        return error(
+            StatusCode::NOT_FOUND,
+            &format!("no pack has a derivation {id}"),
+        );
+    };
+    let by = who.by(asked.by.trim());
+    let asked = crate::history::Asked {
+        by: &by,
+        note: asked.note.trim(),
+        write: asked.write,
+        from,
+        to,
+    };
+    match crate::history::backfill(&api, &who, &kept, &asked).await {
+        Ok(loaded) => Json(loaded).into_response(),
+        Err(why) => not_replayed(why),
+    }
+}
+
+/// `GET /v1/backfills`: what history has been taken in: which derivation
+/// over what time, who asked, and what was written.
+async fn backfills(State(api): State<Api>, Extension(who): Extension<Who>) -> Response {
+    Json(json!({ "backfills": crate::history::listed(&api, &who) })).into_response()
 }
 
 /// `GET /v1/derivations`: every derivation the packs have, whether it is
@@ -1376,6 +1459,10 @@ struct ReplayAsked {
     /// For a derivation: the text to run in place of the pack's.
     #[serde(default)]
     derivation: Option<String>,
+    /// For a derivation: whether its events are taken as they happened,
+    /// as history is taken in, and not as they were received.
+    #[serde(default)]
+    as_it_happened: bool,
 }
 
 impl ReplayAsked {

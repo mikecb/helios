@@ -466,6 +466,18 @@ impl Derivations {
             .collect()
     }
 
+    /// The bindings that are running: what says what a name means.
+    pub fn bindings(&self) -> Vec<std::sync::Arc<helios_derive::Derivation>> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .engine
+            .running()
+            .iter()
+            .filter(|running| running.derivation.definition.kind == helios_derive::Kind::Binding)
+            .map(|running| running.derivation.clone())
+            .collect()
+    }
+
     /// What says which of the nodes that share the deciding want an
     /// event, as the derivations are now.
     pub fn router(&self) -> std::sync::Arc<helios_derive::Router> {

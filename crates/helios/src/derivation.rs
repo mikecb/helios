@@ -53,6 +53,53 @@ enum DerivationCommand {
         /// The time to compare to, and not including. Now, if not given.
         #[arg(long)]
         to: Option<String>,
+        /// Take the events in the order they happened, each as if it had
+        /// been received then, as `backfill` does: to see what taking
+        /// history in would make beside what the table holds.
+        #[arg(long)]
+        as_it_happened: bool,
+        /// Print it all as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Take history in: run a derivation over what is stored in the order
+    /// it happened, as if each event had been received when it happened,
+    /// and write what it makes that its table does not hold. For events
+    /// that were sent long after they happened, which were too late for
+    /// their windows as they arrived. What is in the table is left as it
+    /// is, so asking twice writes once; no rule, baseline or pattern is
+    /// asked about what is written.
+    Backfill {
+        /// The derivation: its pack and its name, `sshd/user_to_host`.
+        derivation: String,
+        /// The time to take history in from, by when each derived event
+        /// began: a time as RFC 3339 (`2026-12-01T00:00:00Z`), or how long
+        /// before `--to` (`24h`, `30d`).
+        #[arg(long)]
+        from: String,
+        /// The time to take it in to, and not including. It must be far
+        /// enough back that the derivation is done with it as it runs.
+        #[arg(long)]
+        to: String,
+        /// How much time is asked for at once. Each asking stands alone.
+        #[arg(long, default_value = "1d")]
+        at_a_time: String,
+        /// Who asks. Recorded as given.
+        #[arg(long, env = "USER")]
+        by: String,
+        /// Why.
+        #[arg(long, default_value = "")]
+        note: String,
+        /// Say what would be written, and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print each answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// What history has been taken in: which derivation over what time,
+    /// who asked, and what was written.
+    Backfills {
         /// Print it all as JSON.
         #[arg(long)]
         json: bool,
@@ -86,13 +133,18 @@ fn show_replay(report: &Value) {
         plain(text(&report["title"]))
     );
     println!(
-        "{} as {}, run {}",
+        "{} as {}, run {}{}",
         text(&report["kind"]).replace('_', " "),
         text(&report["dataset"]),
         if report["as_the_pack_has_it"] == Value::Bool(true) {
             "as the pack has it"
         } else {
             "as the text given has it"
+        },
+        if report["as_it_happened"] == Value::Bool(true) {
+            ", over events taken as they happened"
+        } else {
+            ""
         }
     );
     println!(
@@ -302,6 +354,7 @@ pub async fn run(args: DerivationArgs) -> Result<()> {
             instead,
             from,
             to,
+            as_it_happened,
             json,
         } => {
             let to = match &to {
@@ -322,6 +375,9 @@ pub async fn run(args: DerivationArgs) -> Result<()> {
                 );
             };
             let mut asked = json!({"from": rfc3339(from)?, "to": rfc3339(to)?});
+            if as_it_happened {
+                asked["as_it_happened"] = Value::Bool(true);
+            }
             if let Some(path) = &instead {
                 asked["derivation"] = Value::String(
                     std::fs::read_to_string(path)
@@ -336,6 +392,154 @@ pub async fn run(args: DerivationArgs) -> Result<()> {
             } else {
                 show_replay(&report);
             }
+        }
+        DerivationCommand::Backfill {
+            derivation,
+            from,
+            to,
+            at_a_time,
+            by,
+            note,
+            dry_run,
+            json,
+        } => {
+            let to = time(&to).with_context(|| format!("--to {to} is not a time as RFC 3339"))?;
+            let from = match (time(&from), span(&from)) {
+                (Some(from), _) => from,
+                (None, Some(span)) => to - span,
+                (None, None) => bail!(
+                    "--from {from} is neither a time as RFC 3339 nor a length of time such as 24h or 30d"
+                ),
+            };
+            let step = span(&at_a_time).filter(|step| *step > 0).with_context(|| {
+                format!("--at-a-time {at_a_time} is not a length of time such as 6h or 1d")
+            })?;
+            if from >= to {
+                bail!("--from must be before --to");
+            }
+            let Some((pack, name)) = derivation.split_once('/') else {
+                bail!(
+                    "{derivation} is not a derivation: one is named by its pack and its name, as sshd/user_to_host"
+                );
+            };
+            let path = format!("/v1/derivations/{pack}/{name}/backfill");
+            let (mut made, mut held, mut new, mut rows, mut read) = (0, 0, 0, 0, 0);
+            let mut notes: Vec<String> = Vec::new();
+            let mut at = from;
+            while at < to {
+                let until = (at + step).min(to);
+                let asked = json!({
+                    "from": rfc3339(at)?,
+                    "to": rfc3339(until)?,
+                    "by": by,
+                    "note": note,
+                    "write": !dry_run,
+                });
+                let loaded = client.post(&path, asked).await.with_context(|| {
+                    format!(
+                        "taking in {} to {}; what is before it {}",
+                        rfc3339(at).unwrap_or_default(),
+                        rfc3339(until).unwrap_or_default(),
+                        if dry_run || at == from {
+                            "was not written"
+                        } else {
+                            "is written, and asking again from here goes on"
+                        }
+                    )
+                })?;
+                if json {
+                    println!("{}", serde_json::to_string(&loaded)?);
+                } else {
+                    if at == from {
+                        println!(
+                            "{} {}: {}",
+                            text(&loaded["kind"]).replace('_', " "),
+                            text(&loaded["derivation"]),
+                            plain(text(&loaded["title"]))
+                        );
+                        let beside: Vec<&str> = loaded["names_by"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect();
+                        if !beside.is_empty() {
+                            println!("names mean what {} said they did", beside.join(", "));
+                        }
+                    }
+                    let events: u64 = loaded["reads"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|one| count(&one["events"]))
+                        .sum();
+                    println!(
+                        "{} to {}: read {events}, made {}, {} held already, {} new in {} rows{}",
+                        text(&loaded["from"]),
+                        text(&loaded["to"]),
+                        count(&loaded["made"]),
+                        count(&loaded["held"]),
+                        count(&loaded["new"]),
+                        count(&loaded["rows"]),
+                        match (dry_run, loaded["written"] == Value::Bool(true)) {
+                            (true, _) => "",
+                            (false, true) => ", written",
+                            (false, false) => ", nothing to write",
+                        }
+                    );
+                    read += events;
+                }
+                made += count(&loaded["made"]);
+                held += count(&loaded["held"]);
+                new += count(&loaded["new"]);
+                rows += count(&loaded["rows"]);
+                for one in loaded["notes"].as_array().into_iter().flatten() {
+                    // Said once, however many stretches say it: without
+                    // the numbers that differ from one to the next.
+                    let said = plain(text(one));
+                    let alike = |text: &str| -> String {
+                        text.chars().filter(|c| !c.is_ascii_digit()).collect()
+                    };
+                    if !notes.iter().any(|note| alike(note) == alike(&said)) {
+                        notes.push(said);
+                    }
+                }
+                at = until;
+            }
+            if !json {
+                println!(
+                    "in all: read {read}, made {made}, {held} held already, {new} new in {rows} rows{}",
+                    if dry_run { "; nothing was written" } else { "" }
+                );
+                for note in notes {
+                    println!("note: {note}");
+                }
+            }
+        }
+        DerivationCommand::Backfills { json } => {
+            let all = client.get("/v1/backfills").await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&all)?);
+                return Ok(());
+            }
+            let all = all["backfills"].as_array().cloned().unwrap_or_default();
+            for one in &all {
+                println!(
+                    "{}  {:<36} {} to {}: {} new in {} rows, by {}{}",
+                    text(&one["at"]),
+                    text(&one["derivation"]),
+                    text(&one["from"]),
+                    text(&one["to"]),
+                    count(&one["new"]),
+                    count(&one["rows"]),
+                    plain(text(&one["by"])),
+                    match text(&one["note"]) {
+                        "" => String::new(),
+                        note => format!(": {}", plain(note)),
+                    }
+                );
+            }
+            println!("history was taken in {} times", all.len());
         }
     }
     Ok(())

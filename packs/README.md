@@ -690,6 +690,19 @@ derivation: events received after their window had closed (`late`: a longer
 `wait` would have kept them), events that were in time when their window had
 already been closed by newer ones (`missed`), and events left out for `most`.
 
+**Old logs are late, and are taken in afterwards.** Logs sent long after
+they happened are kept under the times they say, and every one of them is
+late: nothing is made of them as they arrive. `helios derivation backfill
+<pack>/<name> --from <time> --to <time> --by <who>` runs the derivation over
+what is stored in the order it happened, as if each event had been received
+then, and writes what it makes that its table does not hold. It asks a day at
+a time. What the table holds is left as it is, so asking twice writes once.
+What reads another derivation's events is taken in after it. No rule, baseline
+or pattern is asked about what is written, and nothing of it is published:
+history is there to be read. `--dry-run` says what would be written.
+A binding is not taken in, but runs beside what is, so that a name in an old
+event means what it meant then.
+
 **A change can be seen before it is made.** `helios derivation replay
 <pack>/<name> --from 7d --as <file>` runs the text in the file over what is
 stored, in place of the pack's, and says which events it would make that the
@@ -1406,9 +1419,10 @@ It is tried and turned on as any pattern is: `helios pattern try` asks it now
 and shows what it finds, and makes no signal. Once on, it is asked when it is
 due, and `helios pattern run <pack>/<pattern>` asks it at once.
 
-It knows what Helios watched as it happened and no more. An event that
-arrives after its minute is over makes no edge, so a month of old logs
-loaded today is not a month a pattern can look back over.
+It looks back over the edges there are. An event that arrives after its
+minute is over makes no edge, so a month of old logs sent today is not a
+month a pattern can look back over until its history is taken in (`helios
+derivation backfill`, above) for each interaction the pattern goes by.
 
 ### What a pattern may not do
 
@@ -1618,10 +1632,11 @@ the subject is. It is surprised by a host only three people use, even when
 they are the subject's own team, and at ease with a host another team all
 use. The pack `sshd` has a case of each way round.
 
-**The edges have to be there.** Edges are made of events as they arrive. A
-model of them can be tried only where its derivation has been running for as
-long as the model reads back; a month of history loaded today makes no
-edges, and such a model says nothing of it. `helios model try` says how many
+**The edges have to be there.** Edges are made of events as they arrive, and
+a month of old logs sent today makes none. Where the derivation has not been
+running for as long as the model reads back, take the history in first:
+`helios derivation backfill <pack>/<edge> --from 30d --to <time> --by <who>`
+makes the edges the logs would have made. `helios model try` says how many
 stretches of edges it read, and with too few it draws no line.
 
 Whoever asks a model of this kind must be allowed to read its dataset and

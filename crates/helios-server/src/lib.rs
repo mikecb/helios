@@ -21,6 +21,7 @@ mod said;
 pub use helios_types::Share;
 pub mod embedder;
 pub mod graph;
+pub mod history;
 pub mod indicators;
 pub mod lookback;
 mod mcp;
@@ -500,6 +501,7 @@ pub async fn start(mut config: Config) -> Result<Running> {
         embedder,
         model_memory_bytes: config.query.memory_bytes,
         derivations,
+        history: history::History::open(&config.data_dir)?,
         feeds: Arc::new(feeds::Feeds::open(&config.data_dir).await?),
         graph: graph::Edges::new(config.baselines),
         cases: cases::Cases::open(&config.data_dir, config.alerts).await?,
